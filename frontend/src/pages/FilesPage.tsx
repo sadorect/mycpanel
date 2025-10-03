@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react"
-import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert } from "@mui/material"
-import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl } from "../api/files"
+import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions } from "@mui/material"
+import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath } from "../api/files"
 
 const FilesPage: React.FC = () => {
   const [path, setPath] = useState<string>(".")
@@ -8,6 +8,9 @@ const FilesPage: React.FC = () => {
   const [error, setError] = useState("")
   const [newFolder, setNewFolder] = useState("")
   const [loading, setLoading] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameFrom, setRenameFrom] = useState("")
+  const [renameTo, setRenameTo] = useState("")
 
   const token = localStorage.getItem("token") || ""
 
@@ -79,6 +82,23 @@ const FilesPage: React.FC = () => {
     }
   }
 
+  const openRename = (name: string) => {
+    const from = path === "." ? name : `${path}/${name}`
+    setRenameFrom(from)
+    setRenameTo(from)
+    setRenameOpen(true)
+  }
+
+  const doRename = async () => {
+    try {
+      await renamePath(token, renameFrom, renameTo)
+      setRenameOpen(false)
+      load(path)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to rename")
+    }
+  }
+
   return (
     <Box mt={8}>
       <Typography variant="h4" gutterBottom>
@@ -127,12 +147,25 @@ const FilesPage: React.FC = () => {
                 ) : (
                   <Button size="small" href={downloadFileUrl(path === "." ? it.name : `${path}/${it.name}`)}>Download</Button>
                 )}
+                <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`)}>Zip</Button>
+                <Button size="small" onClick={() => openRename(it.name)}>Rename</Button>
                 <Button size="small" color="error" onClick={() => onDelete(it.name)}>Delete</Button>
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
+
+      <Dialog open={renameOpen} onClose={() => setRenameOpen(false)}>
+        <DialogTitle>Rename</DialogTitle>
+        <DialogContent>
+          <TextField fullWidth label="New path" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRenameOpen(false)}>Cancel</Button>
+          <Button variant="contained" onClick={doRename}>Rename</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }

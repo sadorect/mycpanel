@@ -23,4 +23,14 @@ export const uploadFiles = (token: string, relPath: string, files: File[]) => {
   })
 }
 
-export const downloadFileUrl = (relPath: string) => `${API_BASE}/files/download?path=${encodeURIComponent(relPath)}`
+export const downloadFileUrl = (relPath: string) => {
+  const token = localStorage.getItem("token") || ""
+  const base = `${API_BASE}/files/download?path=${encodeURIComponent(relPath)}`
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base
+}
+
+export const zipUrl = (relPath: string) => {
+  const token = localStorage.getItem("token") || ""
+  const base = `${API_BASE}/files/zip?path=${encodeURIComponent(relPath)}`
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base
+}

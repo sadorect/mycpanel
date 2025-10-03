@@ -52,12 +52,17 @@ const fs = require("fs")
 const fsp = require("fs/promises")
 const path = require("path")
 const multer = require("multer")
+const archiver = require("archiver")
 
 const FILE_ROOT = path.resolve(process.env.FILE_ROOT || path.join(process.cwd(), "storage"))
 
 function ensureFileRoot() {
   if (!fs.existsSync(FILE_ROOT)) {
     fs.mkdirSync(FILE_ROOT, { recursive: true })
+  }
+  const tmpDir = path.join(FILE_ROOT, ".tmp")
+  if (!fs.existsSync(tmpDir)) {
+    fs.mkdirSync(tmpDir, { recursive: true })
   }
 }
 ensureFileRoot()
@@ -164,7 +169,20 @@ app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, re
     await fsp.mkdir(absDest, { recursive: true })
     const moves = (req.files || []).map((file) => {
       const dest = path.join(absDest, file.originalname)
-      return fsp.rename(file.path, dest)
+      return fsp.rename(file.path, dest).catch(async (e) => {
+        if (e && e.code === "EXDEV") {
+          // Cross-device link fallback: copy then unlink
+          await fsp.copyFile(file.path, dest)
+          await fsp.unlink(file.path)
+        } else if (e && e.code === "EEXIST") {
+          // If exists, append timestamp
+          const parsed = path.parse(dest)
+          const alt = path.join(parsed.dir, `${parsed.name}-${Date.now()}${parsed.ext}`)
+          await fsp.rename(file.path, alt)
+        } else {
+          throw e
+        }
+      })
     })
     await Promise.all(moves)
     res.json({ message: "Uploaded" })
@@ -174,8 +192,20 @@ app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, re
 })
 
 // Download file
-app.get("/api/files/download", requireAuth, async (req, res) => {
+app.get("/api/files/download", async (req, res) => {
   try {
+    // Accept token from Authorization header or query token
+    const auth = req.headers.authorization || ""
+    const headerToken = auth.startsWith("Bearer ") ? auth.slice(7) : null
+    const queryToken = req.query.token
+    const token = headerToken || queryToken
+    if (!token) return res.status(401).json({ message: "Unauthorized" })
+    try {
+      jwt.verify(token, process.env.JWT_SECRET)
+    } catch (e) {
+      return res.status(401).json({ message: "Invalid token" })
+    }
+
     const rel = req.query.path
     if (!rel) return res.status(400).json({ message: "Path required" })
     const abs = resolveSafe(rel)
@@ -184,6 +214,45 @@ app.get("/api/files/download", requireAuth, async (req, res) => {
     res.download(abs)
   } catch (err) {
     res.status(400).json({ message: err.message || "Download failed" })
+  }
+})
+
+// Zip and stream directory or file
+app.get("/api/files/zip", async (req, res) => {
+  try {
+    const auth = req.headers.authorization || ""
+    const headerToken = auth.startsWith("Bearer ") ? auth.slice(7) : null
+    const queryToken = req.query.token
+    const token = headerToken || queryToken
+    if (!token) return res.status(401).json({ message: "Unauthorized" })
+    try {
+      jwt.verify(token, process.env.JWT_SECRET)
+    } catch (e) {
+      return res.status(401).json({ message: "Invalid token" })
+    }
+
+    const rel = req.query.path
+    if (!rel) return res.status(400).json({ message: "Path required" })
+    const abs = resolveSafe(rel)
+    const st = await fsp.stat(abs)
+
+    const baseName = st.isDirectory() ? path.basename(abs) : path.parse(abs).name
+    res.setHeader("Content-Type", "application/zip")
+    res.setHeader("Content-Disposition", `attachment; filename="${baseName}.zip"`)
+    const archive = archiver("zip", { zlib: { level: 9 } })
+    archive.on("error", (err) => {
+      res.status(500).end(`Zip error: ${err.message}`)
+    })
+    archive.pipe(res)
+
+    if (st.isDirectory()) {
+      archive.directory(abs, baseName)
+    } else {
+      archive.file(abs, { name: path.basename(abs) })
+    }
+    archive.finalize()
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Zip failed" })
   }
 })
 
