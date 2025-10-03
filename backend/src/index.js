@@ -25,29 +25,17 @@ const redis = new Redis()
 
 // Utility: send email
 async function sendEmail(to, subject, text) {
-  // Configure SMTP transport for mailpit (no auth required)
   const transportConfig = {
     host: process.env.EMAIL_HOST,
     port: parseInt(process.env.EMAIL_PORT),
     secure: false,
   }
-
-  // Only add auth if credentials are provided and not null
   if (process.env.EMAIL_USER && process.env.EMAIL_USER !== "null" && process.env.EMAIL_PASS && process.env.EMAIL_PASS !== "null") {
-    transportConfig.auth = {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    }
+    transportConfig.auth = { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS }
   }
-
   const transporter = nodemailer.createTransport(transportConfig)
   try {
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM,
-      to,
-      subject,
-      text,
-    })
+    await transporter.sendMail({ from: process.env.EMAIL_FROM, to, subject, text })
   } catch (e) {
     const reason = e && e.message ? e.message : "unknown error"
     throw new Error(`Email send failed: ${reason}`)
@@ -135,7 +123,7 @@ function resolveSafeFor(req, p = "", overrideUserId) {
 }
 
 // List files
-app.get("/api/files", requireAuth, [query("path").optional().isString(), query("userId").optional().isInt({ min: 1 }), query("limit").optional().isInt({ min: 1, max: 500 }), query("offset").optional().isInt({ min: 0 }), query("sortBy").optional().isIn(["name", "size", "mtime"]), query("sortDir").optional().isIn(["asc", "desc"])], handleValidationErrors, async (req, res) => {
+app.get("/api/files", requireAuth, [query("path").optional().isString(), query("userId").optional().isInt({ min: 1 }), query("limit").optional().isInt({ min: 1, max: 500 }), query("offset").optional().isInt({ min: 0 }), query("sortBy").optional().isIn(["name", "size", "mtime"]), query("sortDir").optional().isIn(["asc", "desc"]), query("foldersFirst").optional().isBoolean()], handleValidationErrors, async (req, res) => {
   try {
     const rel = req.query.path || "."
     const targetUserId = req.query.userId
@@ -159,11 +147,13 @@ app.get("/api/files", requireAuth, [query("path").optional().isString(), query("
     const total = detailed.length
     const sortBy = (req.query.sortBy || "name").toString()
     const sortDir = (req.query.sortDir || "asc").toString()
+    const foldersFirst = req.query.foldersFirst === true || req.query.foldersFirst === "true" || req.query.foldersFirst === "1"
     const limit = req.query.limit ? Number(req.query.limit) : 100
     const offset = req.query.offset ? Number(req.query.offset) : 0
 
     // Sort
     detailed.sort((a, b) => {
+      if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1
       let cmp = 0
       if (sortBy === "name") cmp = a.name.localeCompare(b.name)
       else if (sortBy === "size") cmp = (a.size || 0) - (b.size || 0)
@@ -235,6 +225,31 @@ app.delete("/api/files", requireAuth, fileWriteLimiter, [query("path").isString(
     res.json({ message: "Deleted" })
   } catch (err) {
     res.status(400).json({ message: err.message || "Failed to delete" })
+  }
+})
+
+// Bulk delete
+app.post("/api/files/bulk-delete", requireAuth, fileWriteLimiter, [body("paths").isArray({ min: 1 }), body("paths.*").isString().isLength({ min: 1 }), body("userId").optional().isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
+  try {
+    const { paths = [], userId: targetUserId } = req.body || {}
+    if (targetUserId && Number(req.user.role) !== 1) return res.status(403).json({ message: "Admin privileges required" })
+    const results = []
+    for (const rel of paths) {
+      try {
+        const abs = resolveSafeFor(req, rel, targetUserId)
+        const st = await fsp.stat(abs).catch(() => null)
+        if (!st) throw new Error("Not found")
+        if (st.isDirectory()) await fsp.rm(abs, { recursive: true, force: true })
+        else await fsp.unlink(abs)
+        await logFileAction(req.user.userId, "delete", rel)
+        results.push({ path: rel, ok: true })
+      } catch (e) {
+        results.push({ path: rel, ok: false, error: e.message || "Failed" })
+      }
+    }
+    res.json({ message: `Deleted ${results.filter((r) => r.ok).length}/${results.length} items`, results })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Bulk delete failed" })
   }
 })
 
@@ -347,6 +362,44 @@ app.get("/api/files/zip", downloadLimiter, [query("path").isString().isLength({ 
     }
     archive.finalize()
     await logFileAction(req.user.userId, "zip", rel)
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Zip failed" })
+  }
+})
+
+// Zip multiple paths
+app.post("/api/files/zip-multi", downloadLimiter, [body("paths").isArray({ min: 1 }), body("paths.*").isString().isLength({ min: 1 }), body("userId").optional().isInt({ min: 1 }), query("token").optional().isString()], handleValidationErrors, async (req, res) => {
+  try {
+    const auth = req.headers.authorization || ""
+    const headerToken = auth.startsWith("Bearer ") ? auth.slice(7) : null
+    const queryToken = req.query.token
+    const token = headerToken || queryToken
+    if (!token) return res.status(401).json({ message: "Unauthorized" })
+    try {
+      req.user = jwt.verify(token, process.env.JWT_SECRET)
+    } catch (e) {
+      return res.status(401).json({ message: "Invalid token" })
+    }
+    const { paths = [], userId: targetUserId } = req.body || {}
+    if (targetUserId && Number(req.user.role) !== 1) return res.status(403).json({ message: "Admin privileges required" })
+    res.setHeader("Content-Type", "application/zip")
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+    res.setHeader("Content-Disposition", `attachment; filename=selection-${stamp}.zip`)
+    const archive = archiver("zip", { zlib: { level: 9 } })
+    archive.on("error", (err) => {
+      res.status(500).end(`Zip error: ${err.message}`)
+    })
+    archive.pipe(res)
+    for (const rel of paths) {
+      try {
+        const abs = resolveSafeFor(req, rel, targetUserId)
+        const st = await fsp.stat(abs)
+        if (st.isDirectory()) archive.directory(abs, path.basename(abs))
+        else archive.file(abs, { name: path.basename(abs) })
+      } catch {}
+    }
+    archive.finalize()
+    await logFileAction(req.user.userId, "zip-multi", ".", { paths })
   } catch (err) {
     res.status(400).json({ message: err.message || "Zip failed" })
   }
@@ -780,6 +833,24 @@ app.post("/api/admin/users/:id/send-reset", requireAuth, requireAdmin, [param("i
     res.json({ message: "Reset email sent" })
   } catch (e) {
     res.status(500).json({ message: "Server error" })
+  }
+})
+
+// Admin: send a test email to verify SMTP
+app.post("/api/admin/test-email", requireAuth, requireAdmin, [body("to").optional().isEmail().normalizeEmail(), body("subject").optional().isString().isLength({ min: 1, max: 200 }), body("text").optional().isString().isLength({ min: 1, max: 2000 })], handleValidationErrors, async (req, res) => {
+  try {
+    let { to, subject, text } = req.body || {}
+    if (!to) {
+      const r = await pool.query("SELECT email FROM users WHERE id=$1", [req.user.userId])
+      to = r.rows[0]?.email
+    }
+    subject = subject || "SMTP Test"
+    text = text || `This is a test email from Control Panel. Time: ${new Date().toISOString()}`
+    if (!to) return res.status(400).json({ message: "No recipient email available" })
+    await sendEmail(to, subject, text)
+    res.json({ message: `Test email sent to ${to}` })
+  } catch (e) {
+    res.status(500).json({ message: e.message || "Failed to send test email" })
   }
 })
 

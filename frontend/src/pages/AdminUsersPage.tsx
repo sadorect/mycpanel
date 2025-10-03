@@ -6,6 +6,15 @@ import { listFiles } from "../api/files"
 import { useNotifications } from "../components/Notifications"
 
 const AdminUsersPage: React.FC = () => {
+  const formatDetails = (details: any) => {
+    if (!details || typeof details !== "object") return ""
+    try {
+      const vals = Object.values(details).filter(Boolean) as string[]
+      return vals.length ? `: ${vals.join(", ")}` : ""
+    } catch {
+      return ""
+    }
+  }
   const [users, setUsers] = useState<any[]>([])
   const [error, setError] = useState("")
   const [selectedUser, setSelectedUser] = useState<number | "">("")
@@ -58,7 +67,7 @@ const AdminUsersPage: React.FC = () => {
       notify({ message: `User ${active ? "activated" : "deactivated"}`, severity: "success" })
     } catch (e: any) {
       const details = e.response?.data?.errors
-      const msg = (e.response?.data?.message || "Failed to update active state") + (details ? `: ${Object.values(details).join(", ")}` : "")
+      const msg = (e.response?.data?.message || "Failed to update active state") + formatDetails(details)
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -74,7 +83,7 @@ const AdminUsersPage: React.FC = () => {
       notify({ message: "Role updated", severity: "success" })
     } catch (e: any) {
       const details = e.response?.data?.errors
-      const msg = (e.response?.data?.message || "Failed to update role") + (details ? `: ${Object.values(details).join(", ")}` : "")
+      const msg = (e.response?.data?.message || "Failed to update role") + formatDetails(details)
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -88,7 +97,7 @@ const AdminUsersPage: React.FC = () => {
       notify({ message: "Activation email sent", severity: "success" })
     } catch (e: any) {
       const details = e.response?.data?.errors
-      const msg = (e.response?.data?.message || "Failed to send activation") + (details ? `: ${Object.values(details).join(", ")}` : "")
+      const msg = (e.response?.data?.message || "Failed to send activation") + formatDetails(details)
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -102,7 +111,7 @@ const AdminUsersPage: React.FC = () => {
       notify({ message: "Reset email sent", severity: "success" })
     } catch (e: any) {
       const details = e.response?.data?.errors
-      const msg = (e.response?.data?.message || "Failed to send reset") + (details ? `: ${Object.values(details).join(", ")}` : "")
+      const msg = (e.response?.data?.message || "Failed to send reset") + formatDetails(details)
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -117,7 +126,7 @@ const AdminUsersPage: React.FC = () => {
       if ((r.data?.items || []).length === 0) notify({ message: "No audit records for current filters", severity: "info" })
     } catch (e: any) {
       const details = e.response?.data?.errors
-      const msg = (e.response?.data?.message || "Failed to load audit") + (details ? `: ${Object.values(details).join(", ")}` : "")
+      const msg = (e.response?.data?.message || "Failed to load audit") + formatDetails(details)
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -195,6 +204,27 @@ const AdminUsersPage: React.FC = () => {
             }}
           >
             Refresh
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={async () => {
+              const token = localStorage.getItem("token") || ""
+              try {
+                const r = await http.post(
+                  "/admin/test-email",
+                  {},
+                  {
+                    headers: { Authorization: `Bearer ${token}` },
+                  }
+                )
+                notify({ message: r.data?.message || "Test email sent", severity: "success" })
+              } catch (e: any) {
+                notify({ message: e.response?.data?.message || "Test email failed", severity: "error" })
+              }
+            }}
+          >
+            Send Test Email
           </Button>
         </Stack>
       )}
