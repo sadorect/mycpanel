@@ -17,7 +17,12 @@ const ProfilePage: React.FC = () => {
       return
     }
     getProfile(token)
-      .then((res) => { setProfile(res.data); try { localStorage.setItem("profile", JSON.stringify(res.data)) } catch {} })
+      .then((res) => {
+        setProfile(res.data)
+        try {
+          localStorage.setItem("profile", JSON.stringify(res.data))
+        } catch {}
+      })
       .catch((err) => setError(err.response?.data?.message || "Failed to fetch profile"))
   }, [])
 
@@ -52,31 +57,35 @@ const ProfilePage: React.FC = () => {
       <Typography variant="h4" gutterBottom>
         Profile
       </Typography>
-      {error && !success && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-      {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
+      {error && !success && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {error}
+        </Alert>
+      )}
+      {success && (
+        <Alert severity="success" sx={{ mb: 2 }}>
+          {success}
+        </Alert>
+      )}
       {profile ? (
         <>
           <Typography>Username: {profile.username}</Typography>
           <Typography>Email: {profile.email}</Typography>
           <Stack direction="row" spacing={1} sx={{ my: 1 }}>
-            <Chip
-              label={(profile.role === "admin" || profile.role_id === 1 || profile.is_admin) ? "Admin" : "User"}
-              color={(profile.role === "admin" || profile.role_id === 1 || profile.is_admin) ? "primary" : "default"}
-              size="small"
-            />
-            <Chip
-              label={profile.is_active ? "Active" : "Inactive"}
-              color={profile.is_active ? "success" : "default"}
-              size="small"
-              variant={profile.is_active ? "filled" : "outlined"}
-            />
+            <Chip label={profile.role === "admin" || profile.role_id === 1 || profile.is_admin ? "Admin" : "User"} color={profile.role === "admin" || profile.role_id === 1 || profile.is_admin ? "primary" : "default"} size="small" />
+            <Chip label={profile.is_active ? "Active" : "Inactive"} color={profile.is_active ? "success" : "default"} size="small" variant={profile.is_active ? "filled" : "outlined"} />
           </Stack>
           <Divider sx={{ my: 3 }} />
-          <Typography variant="h6" gutterBottom>Change Password</Typography>
+          <Typography variant="h6" gutterBottom>
+            Change Password
+          </Typography>
           <Box component="form" onSubmit={handleChangePassword} sx={{ maxWidth: 420 }}>
             <TextField label="Current Password" type="password" fullWidth margin="normal" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
             <TextField label="New Password" type="password" fullWidth margin="normal" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} helperText="Use at least 8 characters" />
-            <Button type="submit" variant="contained" disabled={changing}> {changing ? "Saving..." : "Update Password"} </Button>
+            <Button type="submit" variant="contained" disabled={changing}>
+              {" "}
+              {changing ? "Saving..." : "Update Password"}{" "}
+            </Button>
           </Box>
         </>
       ) : (

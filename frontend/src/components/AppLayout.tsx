@@ -31,7 +31,9 @@ const AppLayout: React.FC<Props> = ({ children }) => {
       if (!raw) return false
       const p = JSON.parse(raw)
       return !!(p.role === "admin" || p.role_id === 1 || p.is_admin)
-    } catch { return false }
+    } catch {
+      return false
+    }
   })()
 
   const drawer = (
@@ -39,25 +41,35 @@ const AppLayout: React.FC<Props> = ({ children }) => {
       <Toolbar />
       <List>
         <ListItemButton component={RouterLink} to="/dashboard" selected={location.pathname.startsWith("/dashboard") || location.pathname === "/"}>
-          <ListItemIcon><DashboardIcon /></ListItemIcon>
+          <ListItemIcon>
+            <DashboardIcon />
+          </ListItemIcon>
           <ListItemText primary="Dashboard" />
         </ListItemButton>
         <ListItemButton component={RouterLink} to="/files" selected={location.pathname.startsWith("/files")}>
-          <ListItemIcon><FolderIcon /></ListItemIcon>
+          <ListItemIcon>
+            <FolderIcon />
+          </ListItemIcon>
           <ListItemText primary="Files" />
         </ListItemButton>
         <ListItemButton component={RouterLink} to="/profile" selected={location.pathname.startsWith("/profile")}>
-          <ListItemIcon><PersonIcon /></ListItemIcon>
+          <ListItemIcon>
+            <PersonIcon />
+          </ListItemIcon>
           <ListItemText primary="Profile" />
         </ListItemButton>
         {isAdmin && (
           <ListItemButton component={RouterLink} to="/admin/users" selected={location.pathname.startsWith("/admin/users")}>
-            <ListItemIcon><GroupIcon /></ListItemIcon>
+            <ListItemIcon>
+              <GroupIcon />
+            </ListItemIcon>
             <ListItemText primary="Users" />
           </ListItemButton>
         )}
         <ListItemButton onClick={logout}>
-          <ListItemIcon><LogoutIcon /></ListItemIcon>
+          <ListItemIcon>
+            <LogoutIcon />
+          </ListItemIcon>
           <ListItemText primary="Logout" />
         </ListItemButton>
       </List>
@@ -86,7 +98,7 @@ const AppLayout: React.FC<Props> = ({ children }) => {
           ModalProps={{ keepMounted: true }}
           sx={{
             display: { xs: "block", sm: "none" },
-            '& .MuiDrawer-paper': { boxSizing: 'border-box', width: drawerWidth },
+            "& .MuiDrawer-paper": { boxSizing: "border-box", width: drawerWidth },
           }}
         >
           {drawer}
@@ -96,7 +108,7 @@ const AppLayout: React.FC<Props> = ({ children }) => {
           variant="permanent"
           sx={{
             display: { xs: "none", sm: "block" },
-            '& .MuiDrawer-paper': { boxSizing: 'border-box', width: drawerWidth },
+            "& .MuiDrawer-paper": { boxSizing: "border-box", width: drawerWidth },
           }}
           open
         >
@@ -106,9 +118,7 @@ const AppLayout: React.FC<Props> = ({ children }) => {
       <Box component="main" sx={{ flexGrow: 1, p: 3, width: { sm: `calc(100% - ${drawerWidth}px)` } }}>
         <Toolbar />
         {/* Content container expands on large screens */}
-        <Box sx={{ maxWidth: '1600px', mx: 'auto', width: '100%' }}>
-          {children}
-        </Box>
+        <Box sx={{ maxWidth: "1600px", mx: "auto", width: "100%" }}>{children}</Box>
       </Box>
     </Box>
   )

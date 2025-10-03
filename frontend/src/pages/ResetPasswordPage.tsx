@@ -24,7 +24,9 @@ const ResetPasswordPage: React.FC = () => {
     }
   }
 
-  React.useEffect(() => { loadCaptcha() }, [])
+  React.useEffect(() => {
+    loadCaptcha()
+  }, [])
 
   React.useEffect(() => {
     let s = 0
@@ -48,9 +50,9 @@ const ResetPasswordPage: React.FC = () => {
     }
     setLoading(true)
     try {
-  await resetPassword(token, password, captchaToken, captchaAnswer)
+      await resetPassword(token, password, captchaToken, captchaAnswer)
       setSuccess("Password reset successful! You can now log in.")
-  loadCaptcha()
+      loadCaptcha()
     } catch (err: any) {
       setError(err.response?.data?.message || "Reset failed")
     } finally {
@@ -77,7 +79,9 @@ const ResetPasswordPage: React.FC = () => {
         <Button variant="contained" color="primary" fullWidth type="submit" disabled={loading}>
           {loading ? "Resetting..." : "Reset Password"}
         </Button>
-        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>Reload Captcha</Button>
+        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>
+          Reload Captcha
+        </Button>
       </form>
       <Button href="/login" color="secondary">
         Back to Login

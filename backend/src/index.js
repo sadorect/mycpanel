@@ -29,25 +29,25 @@ async function sendEmail(to, subject, text) {
     port: parseInt(process.env.EMAIL_PORT),
     secure: false,
   }
-  
+
   // Only add auth if credentials are provided and not null
-  if (process.env.EMAIL_USER && process.env.EMAIL_USER !== 'null' && process.env.EMAIL_PASS && process.env.EMAIL_PASS !== 'null') {
+  if (process.env.EMAIL_USER && process.env.EMAIL_USER !== "null" && process.env.EMAIL_PASS && process.env.EMAIL_PASS !== "null") {
     transportConfig.auth = {
       user: process.env.EMAIL_USER,
       pass: process.env.EMAIL_PASS,
     }
   }
-  
+
   const transporter = nodemailer.createTransport(transportConfig)
   try {
-    await transporter.sendMail({ 
-      from: process.env.EMAIL_FROM, 
-      to, 
-      subject, 
-      text 
+    await transporter.sendMail({
+      from: process.env.EMAIL_FROM,
+      to,
+      subject,
+      text,
     })
   } catch (e) {
-    const reason = e && e.message ? e.message : 'unknown error'
+    const reason = e && e.message ? e.message : "unknown error"
     throw new Error(`Email send failed: ${reason}`)
   }
 }
@@ -383,7 +383,10 @@ app.post("/api/files/write", requireAuth, async (req, res) => {
     const abs = resolveSafeFor(req, rel, targetUserId)
     await fsp.mkdir(path.dirname(abs), { recursive: true })
     // Backup if requested and file exists
-    const exists = await fsp.stat(abs).then(() => true).catch(() => false)
+    const exists = await fsp
+      .stat(abs)
+      .then(() => true)
+      .catch(() => false)
     if (backup && exists) {
       const parsed = path.parse(abs)
       const stamp = new Date().toISOString().replace(/[:.]/g, "-")
@@ -414,10 +417,7 @@ async function ensureFileAuditTable() {
 
 async function logFileAction(userId, action, relPath, details = null) {
   try {
-    await pool.query(
-      "INSERT INTO file_audit (user_id, action, rel_path, details) VALUES ($1, $2, $3, $4)",
-      [userId, action, relPath, details]
-    )
+    await pool.query("INSERT INTO file_audit (user_id, action, rel_path, details) VALUES ($1, $2, $3, $4)", [userId, action, relPath, details])
   } catch (e) {
     console.error("audit log failed:", e.message)
   }
@@ -601,22 +601,18 @@ app.post("/api/auth/resend-activation", async (req, res) => {
       return res.status(404).json({ message: "User not found" })
     }
     const user = userResult.rows[0]
-    
+
     // Check if already activated
     if (user.is_active) {
       return res.status(400).json({ message: "Account is already activated" })
     }
-    
+
     // Generate new activation token
     const activationToken = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: "1d" })
-    
+
     // Send activation email
-    await sendEmail(
-      email, 
-      "Activate your account", 
-      `Activation link: ${process.env.FRONTEND_URL}/activate?token=${activationToken}`
-    )
-    
+    await sendEmail(email, "Activate your account", `Activation link: ${process.env.FRONTEND_URL}/activate?token=${activationToken}`)
+
     res.json({ message: "Activation email resent. Check your email." })
   } catch (err) {
     console.error(err)
@@ -630,7 +626,7 @@ app.get("/api/auth/profile", async (req, res) => {
   if (!token) return res.status(401).json({ message: "No token provided" })
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET)
-  const userResult = await pool.query("SELECT id, username, email, role_id, is_active, created_at FROM users WHERE id = $1", [payload.userId])
+    const userResult = await pool.query("SELECT id, username, email, role_id, is_active, created_at FROM users WHERE id = $1", [payload.userId])
     if (userResult.rows.length === 0) return res.status(404).json({ message: "User not found" })
     res.json(userResult.rows[0])
   } catch (err) {
@@ -661,7 +657,7 @@ app.get("/api/admin/health", requireAuth, requireAdmin, async (req, res) => {
   // Redis
   try {
     const pong = await redis.ping()
-    result.redis.ok = pong === 'PONG'
+    result.redis.ok = pong === "PONG"
     if (!result.redis.ok) result.redis.error = `Unexpected PING response: ${pong}`
   } catch (e) {
     result.redis.error = e.message
@@ -669,14 +665,11 @@ app.get("/api/admin/health", requireAuth, requireAdmin, async (req, res) => {
   // SMTP (verify)
   try {
     const transportConfig = { host: process.env.EMAIL_HOST, port: parseInt(process.env.EMAIL_PORT), secure: false }
-    if (process.env.EMAIL_USER && process.env.EMAIL_USER !== 'null' && process.env.EMAIL_PASS && process.env.EMAIL_PASS !== 'null') {
+    if (process.env.EMAIL_USER && process.env.EMAIL_USER !== "null" && process.env.EMAIL_PASS && process.env.EMAIL_PASS !== "null") {
       transportConfig.auth = { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS }
     }
     const transporter = nodemailer.createTransport(transportConfig)
-    await Promise.race([
-      transporter.verify(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('SMTP verify timeout')), 3000))
-    ])
+    await Promise.race([transporter.verify(), new Promise((_, rej) => setTimeout(() => rej(new Error("SMTP verify timeout")), 3000))])
     result.smtp.ok = true
   } catch (e) {
     result.smtp.error = e.message
@@ -688,7 +681,7 @@ app.get("/api/admin/health", requireAuth, requireAdmin, async (req, res) => {
 app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id)
   const { active } = req.body || {}
-  if (!id || typeof active === 'undefined') return res.status(400).json({ message: "id and active required" })
+  if (!id || typeof active === "undefined") return res.status(400).json({ message: "id and active required" })
   try {
     await pool.query("UPDATE users SET is_active=$1 WHERE id=$2", [!!active, id])
     res.json({ message: "Updated" })
@@ -749,10 +742,22 @@ app.get("/api/admin/file-audit", requireAuth, requireAdmin, async (req, res) => 
     const clauses = []
     const params = []
     let idx = 1
-    if (userId) { clauses.push(`user_id = $${idx++}`); params.push(Number(userId)) }
-    if (action) { clauses.push(`action = $${idx++}`); params.push(String(action)) }
-    if (from) { clauses.push(`ts >= $${idx++}`); params.push(new Date(String(from))) }
-    if (to) { clauses.push(`ts <= $${idx++}`); params.push(new Date(String(to))) }
+    if (userId) {
+      clauses.push(`user_id = $${idx++}`)
+      params.push(Number(userId))
+    }
+    if (action) {
+      clauses.push(`action = $${idx++}`)
+      params.push(String(action))
+    }
+    if (from) {
+      clauses.push(`ts >= $${idx++}`)
+      params.push(new Date(String(from)))
+    }
+    if (to) {
+      clauses.push(`ts <= $${idx++}`)
+      params.push(new Date(String(to)))
+    }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""
     const q = `SELECT * FROM file_audit ${where} ORDER BY ts DESC LIMIT $${idx++} OFFSET $${idx++}`
     params.push(Number(limit))
@@ -770,7 +775,8 @@ app.get("/api/admin/file-audit", requireAuth, requireAdmin, async (req, res) => 
 app.get("/api/auth/check", async (req, res) => {
   const { email, username } = req.query
   try {
-    let emailExists = false, usernameExists = false
+    let emailExists = false,
+      usernameExists = false
     if (email) {
       const r = await pool.query("SELECT 1 FROM users WHERE email=$1", [email])
       emailExists = r.rows.length > 0

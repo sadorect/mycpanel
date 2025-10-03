@@ -17,6 +17,7 @@ This repository contains the source code for a modular web-based admin control p
 See `docs/GETTING_STARTED.md` for local setup and test flows.
 
 ## Docs
+
 - Phase 1 overview: `docs/PHASE1_AUTH_OVERVIEW.md`
 - Phase 1 technical design: `docs/PHASE1_AUTH_TECH_DESIGN.md`
 - Phase 1 status: `docs/PHASE1_STATUS.md`

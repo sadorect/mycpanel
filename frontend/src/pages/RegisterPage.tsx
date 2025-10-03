@@ -34,7 +34,9 @@ const RegisterPage: React.FC = () => {
     }
   }
 
-  React.useEffect(() => { loadCaptcha() }, [])
+  React.useEffect(() => {
+    loadCaptcha()
+  }, [])
 
   React.useEffect(() => {
     // rudimentary strength: length + character variety
@@ -84,9 +86,9 @@ const RegisterPage: React.FC = () => {
     }
     setLoading(true)
     try {
-  await register(username, email, password, captchaToken, captchaAnswer)
+      await register(username, email, password, captchaToken, captchaAnswer)
       setSuccess("Registration successful! Check your email to activate your account.")
-  loadCaptcha()
+      loadCaptcha()
     } catch (err: any) {
       setError(err.response?.data?.message || "Registration failed")
     } finally {
@@ -109,13 +111,13 @@ const RegisterPage: React.FC = () => {
             {emailTaken ? "Email is already registered" : "Email looks good"}
           </Typography>
         )}
-        <TextField 
-          label="Password" 
-          type={showPassword ? "text" : "password"} 
-          required 
-          fullWidth 
-          margin="normal" 
-          value={password} 
+        <TextField
+          label="Password"
+          type={showPassword ? "text" : "password"}
+          required
+          fullWidth
+          margin="normal"
+          value={password}
           onChange={(e) => setPassword(e.target.value)}
           helperText="Use at least 8 characters"
           InputProps={{
@@ -125,7 +127,7 @@ const RegisterPage: React.FC = () => {
                   {showPassword ? <VisibilityOff /> : <Visibility />}
                 </IconButton>
               </InputAdornment>
-            )
+            ),
           }}
         />
         <Box sx={{ mt: 1 }}>
@@ -134,13 +136,13 @@ const RegisterPage: React.FC = () => {
             Password strength: {strength}%
           </Typography>
         </Box>
-        <TextField 
-          label="Confirm Password" 
-          type={showConfirm ? "text" : "password"} 
-          required 
-          fullWidth 
-          margin="normal" 
-          value={confirm} 
+        <TextField
+          label="Confirm Password"
+          type={showConfirm ? "text" : "password"}
+          required
+          fullWidth
+          margin="normal"
+          value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
           InputProps={{
             endAdornment: (
@@ -149,19 +151,31 @@ const RegisterPage: React.FC = () => {
                   {showConfirm ? <VisibilityOff /> : <Visibility />}
                 </IconButton>
               </InputAdornment>
-            )
+            ),
           }}
         />
         <TextField label={captchaPrompt || "Captcha"} required fullWidth margin="normal" value={captchaAnswer} onChange={(e) => setCaptchaAnswer(e.target.value)} />
-        {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
-        {success && <Alert severity="success" sx={{ mt: 2 }}>{success}</Alert>}
+        {error && (
+          <Alert severity="error" sx={{ mt: 2 }}>
+            {error}
+          </Alert>
+        )}
+        {success && (
+          <Alert severity="success" sx={{ mt: 2 }}>
+            {success}
+          </Alert>
+        )}
         <Button variant="contained" size="large" color="primary" fullWidth type="submit" disabled={loading} sx={{ mt: 1 }}>
           {loading ? "Registering..." : "Register"}
         </Button>
-        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>Reload Captcha</Button>
+        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>
+          Reload Captcha
+        </Button>
       </form>
       <Box display="flex" justifyContent="flex-end" mt={2}>
-        <Link href="/login" underline="hover">Already have an account?</Link>
+        <Link href="/login" underline="hover">
+          Already have an account?
+        </Link>
       </Box>
     </AuthLayout>
   )

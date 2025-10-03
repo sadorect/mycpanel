@@ -24,7 +24,9 @@ const ForgotPasswordPage: React.FC = () => {
     }
   }
 
-  React.useEffect(() => { loadCaptcha() }, [])
+  React.useEffect(() => {
+    loadCaptcha()
+  }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -36,9 +38,9 @@ const ForgotPasswordPage: React.FC = () => {
     }
     setLoading(true)
     try {
-        await forgotPassword(email, captchaToken, captchaAnswer)
+      await forgotPassword(email, captchaToken, captchaAnswer)
       setSuccess("Password reset link sent! Check your email.")
-        loadCaptcha()
+      loadCaptcha()
     } catch (err: any) {
       setError(err.response?.data?.message || "Request failed")
     } finally {
@@ -54,15 +56,27 @@ const ForgotPasswordPage: React.FC = () => {
       <form onSubmit={handleSubmit} noValidate>
         <TextField label="Email" type="email" required fullWidth margin="normal" value={email} onChange={(e) => setEmail(e.target.value)} />
         <TextField label={captchaPrompt || "Captcha"} required fullWidth margin="normal" value={captchaAnswer} onChange={(e) => setCaptchaAnswer(e.target.value)} />
-        {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
-        {success && <Alert severity="success" sx={{ mt: 2 }}>{success}</Alert>}
+        {error && (
+          <Alert severity="error" sx={{ mt: 2 }}>
+            {error}
+          </Alert>
+        )}
+        {success && (
+          <Alert severity="success" sx={{ mt: 2 }}>
+            {success}
+          </Alert>
+        )}
         <Button variant="contained" size="large" color="primary" fullWidth type="submit" disabled={loading} sx={{ mt: 1 }}>
           {loading ? "Sending..." : "Send Reset Link"}
         </Button>
-        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>Reload Captcha</Button>
+        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>
+          Reload Captcha
+        </Button>
       </form>
       <Box display="flex" justifyContent="flex-end" mt={2}>
-        <Link href="/login" underline="hover">Back to login</Link>
+        <Link href="/login" underline="hover">
+          Back to login
+        </Link>
       </Box>
     </AuthLayout>
   )

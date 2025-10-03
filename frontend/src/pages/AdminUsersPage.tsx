@@ -18,8 +18,13 @@ const AdminUsersPage: React.FC = () => {
 
   useEffect(() => {
     const token = localStorage.getItem("token") || ""
-    if (!token) { setError("Not authenticated"); return }
-    getAllUsers(token).then(r => setUsers(r.data.users)).catch(e => setError(e.response?.data?.message || "Failed to load users"))
+    if (!token) {
+      setError("Not authenticated")
+      return
+    }
+    getAllUsers(token)
+      .then((r) => setUsers(r.data.users))
+      .catch((e) => setError(e.response?.data?.message || "Failed to load users"))
   }, [])
 
   const previewFiles = async () => {
@@ -27,7 +32,7 @@ const AdminUsersPage: React.FC = () => {
     setError("")
     try {
       const token = localStorage.getItem("token") || ""
-      const res = await listFiles(token, ".", typeof selectedUser === 'number' ? selectedUser : undefined)
+      const res = await listFiles(token, ".", typeof selectedUser === "number" ? selectedUser : undefined)
       setSample(res.data)
     } catch (e: any) {
       setError(e.response?.data?.message || "Failed to list files")
@@ -91,13 +96,20 @@ const AdminUsersPage: React.FC = () => {
 
   const buildConfirmText = (u: any, value: string) => {
     switch (value) {
-      case 'make-admin': return `Make ${u.username} an admin?`
-      case 'make-user': return `Change ${u.username} to a regular user?`
-      case 'activate': return `Activate ${u.username}'s account?`
-      case 'deactivate': return `Deactivate ${u.username}'s account?`
-      case 'resend-activation': return `Resend activation email to ${u.username}?`
-      case 'send-reset': return `Send password reset email to ${u.username}?`
-      default: return 'Proceed with action?'
+      case "make-admin":
+        return `Make ${u.username} an admin?`
+      case "make-user":
+        return `Change ${u.username} to a regular user?`
+      case "activate":
+        return `Activate ${u.username}'s account?`
+      case "deactivate":
+        return `Deactivate ${u.username}'s account?`
+      case "resend-activation":
+        return `Resend activation email to ${u.username}?`
+      case "send-reset":
+        return `Send password reset email to ${u.username}?`
+      default:
+        return "Proceed with action?"
     }
   }
 
@@ -112,22 +124,22 @@ const AdminUsersPage: React.FC = () => {
     if (!confirmCtx) return
     const { user: u, value } = confirmCtx
     try {
-      if (value === 'make-admin') await changeRole(u.id, 1)
-      else if (value === 'make-user') await changeRole(u.id, 2)
-      else if (value === 'activate') await toggleActive(u.id, true)
-      else if (value === 'deactivate') await toggleActive(u.id, false)
-      else if (value === 'resend-activation') await resendActivation(u.id)
-      else if (value === 'send-reset') await sendReset(u.id)
+      if (value === "make-admin") await changeRole(u.id, 1)
+      else if (value === "make-user") await changeRole(u.id, 2)
+      else if (value === "activate") await toggleActive(u.id, true)
+      else if (value === "deactivate") await toggleActive(u.id, false)
+      else if (value === "resend-activation") await resendActivation(u.id)
+      else if (value === "send-reset") await sendReset(u.id)
     } finally {
       setConfirmOpen(false)
       setConfirmCtx(null)
-      setActionSel((prev) => ({ ...prev, [u.id]: '' }))
+      setActionSel((prev) => ({ ...prev, [u.id]: "" }))
     }
   }
 
   const handleCancel = () => {
     if (confirmCtx) {
-      setActionSel((prev) => ({ ...prev, [confirmCtx.user.id]: '' }))
+      setActionSel((prev) => ({ ...prev, [confirmCtx.user.id]: "" }))
     }
     setConfirmOpen(false)
     setConfirmCtx(null)
@@ -135,8 +147,14 @@ const AdminUsersPage: React.FC = () => {
 
   return (
     <Box mt={8}>
-      <Typography variant="h4" gutterBottom>Users</Typography>
-      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      <Typography variant="h4" gutterBottom>
+        Users
+      </Typography>
+      {error && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {error}
+        </Alert>
+      )}
       <Table size="small" sx={{ mb: 3 }}>
         <TableHead>
           <TableRow>
@@ -150,42 +168,36 @@ const AdminUsersPage: React.FC = () => {
           </TableRow>
         </TableHead>
         <TableBody>
-          {users.map(u => (
+          {users.map((u) => (
             <TableRow key={u.id}>
               <TableCell>{u.id}</TableCell>
               <TableCell>{u.username}</TableCell>
               <TableCell>{u.email}</TableCell>
               <TableCell>
-                <Chip size="small" label={u.role_id === 1 ? 'Admin' : 'User'} color={u.role_id === 1 ? 'primary' : 'default'} />
+                <Chip size="small" label={u.role_id === 1 ? "Admin" : "User"} color={u.role_id === 1 ? "primary" : "default"} />
               </TableCell>
               <TableCell>
-                <Chip size="small" label={u.is_active ? 'Active' : 'Inactive'} color={u.is_active ? 'success' : 'default'} variant={u.is_active ? 'filled' : 'outlined'} />
+                <Chip size="small" label={u.is_active ? "Active" : "Inactive"} color={u.is_active ? "success" : "default"} variant={u.is_active ? "filled" : "outlined"} />
               </TableCell>
-              <TableCell>{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</TableCell>
+              <TableCell>{u.created_at ? new Date(u.created_at).toLocaleString() : "-"}</TableCell>
               <TableCell>
                 <FormControl size="small" sx={{ minWidth: 160 }}>
                   <InputLabel id={`action-label-${u.id}`}>Action</InputLabel>
                   <Select
                     labelId={`action-label-${u.id}`}
                     label="Action"
-                    value={actionSel[u.id] ?? ''}
+                    value={actionSel[u.id] ?? ""}
                     onChange={(e) => {
                       const val = e.target.value as string
                       setActionSel((prev) => ({ ...prev, [u.id]: val }))
                       handleActionChange(u, val)
                     }}
                   >
-                    <MenuItem value=""><em>None</em></MenuItem>
-                    {u.role_id === 1 ? (
-                      <MenuItem value="make-user">Make User</MenuItem>
-                    ) : (
-                      <MenuItem value="make-admin">Make Admin</MenuItem>
-                    )}
-                    {u.is_active ? (
-                      <MenuItem value="deactivate">Deactivate</MenuItem>
-                    ) : (
-                      <MenuItem value="activate">Activate</MenuItem>
-                    )}
+                    <MenuItem value="">
+                      <em>None</em>
+                    </MenuItem>
+                    {u.role_id === 1 ? <MenuItem value="make-user">Make User</MenuItem> : <MenuItem value="make-admin">Make Admin</MenuItem>}
+                    {u.is_active ? <MenuItem value="deactivate">Deactivate</MenuItem> : <MenuItem value="activate">Activate</MenuItem>}
                     {!u.is_active && <MenuItem value="resend-activation">Resend Activation</MenuItem>}
                     <MenuItem value="send-reset">Send Reset</MenuItem>
                   </Select>
@@ -200,17 +212,25 @@ const AdminUsersPage: React.FC = () => {
         <FormControl size="small" sx={{ minWidth: 240 }}>
           <InputLabel id="user-select-label">Browse files as</InputLabel>
           <Select labelId="user-select-label" label="Browse files as" value={selectedUser} onChange={(e) => setSelectedUser(e.target.value as any)}>
-            <MenuItem value=""><em>None</em></MenuItem>
-            {users.map(u => (
-              <MenuItem key={u.id} value={u.id}>{u.username} (#{u.id})</MenuItem>
+            <MenuItem value="">
+              <em>None</em>
+            </MenuItem>
+            {users.map((u) => (
+              <MenuItem key={u.id} value={u.id}>
+                {u.username} (#{u.id})
+              </MenuItem>
             ))}
           </Select>
         </FormControl>
-        <Button variant="contained" onClick={previewFiles} disabled={selectedUser === ""}>Preview root</Button>
+        <Button variant="contained" onClick={previewFiles} disabled={selectedUser === ""}>
+          Preview root
+        </Button>
       </Stack>
 
       <Stack direction="row" spacing={2} sx={{ mt: 2 }}>
-        <Button variant="outlined" onClick={openAudit}>View File Audit</Button>
+        <Button variant="outlined" onClick={openAudit}>
+          View File Audit
+        </Button>
       </Stack>
 
       {sample && (
@@ -218,7 +238,9 @@ const AdminUsersPage: React.FC = () => {
           <Typography variant="h6">Root items for user #{String(selectedUser)}</Typography>
           <ul>
             {sample.items.map((it: any) => (
-              <li key={it.name}>{it.isDir ? '📁' : '📄'} {it.name}</li>
+              <li key={it.name}>
+                {it.isDir ? "📁" : "📄"} {it.name}
+              </li>
             ))}
           </ul>
         </Box>
@@ -228,11 +250,13 @@ const AdminUsersPage: React.FC = () => {
         <DialogTitle>File Audit</DialogTitle>
         <DialogContent>
           <Stack direction="row" spacing={2} sx={{ mb: 2 }}>
-            <TextField size="small" label="User ID" value={filters.userId ?? ''} onChange={(e) => setFilters((f) => ({ ...f, userId: e.target.value ? Number(e.target.value) : undefined }))} />
-            <TextField size="small" label="Action" placeholder="upload, delete, write..." value={filters.action ?? ''} onChange={(e) => setFilters((f) => ({ ...f, action: e.target.value || undefined }))} />
-            <TextField size="small" type="date" label="From" InputLabelProps={{ shrink: true }} value={filters.from ?? ''} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value || undefined }))} />
-            <TextField size="small" type="date" label="To" InputLabelProps={{ shrink: true }} value={filters.to ?? ''} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value || undefined }))} />
-            <Button size="small" variant="contained" onClick={openAudit}>Apply</Button>
+            <TextField size="small" label="User ID" value={filters.userId ?? ""} onChange={(e) => setFilters((f) => ({ ...f, userId: e.target.value ? Number(e.target.value) : undefined }))} />
+            <TextField size="small" label="Action" placeholder="upload, delete, write..." value={filters.action ?? ""} onChange={(e) => setFilters((f) => ({ ...f, action: e.target.value || undefined }))} />
+            <TextField size="small" type="date" label="From" InputLabelProps={{ shrink: true }} value={filters.from ?? ""} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value || undefined }))} />
+            <TextField size="small" type="date" label="To" InputLabelProps={{ shrink: true }} value={filters.to ?? ""} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value || undefined }))} />
+            <Button size="small" variant="contained" onClick={openAudit}>
+              Apply
+            </Button>
           </Stack>
           {audit ? (
             <Table size="small">
@@ -252,13 +276,17 @@ const AdminUsersPage: React.FC = () => {
                     <TableCell>{row.user_id}</TableCell>
                     <TableCell>{row.action}</TableCell>
                     <TableCell>{row.rel_path}</TableCell>
-                    <TableCell><code>{row.details ? JSON.stringify(row.details) : ''}</code></TableCell>
+                    <TableCell>
+                      <code>{row.details ? JSON.stringify(row.details) : ""}</code>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           ) : (
-            <Typography variant="body2" color="text.secondary">No data</Typography>
+            <Typography variant="body2" color="text.secondary">
+              No data
+            </Typography>
           )}
         </DialogContent>
         <DialogActions>
@@ -273,7 +301,9 @@ const AdminUsersPage: React.FC = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={handleCancel}>Cancel</Button>
-          <Button variant="contained" color="primary" onClick={handleConfirm}>Confirm</Button>
+          <Button variant="contained" color="primary" onClick={handleConfirm}>
+            Confirm
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>

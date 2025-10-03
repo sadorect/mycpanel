@@ -9,7 +9,7 @@ type Props = {
 
 const AuthLayout: React.FC<Props> = ({ title, maxWidth = 520, children }) => {
   return (
-    <Box sx={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: (theme) => theme.palette.mode === 'dark' ? '#121212' : '#f5f7fb', p: 2 }}>
+    <Box sx={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: (theme) => (theme.palette.mode === "dark" ? "#121212" : "#f5f7fb"), p: 2 }}>
       <Container maxWidth={false} disableGutters sx={{ maxWidth }}>
         <Paper elevation={3} sx={{ p: { xs: 3, sm: 4 }, borderRadius: 2 }}>
           {title && (

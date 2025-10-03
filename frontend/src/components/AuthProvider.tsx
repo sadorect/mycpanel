@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { getProfile } from '../api/auth'
+import React, { createContext, useContext, useEffect, useMemo, useState } from "react"
+import { useLocation, useNavigate } from "react-router-dom"
+import { getProfile } from "../api/auth"
 
 interface AuthContextType {
   token: string | null
@@ -12,29 +12,33 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [token, setTokenState] = useState<string | null>(() => localStorage.getItem('token'))
+  const [token, setTokenState] = useState<string | null>(() => localStorage.getItem("token"))
   const [profile, setProfileState] = useState<any | null>(() => {
-    try { return JSON.parse(localStorage.getItem('profile') || 'null') } catch { return null }
+    try {
+      return JSON.parse(localStorage.getItem("profile") || "null")
+    } catch {
+      return null
+    }
   })
   const [ready, setReady] = useState(false)
 
   const setToken = (t: string | null) => {
     setTokenState(t)
-    if (t) localStorage.setItem('token', t)
-    else localStorage.removeItem('token')
+    if (t) localStorage.setItem("token", t)
+    else localStorage.removeItem("token")
   }
 
   const setProfile = (p: any | null) => {
     setProfileState(p)
     try {
-      if (p) localStorage.setItem('profile', JSON.stringify(p))
-      else localStorage.removeItem('profile')
+      if (p) localStorage.setItem("profile", JSON.stringify(p))
+      else localStorage.removeItem("profile")
     } catch {}
   }
 
   useEffect(() => {
     const init = async () => {
-      const t = localStorage.getItem('token')
+      const t = localStorage.getItem("token")
       if (t) {
         try {
           const res = await getProfile(t)
@@ -56,7 +60,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
 export const useAuth = () => {
   const ctx = useContext(AuthContext)
-  if (!ctx) throw new Error('useAuth must be used within AuthProvider')
+  if (!ctx) throw new Error("useAuth must be used within AuthProvider")
   return ctx
 }
 
@@ -65,7 +69,7 @@ export const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children 
   const location = useLocation()
   const navigate = useNavigate()
   useEffect(() => {
-    if (!token) navigate('/login', { replace: true, state: { from: location } })
+    if (!token) navigate("/login", { replace: true, state: { from: location } })
   }, [token, navigate, location])
   if (!token) return null
   return <>{children}</>

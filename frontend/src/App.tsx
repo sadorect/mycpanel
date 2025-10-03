@@ -20,67 +20,67 @@ function App() {
     <Router>
       <CssBaseline />
       <AuthProvider>
-      <Routes>
-        {/* Auth routes without layout */}
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<RegisterPage />} />
-        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="/activate" element={<ActivationPage />} />
-        {/* App routes with layout */}
-        <Route
-          path="/"
-          element={
-            <RequireAuth>
-              <AppLayout>
-                <DashboardPage />
-              </AppLayout>
-            </RequireAuth>
-          }
-        />
-        <Route
-          path="/dashboard"
-          element={
-            <RequireAuth>
-              <AppLayout>
-                <DashboardPage />
-              </AppLayout>
-            </RequireAuth>
-          }
-        />
-        <Route
-          path="/profile"
-          element={
-            <RequireAuth>
-              <AppLayout>
-                <ProfilePage />
-              </AppLayout>
-            </RequireAuth>
-          }
-        />
-        <Route
-          path="/files"
-          element={
-            <RequireAuth>
-              <AppLayout>
-                <FilesPage />
-              </AppLayout>
-            </RequireAuth>
-          }
-        />
-        <Route
-          path="/admin/users"
-          element={
-            <RequireAuth>
-              <AppLayout>
-                <AdminUsersPage />
-              </AppLayout>
-            </RequireAuth>
-          }
-        />
-        {/* Fallback */}
-        <Route path="*" element={<Navigate to="/dashboard" />} />
-      </Routes>
+        <Routes>
+          {/* Auth routes without layout */}
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/activate" element={<ActivationPage />} />
+          {/* App routes with layout */}
+          <Route
+            path="/"
+            element={
+              <RequireAuth>
+                <AppLayout>
+                  <DashboardPage />
+                </AppLayout>
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/dashboard"
+            element={
+              <RequireAuth>
+                <AppLayout>
+                  <DashboardPage />
+                </AppLayout>
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/profile"
+            element={
+              <RequireAuth>
+                <AppLayout>
+                  <ProfilePage />
+                </AppLayout>
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/files"
+            element={
+              <RequireAuth>
+                <AppLayout>
+                  <FilesPage />
+                </AppLayout>
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/admin/users"
+            element={
+              <RequireAuth>
+                <AppLayout>
+                  <AdminUsersPage />
+                </AppLayout>
+              </RequireAuth>
+            }
+          />
+          {/* Fallback */}
+          <Route path="*" element={<Navigate to="/dashboard" />} />
+        </Routes>
       </AuthProvider>
     </Router>
   )
