@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react"
-import { Box, Typography, Table, TableHead, TableRow, TableCell, TableBody, Alert, Select, MenuItem, FormControl, InputLabel, Stack, Chip, Button } from "@mui/material"
-import { getAllUsers } from "../api/auth"
+import { Box, Typography, Table, TableHead, TableRow, TableCell, TableBody, Alert, Select, MenuItem, FormControl, InputLabel, Stack, Chip, Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField } from "@mui/material"
+import { getAllUsers, adminSetActive, adminSetRole, adminResendActivation, adminSendReset, adminListFileAudit } from "../api/auth"
 import { listFiles } from "../api/files"
 
 const AdminUsersPage: React.FC = () => {
@@ -8,6 +8,13 @@ const AdminUsersPage: React.FC = () => {
   const [error, setError] = useState("")
   const [selectedUser, setSelectedUser] = useState<number | "">("")
   const [sample, setSample] = useState<any>(null)
+  const [auditOpen, setAuditOpen] = useState(false)
+  const [audit, setAudit] = useState<{ items: any[]; total: number } | null>(null)
+  const [filters, setFilters] = useState<{ userId?: number; action?: string; from?: string; to?: string }>({})
+  const [actionSel, setActionSel] = useState<Record<number, string>>({})
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [confirmText, setConfirmText] = useState("")
+  const [confirmCtx, setConfirmCtx] = useState<{ user: any; value: string } | null>(null)
 
   useEffect(() => {
     const token = localStorage.getItem("token") || ""
@@ -27,6 +34,105 @@ const AdminUsersPage: React.FC = () => {
     }
   }
 
+  const toggleActive = async (uid: number, active: boolean) => {
+    setError("")
+    try {
+      const token = localStorage.getItem("token") || ""
+      await adminSetActive(token, uid, active)
+      const r = await getAllUsers(token)
+      setUsers(r.data.users)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to update active state")
+    }
+  }
+
+  const changeRole = async (uid: number, roleId: number) => {
+    setError("")
+    try {
+      const token = localStorage.getItem("token") || ""
+      await adminSetRole(token, uid, roleId)
+      const r = await getAllUsers(token)
+      setUsers(r.data.users)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to update role")
+    }
+  }
+
+  const resendActivation = async (uid: number) => {
+    setError("")
+    try {
+      const token = localStorage.getItem("token") || ""
+      await adminResendActivation(token, uid)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to send activation")
+    }
+  }
+
+  const sendReset = async (uid: number) => {
+    setError("")
+    try {
+      const token = localStorage.getItem("token") || ""
+      await adminSendReset(token, uid)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to send reset")
+    }
+  }
+
+  const openAudit = async () => {
+    setAuditOpen(true)
+    try {
+      const token = localStorage.getItem("token") || ""
+      const r = await adminListFileAudit(token, { ...filters, limit: 100, offset: 0 })
+      setAudit(r.data)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to load audit")
+    }
+  }
+
+  const buildConfirmText = (u: any, value: string) => {
+    switch (value) {
+      case 'make-admin': return `Make ${u.username} an admin?`
+      case 'make-user': return `Change ${u.username} to a regular user?`
+      case 'activate': return `Activate ${u.username}'s account?`
+      case 'deactivate': return `Deactivate ${u.username}'s account?`
+      case 'resend-activation': return `Resend activation email to ${u.username}?`
+      case 'send-reset': return `Send password reset email to ${u.username}?`
+      default: return 'Proceed with action?'
+    }
+  }
+
+  const handleActionChange = (u: any, value: string) => {
+    if (!value) return
+    setConfirmText(buildConfirmText(u, value))
+    setConfirmCtx({ user: u, value })
+    setConfirmOpen(true)
+  }
+
+  const handleConfirm = async () => {
+    if (!confirmCtx) return
+    const { user: u, value } = confirmCtx
+    try {
+      if (value === 'make-admin') await changeRole(u.id, 1)
+      else if (value === 'make-user') await changeRole(u.id, 2)
+      else if (value === 'activate') await toggleActive(u.id, true)
+      else if (value === 'deactivate') await toggleActive(u.id, false)
+      else if (value === 'resend-activation') await resendActivation(u.id)
+      else if (value === 'send-reset') await sendReset(u.id)
+    } finally {
+      setConfirmOpen(false)
+      setConfirmCtx(null)
+      setActionSel((prev) => ({ ...prev, [u.id]: '' }))
+    }
+  }
+
+  const handleCancel = () => {
+    if (confirmCtx) {
+      setActionSel((prev) => ({ ...prev, [confirmCtx.user.id]: '' }))
+    }
+    setConfirmOpen(false)
+    setConfirmCtx(null)
+  }
+
   return (
     <Box mt={8}>
       <Typography variant="h4" gutterBottom>Users</Typography>
@@ -40,6 +146,7 @@ const AdminUsersPage: React.FC = () => {
             <TableCell>Role</TableCell>
             <TableCell>Status</TableCell>
             <TableCell>Created</TableCell>
+            <TableCell>Actions</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -55,6 +162,35 @@ const AdminUsersPage: React.FC = () => {
                 <Chip size="small" label={u.is_active ? 'Active' : 'Inactive'} color={u.is_active ? 'success' : 'default'} variant={u.is_active ? 'filled' : 'outlined'} />
               </TableCell>
               <TableCell>{u.created_at ? new Date(u.created_at).toLocaleString() : '-'}</TableCell>
+              <TableCell>
+                <FormControl size="small" sx={{ minWidth: 160 }}>
+                  <InputLabel id={`action-label-${u.id}`}>Action</InputLabel>
+                  <Select
+                    labelId={`action-label-${u.id}`}
+                    label="Action"
+                    value={actionSel[u.id] ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value as string
+                      setActionSel((prev) => ({ ...prev, [u.id]: val }))
+                      handleActionChange(u, val)
+                    }}
+                  >
+                    <MenuItem value=""><em>None</em></MenuItem>
+                    {u.role_id === 1 ? (
+                      <MenuItem value="make-user">Make User</MenuItem>
+                    ) : (
+                      <MenuItem value="make-admin">Make Admin</MenuItem>
+                    )}
+                    {u.is_active ? (
+                      <MenuItem value="deactivate">Deactivate</MenuItem>
+                    ) : (
+                      <MenuItem value="activate">Activate</MenuItem>
+                    )}
+                    {!u.is_active && <MenuItem value="resend-activation">Resend Activation</MenuItem>}
+                    <MenuItem value="send-reset">Send Reset</MenuItem>
+                  </Select>
+                </FormControl>
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -73,6 +209,10 @@ const AdminUsersPage: React.FC = () => {
         <Button variant="contained" onClick={previewFiles} disabled={selectedUser === ""}>Preview root</Button>
       </Stack>
 
+      <Stack direction="row" spacing={2} sx={{ mt: 2 }}>
+        <Button variant="outlined" onClick={openAudit}>View File Audit</Button>
+      </Stack>
+
       {sample && (
         <Box sx={{ mt: 2 }}>
           <Typography variant="h6">Root items for user #{String(selectedUser)}</Typography>
@@ -83,6 +223,59 @@ const AdminUsersPage: React.FC = () => {
           </ul>
         </Box>
       )}
+
+      <Dialog open={auditOpen} onClose={() => setAuditOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle>File Audit</DialogTitle>
+        <DialogContent>
+          <Stack direction="row" spacing={2} sx={{ mb: 2 }}>
+            <TextField size="small" label="User ID" value={filters.userId ?? ''} onChange={(e) => setFilters((f) => ({ ...f, userId: e.target.value ? Number(e.target.value) : undefined }))} />
+            <TextField size="small" label="Action" placeholder="upload, delete, write..." value={filters.action ?? ''} onChange={(e) => setFilters((f) => ({ ...f, action: e.target.value || undefined }))} />
+            <TextField size="small" type="date" label="From" InputLabelProps={{ shrink: true }} value={filters.from ?? ''} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value || undefined }))} />
+            <TextField size="small" type="date" label="To" InputLabelProps={{ shrink: true }} value={filters.to ?? ''} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value || undefined }))} />
+            <Button size="small" variant="contained" onClick={openAudit}>Apply</Button>
+          </Stack>
+          {audit ? (
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Time</TableCell>
+                  <TableCell>User</TableCell>
+                  <TableCell>Action</TableCell>
+                  <TableCell>Path</TableCell>
+                  <TableCell>Details</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {audit.items.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>{new Date(row.ts).toLocaleString()}</TableCell>
+                    <TableCell>{row.user_id}</TableCell>
+                    <TableCell>{row.action}</TableCell>
+                    <TableCell>{row.rel_path}</TableCell>
+                    <TableCell><code>{row.details ? JSON.stringify(row.details) : ''}</code></TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <Typography variant="body2" color="text.secondary">No data</Typography>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAuditOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={confirmOpen} onClose={handleCancel} maxWidth="xs" fullWidth>
+        <DialogTitle>Confirm Action</DialogTitle>
+        <DialogContent>
+          <Typography>{confirmText}</Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={handleCancel}>Cancel</Button>
+          <Button variant="contained" color="primary" onClick={handleConfirm}>Confirm</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }

@@ -46,3 +46,18 @@ export const changePassword = async (token: string, currentPassword: string, new
 
 export const getAllUsers = async (token: string) =>
   axios.get(`${API_BASE}/admin/users`, { headers: { Authorization: `Bearer ${token}` } })
+
+export const adminSetActive = (token: string, userId: number, active: boolean) =>
+  axios.post(`${API_BASE}/admin/users/${userId}/activate`, { active }, { headers: { Authorization: `Bearer ${token}` } })
+
+export const adminSetRole = (token: string, userId: number, roleId: number) =>
+  axios.post(`${API_BASE}/admin/users/${userId}/role`, { roleId }, { headers: { Authorization: `Bearer ${token}` } })
+
+export const adminResendActivation = (token: string, userId: number) =>
+  axios.post(`${API_BASE}/admin/users/${userId}/resend-activation`, {}, { headers: { Authorization: `Bearer ${token}` } })
+
+export const adminSendReset = (token: string, userId: number) =>
+  axios.post(`${API_BASE}/admin/users/${userId}/send-reset`, {}, { headers: { Authorization: `Bearer ${token}` } })
+
+export const adminListFileAudit = (token: string, params: { userId?: number; action?: string; from?: string; to?: string; limit?: number; offset?: number }) =>
+  axios.get(`${API_BASE}/admin/file-audit`, { params, headers: { Authorization: `Bearer ${token}` } })

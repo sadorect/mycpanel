@@ -39,12 +39,17 @@ async function sendEmail(to, subject, text) {
   }
   
   const transporter = nodemailer.createTransport(transportConfig)
-  await transporter.sendMail({ 
-    from: process.env.EMAIL_FROM, 
-    to, 
-    subject, 
-    text 
-  })
+  try {
+    await transporter.sendMail({ 
+      from: process.env.EMAIL_FROM, 
+      to, 
+      subject, 
+      text 
+    })
+  } catch (e) {
+    const reason = e && e.message ? e.message : 'unknown error'
+    throw new Error(`Email send failed: ${reason}`)
+  }
 }
 
 // ----- Phase 2: File Management (MVP) -----
@@ -638,6 +643,88 @@ app.get("/api/admin/users", requireAuth, requireAdmin, async (req, res) => {
   try {
     const r = await pool.query("SELECT id, username, email, role_id, is_active, created_at FROM users ORDER BY id ASC")
     res.json({ users: r.rows })
+  } catch (e) {
+    res.status(500).json({ message: e.message || "Failed to update active state" })
+  }
+})
+
+// Admin: activate/deactivate a user
+app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id)
+  const { active } = req.body || {}
+  if (!id || typeof active === 'undefined') return res.status(400).json({ message: "id and active required" })
+  try {
+    await pool.query("UPDATE users SET is_active=$1 WHERE id=$2", [!!active, id])
+    res.json({ message: "Updated" })
+  } catch (e) {
+    res.status(500).json({ message: e.message || "Failed to update role" })
+  }
+})
+
+// Admin: change role
+app.post("/api/admin/users/:id/role", requireAuth, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id)
+  const { roleId } = req.body || {}
+  if (!id || !roleId) return res.status(400).json({ message: "id and roleId required" })
+  try {
+    await pool.query("UPDATE users SET role_id=$1 WHERE id=$2", [Number(roleId), id])
+    res.json({ message: "Updated" })
+  } catch (e) {
+    res.status(500).json({ message: e.message || "Failed to resend activation" })
+  }
+})
+
+// Admin: resend activation to a specific user
+app.post("/api/admin/users/:id/resend-activation", requireAuth, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id)
+  if (!id) return res.status(400).json({ message: "id required" })
+  try {
+    const r = await pool.query("SELECT email, is_active FROM users WHERE id=$1", [id])
+    if (r.rows.length === 0) return res.status(404).json({ message: "User not found" })
+    const user = r.rows[0]
+    if (user.is_active) return res.status(400).json({ message: "Account already active" })
+    const activationToken = jwt.sign({ userId: id }, process.env.JWT_SECRET, { expiresIn: "1d" })
+    await sendEmail(user.email, "Activate your account", `Activation link: ${process.env.FRONTEND_URL}/activate?token=${activationToken}`)
+    res.json({ message: "Activation email sent" })
+  } catch (e) {
+    res.status(500).json({ message: e.message || "Failed to send reset" })
+  }
+})
+
+// Admin: send password reset link to a specific user
+app.post("/api/admin/users/:id/send-reset", requireAuth, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id)
+  if (!id) return res.status(400).json({ message: "id required" })
+  try {
+    const r = await pool.query("SELECT email FROM users WHERE id=$1", [id])
+    if (r.rows.length === 0) return res.status(404).json({ message: "User not found" })
+    const resetToken = jwt.sign({ userId: id }, process.env.JWT_SECRET, { expiresIn: "1h" })
+    await sendEmail(r.rows[0].email, "Password Reset", `Reset link: ${process.env.FRONTEND_URL}/reset-password?token=${resetToken}`)
+    res.json({ message: "Reset email sent" })
+  } catch (e) {
+    res.status(500).json({ message: "Server error" })
+  }
+})
+
+// Admin: file audit listing
+app.get("/api/admin/file-audit", requireAuth, requireAdmin, async (req, res) => {
+  const { userId, action, from, to, limit = 100, offset = 0 } = req.query
+  try {
+    const clauses = []
+    const params = []
+    let idx = 1
+    if (userId) { clauses.push(`user_id = $${idx++}`); params.push(Number(userId)) }
+    if (action) { clauses.push(`action = $${idx++}`); params.push(String(action)) }
+    if (from) { clauses.push(`ts >= $${idx++}`); params.push(new Date(String(from))) }
+    if (to) { clauses.push(`ts <= $${idx++}`); params.push(new Date(String(to))) }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""
+    const q = `SELECT * FROM file_audit ${where} ORDER BY ts DESC LIMIT $${idx++} OFFSET $${idx++}`
+    params.push(Number(limit))
+    params.push(Number(offset))
+    const rows = await pool.query(q, params)
+    const countQ = `SELECT count(*)::int as cnt FROM file_audit ${where}`
+    const count = await pool.query(countQ, params.slice(0, params.length - 2))
+    res.json({ items: rows.rows, total: count.rows[0].cnt })
   } catch (e) {
     res.status(500).json({ message: "Server error" })
   }
