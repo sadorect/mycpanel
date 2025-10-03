@@ -13,11 +13,13 @@ import ResetPasswordPage from "./pages/ResetPasswordPage"
 import ActivationPage from "./pages/ActivationPage"
 import FilesPage from "./pages/FilesPage"
 import AdminUsersPage from "./pages/AdminUsersPage"
+import { AuthProvider, RequireAuth } from "./components/AuthProvider"
 
 function App() {
   return (
     <Router>
       <CssBaseline />
+      <AuthProvider>
       <Routes>
         {/* Auth routes without layout */}
         <Route path="/login" element={<LoginPage />} />
@@ -29,46 +31,57 @@ function App() {
         <Route
           path="/"
           element={
-            <AppLayout>
-              <DashboardPage />
-            </AppLayout>
+            <RequireAuth>
+              <AppLayout>
+                <DashboardPage />
+              </AppLayout>
+            </RequireAuth>
           }
         />
         <Route
           path="/dashboard"
           element={
-            <AppLayout>
-              <DashboardPage />
-            </AppLayout>
+            <RequireAuth>
+              <AppLayout>
+                <DashboardPage />
+              </AppLayout>
+            </RequireAuth>
           }
         />
         <Route
           path="/profile"
           element={
-            <AppLayout>
-              <ProfilePage />
-            </AppLayout>
+            <RequireAuth>
+              <AppLayout>
+                <ProfilePage />
+              </AppLayout>
+            </RequireAuth>
           }
         />
         <Route
           path="/files"
           element={
-            <AppLayout>
-              <FilesPage />
-            </AppLayout>
+            <RequireAuth>
+              <AppLayout>
+                <FilesPage />
+              </AppLayout>
+            </RequireAuth>
           }
         />
         <Route
           path="/admin/users"
           element={
-            <AppLayout>
-              <AdminUsersPage />
-            </AppLayout>
+            <RequireAuth>
+              <AppLayout>
+                <AdminUsersPage />
+              </AppLayout>
+            </RequireAuth>
           }
         />
         {/* Fallback */}
         <Route path="*" element={<Navigate to="/dashboard" />} />
       </Routes>
+      </AuthProvider>
     </Router>
   )
 }

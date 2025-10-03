@@ -648,6 +648,42 @@ app.get("/api/admin/users", requireAuth, requireAdmin, async (req, res) => {
   }
 })
 
+// Admin: system health check (DB, Redis, SMTP)
+app.get("/api/admin/health", requireAuth, requireAdmin, async (req, res) => {
+  const result = { db: { ok: false, error: null }, redis: { ok: false, error: null }, smtp: { ok: false, error: null } }
+  // DB
+  try {
+    await pool.query("SELECT 1")
+    result.db.ok = true
+  } catch (e) {
+    result.db.error = e.message
+  }
+  // Redis
+  try {
+    const pong = await redis.ping()
+    result.redis.ok = pong === 'PONG'
+    if (!result.redis.ok) result.redis.error = `Unexpected PING response: ${pong}`
+  } catch (e) {
+    result.redis.error = e.message
+  }
+  // SMTP (verify)
+  try {
+    const transportConfig = { host: process.env.EMAIL_HOST, port: parseInt(process.env.EMAIL_PORT), secure: false }
+    if (process.env.EMAIL_USER && process.env.EMAIL_USER !== 'null' && process.env.EMAIL_PASS && process.env.EMAIL_PASS !== 'null') {
+      transportConfig.auth = { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS }
+    }
+    const transporter = nodemailer.createTransport(transportConfig)
+    await Promise.race([
+      transporter.verify(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('SMTP verify timeout')), 3000))
+    ])
+    result.smtp.ok = true
+  } catch (e) {
+    result.smtp.error = e.message
+  }
+  res.json(result)
+})
+
 // Admin: activate/deactivate a user
 app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id)
