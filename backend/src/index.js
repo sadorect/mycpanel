@@ -67,6 +67,14 @@ function ensureFileRoot() {
 }
 ensureFileRoot()
 
+function ensureUserRoot(userId) {
+  const userRoot = path.join(FILE_ROOT, String(userId))
+  if (!fs.existsSync(userRoot)) {
+    fs.mkdirSync(userRoot, { recursive: true })
+  }
+  return userRoot
+}
+
 // Auth middleware (simple JWT check)
 function requireAuth(req, res, next) {
   const auth = req.headers.authorization || ""
@@ -81,8 +89,9 @@ function requireAuth(req, res, next) {
 }
 
 // Prevent path traversal, resolve inside FILE_ROOT
-function resolveSafe(p = "") {
-  const target = path.resolve(FILE_ROOT, p.replace(/^\/+/, ""))
+function resolveSafe(userId, p = "") {
+  const root = ensureUserRoot(userId)
+  const target = path.resolve(root, p.replace(/^\/+/, ""))
   if (!target.startsWith(FILE_ROOT)) {
     throw Object.assign(new Error("Invalid path"), { status: 400 })
   }
@@ -93,7 +102,7 @@ function resolveSafe(p = "") {
 app.get("/api/files", requireAuth, async (req, res) => {
   try {
     const rel = req.query.path || "."
-    const abs = resolveSafe(rel)
+    const abs = resolveSafe(req.user.userId, rel)
     const entries = await fsp.readdir(abs, { withFileTypes: true })
     const detailed = await Promise.all(
       entries.map(async (ent) => {
@@ -107,7 +116,7 @@ app.get("/api/files", requireAuth, async (req, res) => {
         }
       })
     )
-    res.json({ path: rel, items: detailed })
+    res.json({ path: rel, items: detailed, total: detailed.length })
   } catch (err) {
     const code = err.status || 500
     res.status(code).json({ message: err.message || "Failed to list files" })
@@ -119,8 +128,9 @@ app.post("/api/files/mkdir", requireAuth, async (req, res) => {
   try {
     const { path: rel } = req.body || {}
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(rel)
+    const abs = resolveSafe(req.user.userId, rel)
     await fsp.mkdir(abs, { recursive: true })
+    await logFileAction(req.user.userId, "mkdir", rel)
     res.json({ message: "Directory created" })
   } catch (err) {
     res.status(400).json({ message: err.message || "Failed to create directory" })
@@ -132,9 +142,10 @@ app.post("/api/files/rename", requireAuth, async (req, res) => {
   try {
     const { from, to } = req.body || {}
     if (!from || !to) return res.status(400).json({ message: "from and to required" })
-    const absFrom = resolveSafe(from)
-    const absTo = resolveSafe(to)
+    const absFrom = resolveSafe(req.user.userId, from)
+    const absTo = resolveSafe(req.user.userId, to)
     await fsp.rename(absFrom, absTo)
+    await logFileAction(req.user.userId, "rename", from, { to })
     res.json({ message: "Renamed" })
   } catch (err) {
     res.status(400).json({ message: err.message || "Failed to rename" })
@@ -146,7 +157,7 @@ app.delete("/api/files", requireAuth, async (req, res) => {
   try {
     const rel = req.query.path
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(rel)
+    const abs = resolveSafe(req.user.userId, rel)
     const st = await fsp.stat(abs).catch(() => null)
     if (!st) return res.status(404).json({ message: "Not found" })
     if (st.isDirectory()) {
@@ -154,6 +165,7 @@ app.delete("/api/files", requireAuth, async (req, res) => {
     } else {
       await fsp.unlink(abs)
     }
+    await logFileAction(req.user.userId, "delete", rel)
     res.json({ message: "Deleted" })
   } catch (err) {
     res.status(400).json({ message: err.message || "Failed to delete" })
@@ -165,7 +177,7 @@ const upload = multer({ dest: path.join(FILE_ROOT, ".tmp") })
 app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, res) => {
   try {
     const rel = req.query.path || "."
-    const absDest = resolveSafe(rel)
+    const absDest = resolveSafe(req.user.userId, rel)
     await fsp.mkdir(absDest, { recursive: true })
     const moves = (req.files || []).map((file) => {
       const dest = path.join(absDest, file.originalname)
@@ -185,6 +197,10 @@ app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, re
       })
     })
     await Promise.all(moves)
+    for (const f of req.files || []) {
+      const p = path.join(rel === "." ? "" : rel, f.originalname).replace(/^\/+/, "")
+      await logFileAction(req.user.userId, "upload", p)
+    }
     res.json({ message: "Uploaded" })
   } catch (err) {
     res.status(400).json({ message: err.message || "Upload failed" })
@@ -201,16 +217,17 @@ app.get("/api/files/download", async (req, res) => {
     const token = headerToken || queryToken
     if (!token) return res.status(401).json({ message: "Unauthorized" })
     try {
-      jwt.verify(token, process.env.JWT_SECRET)
+      req.user = jwt.verify(token, process.env.JWT_SECRET)
     } catch (e) {
       return res.status(401).json({ message: "Invalid token" })
     }
 
     const rel = req.query.path
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(rel)
+    const abs = resolveSafe(req.user.userId, rel)
     const st = await fsp.stat(abs)
     if (st.isDirectory()) return res.status(400).json({ message: "Use zip endpoint for directories" })
+    await logFileAction(req.user.userId, "download", rel)
     res.download(abs)
   } catch (err) {
     res.status(400).json({ message: err.message || "Download failed" })
@@ -226,14 +243,14 @@ app.get("/api/files/zip", async (req, res) => {
     const token = headerToken || queryToken
     if (!token) return res.status(401).json({ message: "Unauthorized" })
     try {
-      jwt.verify(token, process.env.JWT_SECRET)
+      req.user = jwt.verify(token, process.env.JWT_SECRET)
     } catch (e) {
       return res.status(401).json({ message: "Invalid token" })
     }
 
     const rel = req.query.path
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(rel)
+    const abs = resolveSafe(req.user.userId, rel)
     const st = await fsp.stat(abs)
 
     const baseName = st.isDirectory() ? path.basename(abs) : path.parse(abs).name
@@ -251,10 +268,82 @@ app.get("/api/files/zip", async (req, res) => {
       archive.file(abs, { name: path.basename(abs) })
     }
     archive.finalize()
+    await logFileAction(req.user.userId, "zip", rel)
   } catch (err) {
     res.status(400).json({ message: err.message || "Zip failed" })
   }
 })
+
+// Content preview endpoints
+const mime = require("mime-types")
+
+// Raw stream with proper Content-Type (no download disposition)
+app.get("/api/files/raw", async (req, res) => {
+  try {
+    const auth = req.headers.authorization || ""
+    const headerToken = auth.startsWith("Bearer ") ? auth.slice(7) : null
+    const queryToken = req.query.token
+    const token = headerToken || queryToken
+    if (!token) return res.status(401).json({ message: "Unauthorized" })
+    try {
+      req.user = jwt.verify(token, process.env.JWT_SECRET)
+    } catch (e) {
+      return res.status(401).json({ message: "Invalid token" })
+    }
+    const rel = req.query.path
+    if (!rel) return res.status(400).json({ message: "Path required" })
+    const abs = resolveSafe(req.user.userId, rel)
+    const st = await fsp.stat(abs)
+    if (st.isDirectory()) return res.status(400).json({ message: "Not a file" })
+    const type = mime.lookup(abs) || "application/octet-stream"
+    res.setHeader("Content-Type", type)
+    await logFileAction(req.user.userId, "preview", rel)
+    fs.createReadStream(abs).pipe(res)
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Raw stream failed" })
+  }
+})
+
+// Read small text files for preview (limit 1MB)
+app.get("/api/files/text", requireAuth, async (req, res) => {
+  try {
+    const rel = req.query.path
+    if (!rel) return res.status(400).json({ message: "Path required" })
+    const abs = resolveSafe(req.user.userId, rel)
+    const st = await fsp.stat(abs)
+    if (st.size > 1024 * 1024) return res.status(413).json({ message: "File too large for text preview" })
+    const buf = await fsp.readFile(abs)
+    await logFileAction(req.user.userId, "preview-text", rel)
+    res.json({ content: buf.toString("utf8") })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Text preview failed" })
+  }
+})
+
+// ---- Audit logging ----
+async function ensureFileAuditTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS file_audit (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      action VARCHAR(32) NOT NULL,
+      rel_path TEXT NOT NULL,
+      details JSONB,
+      ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `)
+}
+
+async function logFileAction(userId, action, relPath, details = null) {
+  try {
+    await pool.query(
+      "INSERT INTO file_audit (user_id, action, rel_path, details) VALUES ($1, $2, $3, $4)",
+      [userId, action, relPath, details]
+    )
+  } catch (e) {
+    console.error("audit log failed:", e.message)
+  }
+}
 
 // Registration
 app.post("/api/auth/register", async (req, res) => {
@@ -431,6 +520,7 @@ app.listen(PORT, async () => {
   console.log(`Backend running on port ${PORT}`)
   // Create test accounts if not exist
   try {
+    await ensureFileAuditTable()
     const adminExists = await pool.query("SELECT id FROM users WHERE email = $1", ["admin@demo.local"])
     if (adminExists.rows.length === 0) {
       const hash = await bcrypt.hash("adminpass", 10)

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react"
 import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions } from "@mui/material"
 import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath } from "../api/files"
+import axios from "axios"
 
 const FilesPage: React.FC = () => {
   const [path, setPath] = useState<string>(".")
@@ -13,13 +14,18 @@ const FilesPage: React.FC = () => {
   const [renameTo, setRenameTo] = useState("")
 
   const token = localStorage.getItem("token") || ""
+  const [page, setPage] = useState(0)
+  const [rowsPerPage, setRowsPerPage] = useState(25)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null)
+  const [previewText, setPreviewText] = useState<string | null>(null)
 
   const load = async (p: string) => {
     setLoading(true)
     setError("")
     try {
-      const res = await listFiles(token, p)
-      setItems(res.data.items)
+  const res = await listFiles(token, p)
+  setItems(res.data.items)
       setPath(p)
     } catch (e: any) {
       setError(e.response?.data?.message || "Failed to load files")
@@ -40,10 +46,22 @@ const FilesPage: React.FC = () => {
     const files = ev.target.files
     if (!files) return
     try {
-      await uploadFiles(token, path, Array.from(files))
+      // manual axios call to capture progress
+      const form = new FormData()
+      Array.from(files).forEach((f) => form.append("files", f))
+      await axios.post("/api/files/upload", form, {
+        baseURL: process.env.REACT_APP_API_BASE || "http://localhost:4000/api",
+        params: { path },
+        headers: { Authorization: `Bearer ${token}` },
+        onUploadProgress: (e) => {
+          if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100))
+        },
+      })
+      setUploadProgress(null)
       load(path)
     } catch (e: any) {
-      setError(e.response?.data?.message || "Upload failed")
+      setUploadProgress(null)
+      setError(e.response?.data?.message || e.message || "Upload failed")
     }
   }
 
@@ -106,6 +124,9 @@ const FilesPage: React.FC = () => {
       </Typography>
 
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {uploadProgress !== null && (
+        <Alert severity="info" sx={{ mb: 2 }}>Uploading… {uploadProgress}%</Alert>
+      )}
 
       <Breadcrumbs aria-label="breadcrumb" sx={{ mb: 2 }}>
         <MLink underline="hover" color="inherit" onClick={() => load(".")}>root</MLink>
@@ -135,7 +156,7 @@ const FilesPage: React.FC = () => {
           </TableRow>
         </TableHead>
         <TableBody>
-          {items.map((it) => (
+          {items.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage).map((it) => (
             <TableRow key={it.name} hover>
               <TableCell>{it.name}</TableCell>
               <TableCell>{it.isDir ? "Folder" : "File"}</TableCell>
@@ -147,6 +168,31 @@ const FilesPage: React.FC = () => {
                 ) : (
                   <Button size="small" href={downloadFileUrl(path === "." ? it.name : `${path}/${it.name}`)}>Download</Button>
                 )}
+                {!it.isDir && (
+                  <Button size="small" onClick={async () => {
+                    const rel = path === "." ? it.name : `${path}/${it.name}`
+                    // basic type inference for preview
+                    const lower = it.name.toLowerCase()
+                    if (/(\.png|\.jpg|\.jpeg|\.gif|\.webp|\.svg)$/.test(lower)) {
+                      const token = localStorage.getItem("token") || ""
+                      const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+                      const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
+                      setPreviewText(null)
+                      setPreviewSrc(url)
+                    } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml)$/.test(lower)) {
+                      try {
+                        setPreviewSrc(null)
+                        const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+                        const res = await axios.get(`${base}/files/text`, { params: { path: rel }, headers: { Authorization: `Bearer ${token}` } })
+                        setPreviewText(res.data.content)
+                      } catch (err: any) {
+                        setError(err.response?.data?.message || "Preview failed")
+                      }
+                    } else {
+                      setError("Preview not supported for this file type")
+                    }
+                  }}>Preview</Button>
+                )}
                 <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`)}>Zip</Button>
                 <Button size="small" onClick={() => openRename(it.name)}>Rename</Button>
                 <Button size="small" color="error" onClick={() => onDelete(it.name)}>Delete</Button>
@@ -155,6 +201,23 @@ const FilesPage: React.FC = () => {
           ))}
         </TableBody>
       </Table>
+
+      {(previewSrc || previewText) && (
+        <Box mt={2}>
+          <Typography variant="h6" gutterBottom>Preview</Typography>
+          {previewSrc && (
+            <Box sx={{ border: "1px solid #ddd", p: 1 }}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={previewSrc} alt="preview" style={{ maxWidth: "100%" }} />
+            </Box>
+          )}
+          {previewText && (
+            <Box sx={{ border: "1px solid #ddd", p: 1, whiteSpace: "pre-wrap", maxHeight: 400, overflow: "auto" }}>
+              {previewText}
+            </Box>
+          )}
+        </Box>
+      )}
 
       <Dialog open={renameOpen} onClose={() => setRenameOpen(false)}>
         <DialogTitle>Rename</DialogTitle>
