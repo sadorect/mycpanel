@@ -351,8 +351,12 @@ app.get("/api/files/raw", async (req, res) => {
 app.get("/api/files/text", requireAuth, async (req, res) => {
   try {
     const rel = req.query.path
+    const targetUserId = req.query.userId
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     const st = await fsp.stat(abs)
     if (st.size > 1024 * 1024) return res.status(413).json({ message: "File too large for text preview" })
     const buf = await fsp.readFile(abs)
@@ -366,9 +370,12 @@ app.get("/api/files/text", requireAuth, async (req, res) => {
 // Write text file with optional backup
 app.post("/api/files/write", requireAuth, async (req, res) => {
   try {
-    const { path: rel, content, backup } = req.body || {}
+    const { path: rel, content, backup, userId: targetUserId } = req.body || {}
     if (!rel || typeof content !== "string") return res.status(400).json({ message: "path and content required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     await fsp.mkdir(path.dirname(abs), { recursive: true })
     // Backup if requested and file exists
     const exists = await fsp.stat(abs).then(() => true).catch(() => false)
@@ -379,7 +386,7 @@ app.post("/api/files/write", requireAuth, async (req, res) => {
       await fsp.copyFile(abs, bak)
     }
     await fsp.writeFile(abs, content, "utf8")
-    await logFileAction(req.user.userId, "write", rel, { backup: !!backup })
+    await logFileAction(req.user.userId, "write", rel, { backup: !!backup, targetUserId: targetUserId || req.user.userId })
     res.json({ message: "Saved" })
   } catch (err) {
     res.status(400).json({ message: err.message || "Save failed" })

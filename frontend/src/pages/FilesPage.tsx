@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react"
-import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack } from "@mui/material"
+import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl } from "@mui/material"
 import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath } from "../api/files"
 import axios from "axios"
 import DragAndDrop from "../components/DragAndDrop"
-import { getProfile } from "../api/auth"
+import { getProfile, getAllUsers } from "../api/auth"
 
 const FilesPage: React.FC = () => {
   const [path, setPath] = useState<string>(".")
@@ -26,12 +26,14 @@ const FilesPage: React.FC = () => {
   const [editPath, setEditPath] = useState("")
   const [editContent, setEditContent] = useState("")
   const [isAdmin, setIsAdmin] = useState(false)
+  const [targetUserId, setTargetUserId] = useState<number | "">("")
+  const [users, setUsers] = useState<any[]>([])
 
   const load = async (p: string) => {
     setLoading(true)
     setError("")
     try {
-  const res = await listFiles(token, p)
+  const res = await listFiles(token, p, typeof targetUserId === 'number' ? targetUserId : undefined)
   setItems(res.data.items)
       setPath(p)
     } catch (e: any) {
@@ -49,6 +51,12 @@ const FilesPage: React.FC = () => {
           const prof = await getProfile(t)
           const p = prof.data || {}
           setIsAdmin(!!(p.role === "admin" || p.role_id === 1 || p.is_admin))
+          if (!!(p.role === "admin" || p.role_id === 1 || p.is_admin)) {
+            try {
+              const r = await getAllUsers(t)
+              setUsers(r.data.users || [])
+            } catch {}
+          }
         } catch {}
       }
       load(".")
@@ -69,7 +77,7 @@ const FilesPage: React.FC = () => {
       Array.from(files).forEach((f) => form.append("files", f))
       const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
       await axios.post(`${base}/files/upload`, form, {
-        params: { path },
+        params: { path, userId: typeof targetUserId === 'number' ? targetUserId : undefined },
         headers: { Authorization: `Bearer ${token}` },
         onUploadProgress: (e) => {
           if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100))
@@ -87,7 +95,7 @@ const FilesPage: React.FC = () => {
     if (!newFolder) return
     const rel = path === "." ? newFolder : `${path}/${newFolder}`
     try {
-      await mkdir(token, rel)
+      await mkdir(token, rel, typeof targetUserId === 'number' ? targetUserId : undefined)
       setNewFolder("")
       load(path)
     } catch (e: any) {
@@ -111,7 +119,7 @@ const FilesPage: React.FC = () => {
   const onDelete = async (name: string) => {
     const target = path === "." ? name : `${path}/${name}`
     try {
-      await deletePath(token, target)
+      await deletePath(token, target, typeof targetUserId === 'number' ? targetUserId : undefined)
       load(path)
     } catch (e: any) {
       setError(e.response?.data?.message || "Failed to delete")
@@ -127,7 +135,7 @@ const FilesPage: React.FC = () => {
 
   const doRename = async () => {
     try {
-      await renamePath(token, renameFrom, renameTo)
+      await renamePath(token, renameFrom, renameTo, typeof targetUserId === 'number' ? targetUserId : undefined)
       setRenameOpen(false)
       load(path)
     } catch (e: any) {
@@ -153,7 +161,7 @@ const FilesPage: React.FC = () => {
         ))}
       </Breadcrumbs>
 
-      <Box display="flex" gap={2} mb={2}>
+      <Box display="flex" gap={2} mb={2} alignItems="center">
         <Button variant="outlined" onClick={up}>Up</Button>
         <Button variant="contained" component="label">
           Upload
@@ -161,6 +169,17 @@ const FilesPage: React.FC = () => {
         </Button>
         <TextField size="small" placeholder="New folder name" value={newFolder} onChange={(e) => setNewFolder(e.target.value)} />
         <Button variant="outlined" onClick={onMkdir}>Create Folder</Button>
+        {isAdmin && (
+          <FormControl size="small" sx={{ minWidth: 220 }}>
+            <InputLabel id="user-select-label">Browse as user</InputLabel>
+            <Select labelId="user-select-label" label="Browse as user" value={targetUserId} onChange={(e) => { setTargetUserId(e.target.value as any); load(path) }}>
+              <MenuItem value=""><em>Self</em></MenuItem>
+              {users.map(u => (
+                <MenuItem key={u.id} value={u.id}>{u.username} (#{u.id})</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
       </Box>
 
       <Box mb={2}>
@@ -170,7 +189,7 @@ const FilesPage: React.FC = () => {
             files.forEach((f) => form.append("files", f))
             const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
             await axios.post(`${base}/files/upload`, form, {
-              params: { path },
+              params: { path, userId: typeof targetUserId === 'number' ? targetUserId : undefined },
               headers: { Authorization: `Bearer ${token}` },
               onUploadProgress: (e) => { if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100)) },
             })
@@ -204,7 +223,7 @@ const FilesPage: React.FC = () => {
                 {it.isDir ? (
                   <Button size="small" onClick={() => enter(it.name)}>Open</Button>
                 ) : (
-                  <Button size="small" href={downloadFileUrl(path === "." ? it.name : `${path}/${it.name}`)}>Download</Button>
+                  <Button size="small" href={downloadFileUrl(path === "." ? it.name : `${path}/${it.name}`, typeof targetUserId === 'number' ? targetUserId : undefined)}>Download</Button>
                 )}
                 {!it.isDir && (
                   <Button size="small" onClick={async () => {
@@ -229,7 +248,7 @@ const FilesPage: React.FC = () => {
                       try {
                         setPreviewSrc(null)
                         const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-                        const res = await axios.get(`${base}/files/text`, { params: { path: rel }, headers: { Authorization: `Bearer ${token}` } })
+                        const res = await axios.get(`${base}/files/text`, { params: { path: rel, userId: typeof targetUserId === 'number' ? targetUserId : undefined }, headers: { Authorization: `Bearer ${token}` } })
                         setPreviewText(res.data.content)
                         setPreviewType("text")
                         setEditPath(rel)
@@ -242,9 +261,9 @@ const FilesPage: React.FC = () => {
                     }
                   }}>Preview</Button>
                 )}
-                <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`)}>Zip</Button>
-                {isAdmin && <Button size="small" onClick={() => openRename(it.name)}>Rename</Button>}
-                {isAdmin && <Button size="small" color="error" onClick={() => onDelete(it.name)}>Delete</Button>}
+                <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`, typeof targetUserId === 'number' ? targetUserId : undefined)}>Zip</Button>
+                <Button size="small" onClick={() => openRename(it.name)}>Rename</Button>
+                <Button size="small" color="error" onClick={() => onDelete(it.name)}>Delete</Button>
               </TableCell>
             </TableRow>
           ))}
@@ -290,7 +309,7 @@ const FilesPage: React.FC = () => {
           <Button variant="contained" onClick={async () => {
             try {
               const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-              await axios.post(`${base}/files/write`, { path: editPath, content: editContent, backup: true }, { headers: { Authorization: `Bearer ${token}` } })
+              await axios.post(`${base}/files/write`, { path: editPath, content: editContent, backup: true, userId: typeof targetUserId === 'number' ? targetUserId : undefined }, { headers: { Authorization: `Bearer ${token}` } })
               setEditOpen(false)
               setPreviewText(editContent)
               load(path)
