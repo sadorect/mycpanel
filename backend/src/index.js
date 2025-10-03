@@ -47,6 +47,146 @@ async function sendEmail(to, subject, text) {
   })
 }
 
+// ----- Phase 2: File Management (MVP) -----
+const fs = require("fs")
+const fsp = require("fs/promises")
+const path = require("path")
+const multer = require("multer")
+
+const FILE_ROOT = path.resolve(process.env.FILE_ROOT || path.join(process.cwd(), "storage"))
+
+function ensureFileRoot() {
+  if (!fs.existsSync(FILE_ROOT)) {
+    fs.mkdirSync(FILE_ROOT, { recursive: true })
+  }
+}
+ensureFileRoot()
+
+// Auth middleware (simple JWT check)
+function requireAuth(req, res, next) {
+  const auth = req.headers.authorization || ""
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : null
+  if (!token) return res.status(401).json({ message: "Unauthorized" })
+  try {
+    req.user = jwt.verify(token, process.env.JWT_SECRET)
+    return next()
+  } catch (e) {
+    return res.status(401).json({ message: "Invalid token" })
+  }
+}
+
+// Prevent path traversal, resolve inside FILE_ROOT
+function resolveSafe(p = "") {
+  const target = path.resolve(FILE_ROOT, p.replace(/^\/+/, ""))
+  if (!target.startsWith(FILE_ROOT)) {
+    throw Object.assign(new Error("Invalid path"), { status: 400 })
+  }
+  return target
+}
+
+// List files
+app.get("/api/files", requireAuth, async (req, res) => {
+  try {
+    const rel = req.query.path || "."
+    const abs = resolveSafe(rel)
+    const entries = await fsp.readdir(abs, { withFileTypes: true })
+    const detailed = await Promise.all(
+      entries.map(async (ent) => {
+        const full = path.join(abs, ent.name)
+        const st = await fsp.stat(full)
+        return {
+          name: ent.name,
+          isDir: ent.isDirectory(),
+          size: st.size,
+          mtime: st.mtimeMs,
+        }
+      })
+    )
+    res.json({ path: rel, items: detailed })
+  } catch (err) {
+    const code = err.status || 500
+    res.status(code).json({ message: err.message || "Failed to list files" })
+  }
+})
+
+// Create directory
+app.post("/api/files/mkdir", requireAuth, async (req, res) => {
+  try {
+    const { path: rel } = req.body || {}
+    if (!rel) return res.status(400).json({ message: "Path required" })
+    const abs = resolveSafe(rel)
+    await fsp.mkdir(abs, { recursive: true })
+    res.json({ message: "Directory created" })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Failed to create directory" })
+  }
+})
+
+// Rename
+app.post("/api/files/rename", requireAuth, async (req, res) => {
+  try {
+    const { from, to } = req.body || {}
+    if (!from || !to) return res.status(400).json({ message: "from and to required" })
+    const absFrom = resolveSafe(from)
+    const absTo = resolveSafe(to)
+    await fsp.rename(absFrom, absTo)
+    res.json({ message: "Renamed" })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Failed to rename" })
+  }
+})
+
+// Delete
+app.delete("/api/files", requireAuth, async (req, res) => {
+  try {
+    const rel = req.query.path
+    if (!rel) return res.status(400).json({ message: "Path required" })
+    const abs = resolveSafe(rel)
+    const st = await fsp.stat(abs).catch(() => null)
+    if (!st) return res.status(404).json({ message: "Not found" })
+    if (st.isDirectory()) {
+      await fsp.rm(abs, { recursive: true, force: true })
+    } else {
+      await fsp.unlink(abs)
+    }
+    res.json({ message: "Deleted" })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Failed to delete" })
+  }
+})
+
+// Upload
+const upload = multer({ dest: path.join(FILE_ROOT, ".tmp") })
+app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, res) => {
+  try {
+    const rel = req.query.path || "."
+    const absDest = resolveSafe(rel)
+    await fsp.mkdir(absDest, { recursive: true })
+    const moves = (req.files || []).map((file) => {
+      const dest = path.join(absDest, file.originalname)
+      return fsp.rename(file.path, dest)
+    })
+    await Promise.all(moves)
+    res.json({ message: "Uploaded" })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Upload failed" })
+  }
+})
+
+// Download file
+app.get("/api/files/download", requireAuth, async (req, res) => {
+  try {
+    const rel = req.query.path
+    if (!rel) return res.status(400).json({ message: "Path required" })
+    const abs = resolveSafe(rel)
+    const st = await fsp.stat(abs)
+    if (st.isDirectory()) return res.status(400).json({ message: "Use zip endpoint for directories" })
+    res.download(abs)
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Download failed" })
+  }
+})
+
 // Registration
 app.post("/api/auth/register", async (req, res) => {
   const { username, email, password } = req.body

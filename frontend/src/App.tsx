@@ -10,6 +10,7 @@ import ProfilePage from "./pages/ProfilePage"
 import ForgotPasswordPage from "./pages/ForgotPasswordPage"
 import ResetPasswordPage from "./pages/ResetPasswordPage"
 import ActivationPage from "./pages/ActivationPage"
+import FilesPage from "./pages/FilesPage"
 
 function App() {
   return (
@@ -24,6 +25,7 @@ function App() {
           <Route path="/activate" element={<ActivationPage />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/files" element={<FilesPage />} />
           <Route path="/" element={<Navigate to="/login" />} />
         </Routes>
       </Container>

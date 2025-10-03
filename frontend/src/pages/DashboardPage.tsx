@@ -11,6 +11,9 @@ const DashboardPage: React.FC = () => {
       <Button href="/profile" color="primary">
         Profile
       </Button>
+      <Button href="/files" color="primary">
+        Files
+      </Button>
       <Button href="/login" color="secondary">
         Logout
       </Button>
