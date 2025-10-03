@@ -42,6 +42,15 @@ This document tracks scope, what’s done, what’s pending, and how to verify e
 - Tests: backend unit/integration; minimal frontend tests for auth and file actions
 - Docs: expand API examples; add ERD/diagrams
 
+### 2025-10-03 – Current branch `next-steps`
+
+- Added folders-first sorting (backend+frontend toggle)
+- Implemented bulk operations: bulk-delete and zip-multi (backend+frontend)
+- Added admin "Send Test Email" endpoint and UI
+- React-window v2 compatibility and auto-sized virtualization on Files page
+- Hardened error handling for API details rendering
+- Known issue: Files page throws a runtime error for some authenticated users on render (react-window List warns on undefined prop leading to Object.values crash). Temporary mitigation added (numeric width and empty ariaAttributes), but bug still reproduces in certain states. Needs follow-up to isolate prop shape passed into List and upgrade types accordingly.
+
 ## Verification checklist
 
 - Mail delivery: Use Mailpit (SMTP 1025) and confirm emails appear at http://localhost:8025
