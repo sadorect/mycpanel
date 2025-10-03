@@ -677,6 +677,20 @@ app.get("/api/admin/health", requireAuth, requireAdmin, async (req, res) => {
   res.json(result)
 })
 
+// Admin: serve development progress markdown document
+app.get("/api/admin/docs/progress", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const docPath = path.join(process.cwd(), "docs", "DEVELOPMENT_PROGRESS.md")
+    const exists = fs.existsSync(docPath)
+    if (!exists) return res.status(404).json({ message: "Progress document not found" })
+    const content = await fsp.readFile(docPath, "utf8")
+    res.setHeader("Content-Type", "text/markdown; charset=utf-8")
+    res.send(content)
+  } catch (e) {
+    res.status(500).json({ message: e.message || "Failed to load document" })
+  }
+})
+
 // Admin: activate/deactivate a user
 app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id)

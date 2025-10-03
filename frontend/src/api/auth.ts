@@ -1,5 +1,7 @@
 import http from "./http"
 
+export const fetchProgressDoc = async (token: string) => http.get(`/admin/docs/progress`, { headers: { Authorization: `Bearer ${token}` }, responseType: "text" as any })
+
 export const login = async (email: string, password: string, captchaToken?: string, captchaAnswer?: string) => http.post(`/auth/login`, { email, password, captchaToken, captchaAnswer })
 
 export const register = async (username: string, email: string, password: string, captchaToken?: string, captchaAnswer?: string) => http.post(`/auth/register`, { username, email, password, captchaToken, captchaAnswer })

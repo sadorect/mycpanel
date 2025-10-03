@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react"
 import { Box, Typography, Table, TableHead, TableRow, TableCell, TableBody, Alert, Select, MenuItem, FormControl, InputLabel, Stack, Chip, Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField } from "@mui/material"
 import { getAllUsers, adminSetActive, adminSetRole, adminResendActivation, adminSendReset, adminListFileAudit } from "../api/auth"
+import http from "../api/http"
 import { listFiles } from "../api/files"
 
 const AdminUsersPage: React.FC = () => {
@@ -15,6 +16,7 @@ const AdminUsersPage: React.FC = () => {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmText, setConfirmText] = useState("")
   const [confirmCtx, setConfirmCtx] = useState<{ user: any; value: string } | null>(null)
+  const [health, setHealth] = useState<{ db: any; redis: any; smtp: any } | null>(null)
 
   useEffect(() => {
     const token = localStorage.getItem("token") || ""
@@ -25,6 +27,11 @@ const AdminUsersPage: React.FC = () => {
     getAllUsers(token)
       .then((r) => setUsers(r.data.users))
       .catch((e) => setError(e.response?.data?.message || "Failed to load users"))
+    // Load health
+    http
+      .get("/admin/health", { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => setHealth(r.data))
+      .catch(() => setHealth(null))
   }, [])
 
   const previewFiles = async () => {
@@ -150,6 +157,25 @@ const AdminUsersPage: React.FC = () => {
       <Typography variant="h4" gutterBottom>
         Users
       </Typography>
+      {health && (
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ mb: 2 }}>
+          <Chip label={`DB: ${health.db.ok ? "OK" : "DOWN"}`} color={health.db.ok ? ("success" as any) : ("error" as any)} variant={health.db.ok ? "filled" : "outlined"} />
+          <Chip label={`Redis: ${health.redis.ok ? "OK" : "DOWN"}`} color={health.redis.ok ? ("success" as any) : ("error" as any)} variant={health.redis.ok ? "filled" : "outlined"} />
+          <Chip label={`SMTP: ${health.smtp.ok ? "OK" : "DOWN"}`} color={health.smtp.ok ? ("success" as any) : ("error" as any)} variant={health.smtp.ok ? "filled" : "outlined"} />
+          <Button
+            size="small"
+            onClick={async () => {
+              const token = localStorage.getItem("token") || ""
+              try {
+                const r = await http.get("/admin/health", { headers: { Authorization: `Bearer ${token}` } })
+                setHealth(r.data)
+              } catch {}
+            }}
+          >
+            Refresh
+          </Button>
+        </Stack>
+      )}
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
