@@ -1,7 +1,10 @@
 import React from "react"
-import { TextField, Button, Typography, Box, Alert } from "@mui/material"
+import { TextField, Button, Typography, Box, Alert, InputAdornment, IconButton, Link } from "@mui/material"
+import Visibility from "@mui/icons-material/Visibility"
+import VisibilityOff from "@mui/icons-material/VisibilityOff"
+import AuthLayout from "../components/AuthLayout"
 import { useState } from "react"
-import { login, resendActivation } from "../api/auth"
+import { login, resendActivation, getCaptcha } from "../api/auth"
 
 const LoginPage: React.FC = () => {
   const [email, setEmail] = useState("")
@@ -11,6 +14,23 @@ const LoginPage: React.FC = () => {
   const [showResendActivation, setShowResendActivation] = useState(false)
   const [resendLoading, setResendLoading] = useState(false)
   const [resendSuccess, setResendSuccess] = useState("")
+  const [showPassword, setShowPassword] = useState(false)
+  const [captchaPrompt, setCaptchaPrompt] = useState("")
+  const [captchaToken, setCaptchaToken] = useState("")
+  const [captchaAnswer, setCaptchaAnswer] = useState("")
+
+  const loadCaptcha = async () => {
+    try {
+      const { data } = await getCaptcha()
+      setCaptchaPrompt(data.prompt)
+      setCaptchaToken(data.token)
+      setCaptchaAnswer("")
+    } catch {
+      setCaptchaPrompt("Captcha unavailable. Try again.")
+    }
+  }
+
+  React.useEffect(() => { loadCaptcha() }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -23,7 +43,7 @@ const LoginPage: React.FC = () => {
     }
     setLoading(true)
     try {
-      const res = await login(email, password)
+  const res = await login(email, password, captchaToken, captchaAnswer)
       localStorage.setItem("token", res.data.token)
       window.location.href = "/dashboard"
     } catch (err: any) {
@@ -46,9 +66,10 @@ const LoginPage: React.FC = () => {
     setResendLoading(true)
     setError("")
     try {
-      await resendActivation(email)
+  await resendActivation(email)
       setResendSuccess("Activation email sent! Check your email and mailpit interface.")
       setShowResendActivation(false)
+  loadCaptcha()
     } catch (err: any) {
       setError(err.response?.data?.message || "Failed to resend activation email")
     } finally {
@@ -57,13 +78,27 @@ const LoginPage: React.FC = () => {
   }
 
   return (
-    <Box mt={8}>
-      <Typography variant="h4" gutterBottom>
-        Login
-      </Typography>
-      <form onSubmit={handleSubmit}>
-        <TextField label="Email" fullWidth margin="normal" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <TextField label="Password" type="password" fullWidth margin="normal" value={password} onChange={(e) => setPassword(e.target.value)} />
+    <AuthLayout title="Welcome back">
+      <form onSubmit={handleSubmit} noValidate>
+        <TextField label="Email" type="email" required fullWidth margin="normal" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <TextField 
+          label="Password" 
+          type={showPassword ? "text" : "password"}
+          required 
+          fullWidth 
+          margin="normal" 
+          value={password} 
+          onChange={(e) => setPassword(e.target.value)}
+          InputProps={{
+            endAdornment: (
+              <InputAdornment position="end">
+                <IconButton aria-label="toggle password visibility" onClick={() => setShowPassword((s) => !s)} edge="end">
+                  {showPassword ? <VisibilityOff /> : <Visibility />}
+                </IconButton>
+              </InputAdornment>
+            ),
+          }}
+        />
         {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
         {resendSuccess && <Alert severity="success" sx={{ mt: 2 }}>{resendSuccess}</Alert>}
         {showResendActivation && (
@@ -83,17 +118,17 @@ const LoginPage: React.FC = () => {
             </Button>
           </Box>
         )}
-        <Button variant="contained" color="primary" fullWidth type="submit" disabled={loading}>
+        <TextField label={captchaPrompt || "Captcha"} required fullWidth margin="normal" value={captchaAnswer} onChange={(e) => setCaptchaAnswer(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleSubmit(e as any) }} />
+        <Button variant="contained" size="large" color="primary" fullWidth type="submit" disabled={loading} sx={{ mt: 1 }} onKeyDown={(e) => { if ((e as any).key === 'Enter') handleSubmit(e as any) }}>
           {loading ? "Logging in..." : "Login"}
         </Button>
+        <Button variant="text" fullWidth sx={{ mt: 1 }} onClick={loadCaptcha}>Reload Captcha</Button>
       </form>
-      <Button href="/forgot-password" color="secondary">
-        Forgot Password?
-      </Button>
-      <Button href="/register" color="secondary">
-        Register
-      </Button>
-    </Box>
+      <Box display="flex" justifyContent="space-between" mt={2}>
+        <Link href="/forgot-password" underline="hover">Forgot password?</Link>
+        <Link href="/register" underline="hover">Create an account</Link>
+      </Box>
+    </AuthLayout>
   )
 }
 

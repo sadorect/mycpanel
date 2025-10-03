@@ -1,5 +1,5 @@
 import React from "react"
-import { Typography, Box, Button } from "@mui/material"
+import { Typography, Box } from "@mui/material"
 
 const DashboardPage: React.FC = () => {
   return (
@@ -8,15 +8,7 @@ const DashboardPage: React.FC = () => {
         Dashboard
       </Typography>
       <Typography>Welcome to your control panel dashboard.</Typography>
-      <Button href="/profile" color="primary">
-        Profile
-      </Button>
-      <Button href="/files" color="primary">
-        Files
-      </Button>
-      <Button href="/login" color="secondary">
-        Logout
-      </Button>
+      {/* Navigation is available in the left drawer */}
     </Box>
   )
 }

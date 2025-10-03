@@ -88,6 +88,13 @@ function requireAuth(req, res, next) {
   }
 }
 
+function requireAdmin(req, res, next) {
+  if (!req.user || Number(req.user.role) !== 1) {
+    return res.status(403).json({ message: "Admin privileges required" })
+  }
+  return next()
+}
+
 // Prevent path traversal, resolve inside FILE_ROOT
 function resolveSafe(userId, p = "") {
   const root = ensureUserRoot(userId)
@@ -98,11 +105,21 @@ function resolveSafe(userId, p = "") {
   return target
 }
 
+// Admin-safe resolver allowing admin to specify target user IDs
+function resolveSafeFor(req, p = "", overrideUserId) {
+  const uid = (overrideUserId && Number(overrideUserId)) || req.user.userId
+  return resolveSafe(uid, p)
+}
+
 // List files
 app.get("/api/files", requireAuth, async (req, res) => {
   try {
     const rel = req.query.path || "."
-    const abs = resolveSafe(req.user.userId, rel)
+    const targetUserId = req.query.userId
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     const entries = await fsp.readdir(abs, { withFileTypes: true })
     const detailed = await Promise.all(
       entries.map(async (ent) => {
@@ -126,9 +143,12 @@ app.get("/api/files", requireAuth, async (req, res) => {
 // Create directory
 app.post("/api/files/mkdir", requireAuth, async (req, res) => {
   try {
-    const { path: rel } = req.body || {}
+    const { path: rel, userId: targetUserId } = req.body || {}
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     await fsp.mkdir(abs, { recursive: true })
     await logFileAction(req.user.userId, "mkdir", rel)
     res.json({ message: "Directory created" })
@@ -137,13 +157,16 @@ app.post("/api/files/mkdir", requireAuth, async (req, res) => {
   }
 })
 
-// Rename
+// Rename (user can rename within their own root)
 app.post("/api/files/rename", requireAuth, async (req, res) => {
   try {
-    const { from, to } = req.body || {}
+    const { from, to, userId: targetUserId } = req.body || {}
     if (!from || !to) return res.status(400).json({ message: "from and to required" })
-    const absFrom = resolveSafe(req.user.userId, from)
-    const absTo = resolveSafe(req.user.userId, to)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const absFrom = resolveSafeFor(req, from, targetUserId)
+    const absTo = resolveSafeFor(req, to, targetUserId)
     await fsp.rename(absFrom, absTo)
     await logFileAction(req.user.userId, "rename", from, { to })
     res.json({ message: "Renamed" })
@@ -152,12 +175,16 @@ app.post("/api/files/rename", requireAuth, async (req, res) => {
   }
 })
 
-// Delete
+// Delete (user can delete within their own root)
 app.delete("/api/files", requireAuth, async (req, res) => {
   try {
     const rel = req.query.path
+    const targetUserId = req.query.userId
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     const st = await fsp.stat(abs).catch(() => null)
     if (!st) return res.status(404).json({ message: "Not found" })
     if (st.isDirectory()) {
@@ -177,7 +204,11 @@ const upload = multer({ dest: path.join(FILE_ROOT, ".tmp") })
 app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, res) => {
   try {
     const rel = req.query.path || "."
-    const absDest = resolveSafe(req.user.userId, rel)
+    const targetUserId = req.query.userId
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const absDest = resolveSafeFor(req, rel, targetUserId)
     await fsp.mkdir(absDest, { recursive: true })
     const moves = (req.files || []).map((file) => {
       const dest = path.join(absDest, file.originalname)
@@ -223,8 +254,12 @@ app.get("/api/files/download", async (req, res) => {
     }
 
     const rel = req.query.path
+    const targetUserId = req.query.userId
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     const st = await fsp.stat(abs)
     if (st.isDirectory()) return res.status(400).json({ message: "Use zip endpoint for directories" })
     await logFileAction(req.user.userId, "download", rel)
@@ -249,8 +284,12 @@ app.get("/api/files/zip", async (req, res) => {
     }
 
     const rel = req.query.path
+    const targetUserId = req.query.userId
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     const st = await fsp.stat(abs)
 
     const baseName = st.isDirectory() ? path.basename(abs) : path.parse(abs).name
@@ -291,8 +330,12 @@ app.get("/api/files/raw", async (req, res) => {
       return res.status(401).json({ message: "Invalid token" })
     }
     const rel = req.query.path
+    const targetUserId = req.query.userId
     if (!rel) return res.status(400).json({ message: "Path required" })
-    const abs = resolveSafe(req.user.userId, rel)
+    if (targetUserId && Number(req.user.role) !== 1) {
+      return res.status(403).json({ message: "Admin privileges required" })
+    }
+    const abs = resolveSafeFor(req, rel, targetUserId)
     const st = await fsp.stat(abs)
     if (st.isDirectory()) return res.status(400).json({ message: "Not a file" })
     const type = mime.lookup(abs) || "application/octet-stream"
@@ -317,6 +360,29 @@ app.get("/api/files/text", requireAuth, async (req, res) => {
     res.json({ content: buf.toString("utf8") })
   } catch (err) {
     res.status(400).json({ message: err.message || "Text preview failed" })
+  }
+})
+
+// Write text file with optional backup
+app.post("/api/files/write", requireAuth, async (req, res) => {
+  try {
+    const { path: rel, content, backup } = req.body || {}
+    if (!rel || typeof content !== "string") return res.status(400).json({ message: "path and content required" })
+    const abs = resolveSafe(req.user.userId, rel)
+    await fsp.mkdir(path.dirname(abs), { recursive: true })
+    // Backup if requested and file exists
+    const exists = await fsp.stat(abs).then(() => true).catch(() => false)
+    if (backup && exists) {
+      const parsed = path.parse(abs)
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+      const bak = path.join(parsed.dir, `${parsed.name}.${stamp}.bak${parsed.ext}`)
+      await fsp.copyFile(abs, bak)
+    }
+    await fsp.writeFile(abs, content, "utf8")
+    await logFileAction(req.user.userId, "write", rel, { backup: !!backup })
+    res.json({ message: "Saved" })
+  } catch (err) {
+    res.status(400).json({ message: err.message || "Save failed" })
   }
 })
 
@@ -345,11 +411,44 @@ async function logFileAction(userId, action, relPath, details = null) {
   }
 }
 
+// ---- Simple math captcha ----
+function generateCaptcha() {
+  const a = Math.floor(Math.random() * 9) + 1
+  const b = Math.floor(Math.random() * 9) + 1
+  return { a, b, op: "+" }
+}
+
+function signCaptcha(payload) {
+  return jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: "5m" })
+}
+
+function verifyCaptcha(token, answer) {
+  try {
+    const data = jwt.verify(token, process.env.JWT_SECRET)
+    const expected = data.op === "+" ? data.a + data.b : null
+    return Number(answer) === expected
+  } catch {
+    return false
+  }
+}
+
+app.get("/api/auth/captcha", (req, res) => {
+  const { a, b, op } = generateCaptcha()
+  const token = signCaptcha({ a, b, op })
+  res.json({ token, prompt: `What is ${a} ${op} ${b}?` })
+})
+
 // Registration
 app.post("/api/auth/register", async (req, res) => {
-  const { username, email, password } = req.body
+  const { username, email, password, captchaToken, captchaAnswer } = req.body
   if (!username || !email || !password) {
     return res.status(400).json({ message: "All fields are required" })
+  }
+  if (!captchaToken || typeof captchaAnswer === "undefined") {
+    return res.status(400).json({ message: "Captcha required" })
+  }
+  if (!verifyCaptcha(captchaToken, captchaAnswer)) {
+    return res.status(400).json({ message: "Invalid captcha" })
   }
   try {
     // Check for existing user
@@ -374,9 +473,15 @@ app.post("/api/auth/register", async (req, res) => {
 
 // Login
 app.post("/api/auth/login", async (req, res) => {
-  const { email, password } = req.body
+  const { email, password, captchaToken, captchaAnswer } = req.body
   if (!email || !password) {
     return res.status(400).json({ message: "Email and password are required" })
+  }
+  if (!captchaToken || typeof captchaAnswer === "undefined") {
+    return res.status(400).json({ message: "Captcha required" })
+  }
+  if (!verifyCaptcha(captchaToken, captchaAnswer)) {
+    return res.status(400).json({ message: "Invalid captcha" })
   }
   try {
     // Find user by email
@@ -419,8 +524,14 @@ app.post("/api/auth/logout", async (req, res) => {
 
 // Password reset request
 app.post("/api/auth/forgot-password", async (req, res) => {
-  const { email } = req.body
+  const { email, captchaToken, captchaAnswer } = req.body
   if (!email) return res.status(400).json({ message: "Email required" })
+  if (!captchaToken || typeof captchaAnswer === "undefined") {
+    return res.status(400).json({ message: "Captcha required" })
+  }
+  if (!verifyCaptcha(captchaToken, captchaAnswer)) {
+    return res.status(400).json({ message: "Invalid captcha" })
+  }
   try {
     const userResult = await pool.query("SELECT id FROM users WHERE email = $1", [email])
     if (userResult.rows.length === 0) return res.status(404).json({ message: "User not found" })
@@ -436,8 +547,14 @@ app.post("/api/auth/forgot-password", async (req, res) => {
 
 // Password reset
 app.post("/api/auth/reset-password", async (req, res) => {
-  const { token, newPassword } = req.body
+  const { token, newPassword, captchaToken, captchaAnswer } = req.body
   if (!token || !newPassword) return res.status(400).json({ message: "Token and new password required" })
+  if (!captchaToken || typeof captchaAnswer === "undefined") {
+    return res.status(400).json({ message: "Captcha required" })
+  }
+  if (!verifyCaptcha(captchaToken, captchaAnswer)) {
+    return res.status(400).json({ message: "Invalid captcha" })
+  }
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET)
     const hash = await bcrypt.hash(newPassword, 10)
@@ -501,11 +618,58 @@ app.get("/api/auth/profile", async (req, res) => {
   if (!token) return res.status(401).json({ message: "No token provided" })
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET)
-    const userResult = await pool.query("SELECT id, username, email, role_id, is_active FROM users WHERE id = $1", [payload.userId])
+  const userResult = await pool.query("SELECT id, username, email, role_id, is_active, created_at FROM users WHERE id = $1", [payload.userId])
     if (userResult.rows.length === 0) return res.status(404).json({ message: "User not found" })
     res.json(userResult.rows[0])
   } catch (err) {
     res.status(401).json({ message: "Invalid token" })
+  }
+})
+
+// Admin: list all users (basic profile view)
+app.get("/api/admin/users", requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const r = await pool.query("SELECT id, username, email, role_id, is_active, created_at FROM users ORDER BY id ASC")
+    res.json({ users: r.rows })
+  } catch (e) {
+    res.status(500).json({ message: "Server error" })
+  }
+})
+
+// Check availability
+app.get("/api/auth/check", async (req, res) => {
+  const { email, username } = req.query
+  try {
+    let emailExists = false, usernameExists = false
+    if (email) {
+      const r = await pool.query("SELECT 1 FROM users WHERE email=$1", [email])
+      emailExists = r.rows.length > 0
+    }
+    if (username) {
+      const r = await pool.query("SELECT 1 FROM users WHERE username=$1", [username])
+      usernameExists = r.rows.length > 0
+    }
+    res.json({ emailExists, usernameExists })
+  } catch (e) {
+    res.status(500).json({ message: "Server error" })
+  }
+})
+
+// Change password
+app.post("/api/auth/change-password", requireAuth, async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {}
+  if (!currentPassword || !newPassword) return res.status(400).json({ message: "currentPassword and newPassword required" })
+  try {
+    const userResult = await pool.query("SELECT id, password_hash FROM users WHERE id = $1", [req.user.userId])
+    if (userResult.rows.length === 0) return res.status(404).json({ message: "User not found" })
+    const user = userResult.rows[0]
+    const ok = await bcrypt.compare(currentPassword, user.password_hash)
+    if (!ok) return res.status(401).json({ message: "Current password is incorrect" })
+    const hash = await bcrypt.hash(newPassword, 10)
+    await pool.query("UPDATE users SET password_hash=$1 WHERE id=$2", [hash, req.user.userId])
+    res.json({ message: "Password changed" })
+  } catch (e) {
+    res.status(500).json({ message: "Server error" })
   }
 })
 

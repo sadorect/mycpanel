@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react"
-import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions } from "@mui/material"
+import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack } from "@mui/material"
 import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath } from "../api/files"
 import axios from "axios"
+import DragAndDrop from "../components/DragAndDrop"
+import { getProfile } from "../api/auth"
 
 const FilesPage: React.FC = () => {
   const [path, setPath] = useState<string>(".")
@@ -19,6 +21,11 @@ const FilesPage: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [previewSrc, setPreviewSrc] = useState<string | null>(null)
   const [previewText, setPreviewText] = useState<string | null>(null)
+  const [previewType, setPreviewType] = useState<"image" | "pdf" | "text" | null>(null)
+  const [editOpen, setEditOpen] = useState(false)
+  const [editPath, setEditPath] = useState("")
+  const [editContent, setEditContent] = useState("")
+  const [isAdmin, setIsAdmin] = useState(false)
 
   const load = async (p: string) => {
     setLoading(true)
@@ -35,7 +42,18 @@ const FilesPage: React.FC = () => {
   }
 
   useEffect(() => {
-    load(".")
+    const init = async () => {
+      const t = localStorage.getItem("token") || ""
+      if (t) {
+        try {
+          const prof = await getProfile(t)
+          const p = prof.data || {}
+          setIsAdmin(!!(p.role === "admin" || p.role_id === 1 || p.is_admin))
+        } catch {}
+      }
+      load(".")
+    }
+    init()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -49,8 +67,8 @@ const FilesPage: React.FC = () => {
       // manual axios call to capture progress
       const form = new FormData()
       Array.from(files).forEach((f) => form.append("files", f))
-      await axios.post("/api/files/upload", form, {
-        baseURL: process.env.REACT_APP_API_BASE || "http://localhost:4000/api",
+      const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+      await axios.post(`${base}/files/upload`, form, {
         params: { path },
         headers: { Authorization: `Bearer ${token}` },
         onUploadProgress: (e) => {
@@ -145,6 +163,26 @@ const FilesPage: React.FC = () => {
         <Button variant="outlined" onClick={onMkdir}>Create Folder</Button>
       </Box>
 
+      <Box mb={2}>
+        <DragAndDrop onFiles={async (files) => {
+          try {
+            const form = new FormData()
+            files.forEach((f) => form.append("files", f))
+            const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+            await axios.post(`${base}/files/upload`, form, {
+              params: { path },
+              headers: { Authorization: `Bearer ${token}` },
+              onUploadProgress: (e) => { if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100)) },
+            })
+            setUploadProgress(null)
+            load(path)
+          } catch (err: any) {
+            setUploadProgress(null)
+            setError(err.response?.data?.message || err.message || "Upload failed")
+          }
+        }} />
+      </Box>
+
       <Table size="small">
         <TableHead>
           <TableRow>
@@ -179,12 +217,23 @@ const FilesPage: React.FC = () => {
                       const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
                       setPreviewText(null)
                       setPreviewSrc(url)
-                    } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml)$/.test(lower)) {
+                      setPreviewType("image")
+                    } else if (/\.pdf$/.test(lower)) {
+                      const token = localStorage.getItem("token") || ""
+                      const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+                      const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
+                      setPreviewText(null)
+                      setPreviewSrc(url)
+                      setPreviewType("pdf")
+                    } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml|\.ini|\.conf|\.env)$/.test(lower)) {
                       try {
                         setPreviewSrc(null)
                         const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
                         const res = await axios.get(`${base}/files/text`, { params: { path: rel }, headers: { Authorization: `Bearer ${token}` } })
                         setPreviewText(res.data.content)
+                        setPreviewType("text")
+                        setEditPath(rel)
+                        setEditContent(res.data.content)
                       } catch (err: any) {
                         setError(err.response?.data?.message || "Preview failed")
                       }
@@ -194,8 +243,8 @@ const FilesPage: React.FC = () => {
                   }}>Preview</Button>
                 )}
                 <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`)}>Zip</Button>
-                <Button size="small" onClick={() => openRename(it.name)}>Rename</Button>
-                <Button size="small" color="error" onClick={() => onDelete(it.name)}>Delete</Button>
+                {isAdmin && <Button size="small" onClick={() => openRename(it.name)}>Rename</Button>}
+                {isAdmin && <Button size="small" color="error" onClick={() => onDelete(it.name)}>Delete</Button>}
               </TableCell>
             </TableRow>
           ))}
@@ -204,20 +253,53 @@ const FilesPage: React.FC = () => {
 
       {(previewSrc || previewText) && (
         <Box mt={2}>
-          <Typography variant="h6" gutterBottom>Preview</Typography>
-          {previewSrc && (
+          <Box display="flex" alignItems="center" justifyContent="space-between" mb={1}>
+            <Typography variant="h6">Preview</Typography>
+            <Button size="small" onClick={() => { setPreviewSrc(null); setPreviewText(null); setPreviewType(null); }}>Close</Button>
+          </Box>
+          {previewType === "image" && previewSrc && (
             <Box sx={{ border: "1px solid #ddd", p: 1 }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={previewSrc} alt="preview" style={{ maxWidth: "100%" }} />
+              {/* eslint-disable-next-line jsx-a11y/alt-text */}
+              <img src={previewSrc} style={{ maxWidth: "100%" }} />
             </Box>
           )}
-          {previewText && (
-            <Box sx={{ border: "1px solid #ddd", p: 1, whiteSpace: "pre-wrap", maxHeight: 400, overflow: "auto" }}>
+          {previewType === "pdf" && previewSrc && (
+            <Box sx={{ border: "1px solid #ddd", height: 600 }}>
+              <iframe src={previewSrc} title="PDF Preview" style={{ width: "100%", height: "100%", border: 0 }} />
+            </Box>
+          )}
+          {previewType === "text" && previewText && (
+            <Box sx={{ border: "1px solid #ddd", p: 1, whiteSpace: "pre-wrap", maxHeight: 600, overflow: "auto" }}>
               {previewText}
+              <Box mt={2}>
+                <Button size="small" variant="outlined" onClick={() => setEditOpen(true)}>Edit</Button>
+              </Box>
             </Box>
           )}
         </Box>
       )}
+
+      <Dialog open={editOpen} onClose={() => setEditOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle>Edit file</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>{editPath}</Typography>
+          <TextField multiline fullWidth minRows={12} value={editContent} onChange={(e) => setEditContent(e.target.value)} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEditOpen(false)}>Cancel</Button>
+          <Button variant="contained" onClick={async () => {
+            try {
+              const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+              await axios.post(`${base}/files/write`, { path: editPath, content: editContent, backup: true }, { headers: { Authorization: `Bearer ${token}` } })
+              setEditOpen(false)
+              setPreviewText(editContent)
+              load(path)
+            } catch (err: any) {
+              setError(err.response?.data?.message || "Save failed")
+            }
+          }}>Save</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={renameOpen} onClose={() => setRenameOpen(false)}>
         <DialogTitle>Rename</DialogTitle>
