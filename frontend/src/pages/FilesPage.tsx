@@ -29,11 +29,12 @@ const FilesPage: React.FC = () => {
   const [targetUserId, setTargetUserId] = useState<number | "">("")
   const [users, setUsers] = useState<any[]>([])
 
-  const load = async (p: string) => {
+  const load = async (p: string, overrideUserId?: number) => {
     setLoading(true)
     setError("")
     try {
-  const res = await listFiles(token, p, typeof targetUserId === 'number' ? targetUserId : undefined)
+      const uid = typeof overrideUserId === 'number' ? overrideUserId : (typeof targetUserId === 'number' ? targetUserId : undefined)
+      const res = await listFiles(token, p, uid)
   setItems(res.data.items)
       setPath(p)
     } catch (e: any) {
@@ -172,7 +173,11 @@ const FilesPage: React.FC = () => {
         {isAdmin && (
           <FormControl size="small" sx={{ minWidth: 220 }}>
             <InputLabel id="user-select-label">Browse as user</InputLabel>
-            <Select labelId="user-select-label" label="Browse as user" value={targetUserId} onChange={(e) => { setTargetUserId(e.target.value as any); load(path) }}>
+            <Select labelId="user-select-label" label="Browse as user" value={targetUserId} onChange={(e) => {
+              const val = e.target.value as any
+              setTargetUserId(val)
+              load(path, typeof val === 'number' ? val : undefined)
+            }}>
               <MenuItem value=""><em>Self</em></MenuItem>
               {users.map(u => (
                 <MenuItem key={u.id} value={u.id}>{u.username} (#{u.id})</MenuItem>
