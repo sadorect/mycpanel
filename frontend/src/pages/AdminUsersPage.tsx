@@ -57,7 +57,8 @@ const AdminUsersPage: React.FC = () => {
       setUsers(r.data.users)
       notify({ message: `User ${active ? "activated" : "deactivated"}`, severity: "success" })
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to update active state"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to update active state") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -72,7 +73,8 @@ const AdminUsersPage: React.FC = () => {
       setUsers(r.data.users)
       notify({ message: "Role updated", severity: "success" })
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to update role"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to update role") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -85,7 +87,8 @@ const AdminUsersPage: React.FC = () => {
       await adminResendActivation(token, uid)
       notify({ message: "Activation email sent", severity: "success" })
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to send activation"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to send activation") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -98,7 +101,8 @@ const AdminUsersPage: React.FC = () => {
       await adminSendReset(token, uid)
       notify({ message: "Reset email sent", severity: "success" })
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to send reset"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to send reset") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -112,7 +116,8 @@ const AdminUsersPage: React.FC = () => {
       setAudit(r.data)
       if ((r.data?.items || []).length === 0) notify({ message: "No audit records for current filters", severity: "info" })
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to load audit"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to load audit") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }

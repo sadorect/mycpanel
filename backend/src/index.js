@@ -7,6 +7,8 @@ const bcrypt = require("bcryptjs")
 const { Pool } = require("pg")
 const Redis = require("ioredis")
 const nodemailer = require("nodemailer")
+const rateLimit = require("express-rate-limit")
+const { body, query, param, validationResult } = require("express-validator")
 
 const app = express()
 app.use(express.json())
@@ -100,6 +102,22 @@ function requireAdmin(req, res, next) {
   return next()
 }
 
+// Validation error handler
+function handleValidationErrors(req, res, next) {
+  const result = validationResult(req)
+  if (result.isEmpty()) return next()
+  const fieldErrors = {}
+  for (const err of result.array({ onlyFirstError: true })) {
+    fieldErrors[err.param] = err.msg
+  }
+  return res.status(400).json({ message: "Validation failed", errors: fieldErrors })
+}
+
+// Rate limiters
+const authLimiter = rateLimit({ windowMs: 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false })
+const fileWriteLimiter = rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false })
+const downloadLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false })
+
 // Prevent path traversal, resolve inside FILE_ROOT
 function resolveSafe(userId, p = "") {
   const root = ensureUserRoot(userId)
@@ -117,7 +135,7 @@ function resolveSafeFor(req, p = "", overrideUserId) {
 }
 
 // List files
-app.get("/api/files", requireAuth, async (req, res) => {
+app.get("/api/files", requireAuth, [query("path").optional().isString(), query("userId").optional().isInt({ min: 1 }), query("limit").optional().isInt({ min: 1, max: 500 }), query("offset").optional().isInt({ min: 0 }), query("sortBy").optional().isIn(["name", "size", "mtime"]), query("sortDir").optional().isIn(["asc", "desc"])], handleValidationErrors, async (req, res) => {
   try {
     const rel = req.query.path || "."
     const targetUserId = req.query.userId
@@ -138,7 +156,23 @@ app.get("/api/files", requireAuth, async (req, res) => {
         }
       })
     )
-    res.json({ path: rel, items: detailed, total: detailed.length })
+    const total = detailed.length
+    const sortBy = (req.query.sortBy || "name").toString()
+    const sortDir = (req.query.sortDir || "asc").toString()
+    const limit = req.query.limit ? Number(req.query.limit) : 100
+    const offset = req.query.offset ? Number(req.query.offset) : 0
+
+    // Sort
+    detailed.sort((a, b) => {
+      let cmp = 0
+      if (sortBy === "name") cmp = a.name.localeCompare(b.name)
+      else if (sortBy === "size") cmp = (a.size || 0) - (b.size || 0)
+      else if (sortBy === "mtime") cmp = (a.mtime || 0) - (b.mtime || 0)
+      return sortDir === "desc" ? -cmp : cmp
+    })
+
+    const paged = detailed.slice(offset, offset + limit)
+    res.json({ path: rel, items: paged, total })
   } catch (err) {
     const code = err.status || 500
     res.status(code).json({ message: err.message || "Failed to list files" })
@@ -146,7 +180,7 @@ app.get("/api/files", requireAuth, async (req, res) => {
 })
 
 // Create directory
-app.post("/api/files/mkdir", requireAuth, async (req, res) => {
+app.post("/api/files/mkdir", requireAuth, fileWriteLimiter, [body("path").isString().isLength({ min: 1 }), body("userId").optional().isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   try {
     const { path: rel, userId: targetUserId } = req.body || {}
     if (!rel) return res.status(400).json({ message: "Path required" })
@@ -163,7 +197,7 @@ app.post("/api/files/mkdir", requireAuth, async (req, res) => {
 })
 
 // Rename (user can rename within their own root)
-app.post("/api/files/rename", requireAuth, async (req, res) => {
+app.post("/api/files/rename", requireAuth, fileWriteLimiter, [body("from").isString().isLength({ min: 1 }), body("to").isString().isLength({ min: 1 }), body("userId").optional().isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   try {
     const { from, to, userId: targetUserId } = req.body || {}
     if (!from || !to) return res.status(400).json({ message: "from and to required" })
@@ -181,7 +215,7 @@ app.post("/api/files/rename", requireAuth, async (req, res) => {
 })
 
 // Delete (user can delete within their own root)
-app.delete("/api/files", requireAuth, async (req, res) => {
+app.delete("/api/files", requireAuth, fileWriteLimiter, [query("path").isString().isLength({ min: 1 }), query("userId").optional().isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   try {
     const rel = req.query.path
     const targetUserId = req.query.userId
@@ -206,7 +240,7 @@ app.delete("/api/files", requireAuth, async (req, res) => {
 
 // Upload
 const upload = multer({ dest: path.join(FILE_ROOT, ".tmp") })
-app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, res) => {
+app.post("/api/files/upload", requireAuth, fileWriteLimiter, [query("path").optional().isString(), query("userId").optional().isInt({ min: 1 })], handleValidationErrors, upload.array("files"), async (req, res) => {
   try {
     const rel = req.query.path || "."
     const targetUserId = req.query.userId
@@ -244,7 +278,7 @@ app.post("/api/files/upload", requireAuth, upload.array("files"), async (req, re
 })
 
 // Download file
-app.get("/api/files/download", async (req, res) => {
+app.get("/api/files/download", downloadLimiter, [query("path").isString().isLength({ min: 1 }), query("userId").optional().isInt({ min: 1 }), query("token").optional().isString()], handleValidationErrors, async (req, res) => {
   try {
     // Accept token from Authorization header or query token
     const auth = req.headers.authorization || ""
@@ -275,7 +309,7 @@ app.get("/api/files/download", async (req, res) => {
 })
 
 // Zip and stream directory or file
-app.get("/api/files/zip", async (req, res) => {
+app.get("/api/files/zip", downloadLimiter, [query("path").isString().isLength({ min: 1 }), query("userId").optional().isInt({ min: 1 }), query("token").optional().isString()], handleValidationErrors, async (req, res) => {
   try {
     const auth = req.headers.authorization || ""
     const headerToken = auth.startsWith("Bearer ") ? auth.slice(7) : null
@@ -322,7 +356,7 @@ app.get("/api/files/zip", async (req, res) => {
 const mime = require("mime-types")
 
 // Raw stream with proper Content-Type (no download disposition)
-app.get("/api/files/raw", async (req, res) => {
+app.get("/api/files/raw", downloadLimiter, [query("path").isString().isLength({ min: 1 }), query("userId").optional().isInt({ min: 1 }), query("token").optional().isString()], handleValidationErrors, async (req, res) => {
   try {
     const auth = req.headers.authorization || ""
     const headerToken = auth.startsWith("Bearer ") ? auth.slice(7) : null
@@ -353,7 +387,7 @@ app.get("/api/files/raw", async (req, res) => {
 })
 
 // Read small text files for preview (limit 1MB)
-app.get("/api/files/text", requireAuth, async (req, res) => {
+app.get("/api/files/text", requireAuth, [query("path").isString().isLength({ min: 1 }), query("userId").optional().isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   try {
     const rel = req.query.path
     const targetUserId = req.query.userId
@@ -373,7 +407,7 @@ app.get("/api/files/text", requireAuth, async (req, res) => {
 })
 
 // Write text file with optional backup
-app.post("/api/files/write", requireAuth, async (req, res) => {
+app.post("/api/files/write", requireAuth, fileWriteLimiter, [body("path").isString().isLength({ min: 1 }), body("content").isString(), body("backup").optional().isBoolean(), body("userId").optional().isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   try {
     const { path: rel, content, backup, userId: targetUserId } = req.body || {}
     if (!rel || typeof content !== "string") return res.status(400).json({ message: "path and content required" })
@@ -451,7 +485,7 @@ app.get("/api/auth/captcha", (req, res) => {
 })
 
 // Registration
-app.post("/api/auth/register", async (req, res) => {
+app.post("/api/auth/register", authLimiter, [body("username").isString().isLength({ min: 3 }).trim(), body("email").isEmail().normalizeEmail(), body("password").isString().isLength({ min: 6 }), body("captchaToken").exists(), body("captchaAnswer").exists()], handleValidationErrors, async (req, res) => {
   const { username, email, password, captchaToken, captchaAnswer } = req.body
   if (!username || !email || !password) {
     return res.status(400).json({ message: "All fields are required" })
@@ -484,7 +518,7 @@ app.post("/api/auth/register", async (req, res) => {
 })
 
 // Login
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", authLimiter, [body("email").isEmail().normalizeEmail(), body("password").isString().isLength({ min: 1 }), body("captchaToken").exists(), body("captchaAnswer").exists()], handleValidationErrors, async (req, res) => {
   const { email, password, captchaToken, captchaAnswer } = req.body
   if (!email || !password) {
     return res.status(400).json({ message: "Email and password are required" })
@@ -535,7 +569,7 @@ app.post("/api/auth/logout", async (req, res) => {
 })
 
 // Password reset request
-app.post("/api/auth/forgot-password", async (req, res) => {
+app.post("/api/auth/forgot-password", authLimiter, [body("email").isEmail().normalizeEmail(), body("captchaToken").exists(), body("captchaAnswer").exists()], handleValidationErrors, async (req, res) => {
   const { email, captchaToken, captchaAnswer } = req.body
   if (!email) return res.status(400).json({ message: "Email required" })
   if (!captchaToken || typeof captchaAnswer === "undefined") {
@@ -558,7 +592,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
 })
 
 // Password reset
-app.post("/api/auth/reset-password", async (req, res) => {
+app.post("/api/auth/reset-password", authLimiter, [body("token").isString().isLength({ min: 10 }), body("newPassword").isString().isLength({ min: 6 }), body("captchaToken").exists(), body("captchaAnswer").exists()], handleValidationErrors, async (req, res) => {
   const { token, newPassword, captchaToken, captchaAnswer } = req.body
   if (!token || !newPassword) return res.status(400).json({ message: "Token and new password required" })
   if (!captchaToken || typeof captchaAnswer === "undefined") {
@@ -578,7 +612,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
 })
 
 // Account activation
-app.post("/api/auth/activate", async (req, res) => {
+app.post("/api/auth/activate", [body("token").isString().isLength({ min: 10 })], handleValidationErrors, async (req, res) => {
   const { token } = req.body
   if (!token) return res.status(400).json({ message: "Token required" })
   try {
@@ -591,7 +625,7 @@ app.post("/api/auth/activate", async (req, res) => {
 })
 
 // Resend activation email
-app.post("/api/auth/resend-activation", async (req, res) => {
+app.post("/api/auth/resend-activation", authLimiter, [body("email").isEmail().normalizeEmail()], handleValidationErrors, async (req, res) => {
   const { email } = req.body
   if (!email) return res.status(400).json({ message: "Email required" })
   try {
@@ -692,7 +726,7 @@ app.get("/api/admin/docs/progress", requireAuth, requireAdmin, async (req, res) 
 })
 
 // Admin: activate/deactivate a user
-app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, async (req, res) => {
+app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, [param("id").isInt({ min: 1 }), body("active").isBoolean()], handleValidationErrors, async (req, res) => {
   const id = Number(req.params.id)
   const { active } = req.body || {}
   if (!id || typeof active === "undefined") return res.status(400).json({ message: "id and active required" })
@@ -705,7 +739,7 @@ app.post("/api/admin/users/:id/activate", requireAuth, requireAdmin, async (req,
 })
 
 // Admin: change role
-app.post("/api/admin/users/:id/role", requireAuth, requireAdmin, async (req, res) => {
+app.post("/api/admin/users/:id/role", requireAuth, requireAdmin, [param("id").isInt({ min: 1 }), body("roleId").isInt({ min: 1, max: 2 })], handleValidationErrors, async (req, res) => {
   const id = Number(req.params.id)
   const { roleId } = req.body || {}
   if (!id || !roleId) return res.status(400).json({ message: "id and roleId required" })
@@ -718,7 +752,7 @@ app.post("/api/admin/users/:id/role", requireAuth, requireAdmin, async (req, res
 })
 
 // Admin: resend activation to a specific user
-app.post("/api/admin/users/:id/resend-activation", requireAuth, requireAdmin, async (req, res) => {
+app.post("/api/admin/users/:id/resend-activation", requireAuth, requireAdmin, [param("id").isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   const id = Number(req.params.id)
   if (!id) return res.status(400).json({ message: "id required" })
   try {
@@ -735,7 +769,7 @@ app.post("/api/admin/users/:id/resend-activation", requireAuth, requireAdmin, as
 })
 
 // Admin: send password reset link to a specific user
-app.post("/api/admin/users/:id/send-reset", requireAuth, requireAdmin, async (req, res) => {
+app.post("/api/admin/users/:id/send-reset", requireAuth, requireAdmin, [param("id").isInt({ min: 1 })], handleValidationErrors, async (req, res) => {
   const id = Number(req.params.id)
   if (!id) return res.status(400).json({ message: "id required" })
   try {
@@ -750,7 +784,7 @@ app.post("/api/admin/users/:id/send-reset", requireAuth, requireAdmin, async (re
 })
 
 // Admin: file audit listing
-app.get("/api/admin/file-audit", requireAuth, requireAdmin, async (req, res) => {
+app.get("/api/admin/file-audit", requireAuth, requireAdmin, [query("userId").optional().isInt({ min: 1 }), query("action").optional().isString(), query("from").optional().isISO8601(), query("to").optional().isISO8601(), query("limit").optional().isInt({ min: 1, max: 500 }), query("offset").optional().isInt({ min: 0 })], handleValidationErrors, async (req, res) => {
   const { userId, action, from, to, limit = 100, offset = 0 } = req.query
   try {
     const clauses = []

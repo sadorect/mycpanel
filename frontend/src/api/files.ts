@@ -1,6 +1,6 @@
 import http from "./http"
 
-export const listFiles = (token: string, relPath = ".", userId?: number) => http.get(`/files`, { params: { path: relPath, userId }, headers: { Authorization: `Bearer ${token}` } })
+export const listFiles = (token: string, relPath = ".", userId?: number, opts?: { limit?: number; offset?: number; sortBy?: "name" | "size" | "mtime"; sortDir?: "asc" | "desc" }) => http.get(`/files`, { params: { path: relPath, userId, ...opts }, headers: { Authorization: `Bearer ${token}` } })
 
 export const mkdir = (token: string, relPath: string, userId?: number) => http.post(`/files/mkdir`, { path: relPath, userId }, { headers: { Authorization: `Bearer ${token}` } })
 

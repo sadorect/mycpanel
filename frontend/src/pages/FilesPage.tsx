@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react"
-import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl } from "@mui/material"
+import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel } from "@mui/material"
+import { FixedSizeList, ListChildComponentProps } from "react-window"
 import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath } from "../api/files"
 import axios from "axios"
 import DragAndDrop from "../components/DragAndDrop"
@@ -19,6 +20,9 @@ const FilesPage: React.FC = () => {
   const token = localStorage.getItem("token") || ""
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(25)
+  const [total, setTotal] = useState(0)
+  const [sortBy, setSortBy] = useState<"name" | "size" | "mtime">("name")
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc")
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [previewSrc, setPreviewSrc] = useState<string | null>(null)
   const [previewText, setPreviewText] = useState<string | null>(null)
@@ -36,8 +40,9 @@ const FilesPage: React.FC = () => {
     setError("")
     try {
       const uid = typeof overrideUserId === "number" ? overrideUserId : typeof targetUserId === "number" ? targetUserId : undefined
-      const res = await listFiles(token, p, uid)
+      const res = await listFiles(token, p, uid, { limit: rowsPerPage, offset: page * rowsPerPage, sortBy, sortDir })
       setItems(res.data.items)
+      setTotal(res.data.total || res.data.items?.length || 0)
       setPath(p)
     } catch (e: any) {
       setError(e.response?.data?.message || "Failed to load files")
@@ -71,6 +76,12 @@ const FilesPage: React.FC = () => {
   const crumbs = path.split("/").filter(Boolean)
   const crumbPaths = crumbs.map((_, idx) => crumbs.slice(0, idx + 1).join("/"))
 
+  // When pagination or sorting changes, reload current path
+  useEffect(() => {
+    load(path)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, rowsPerPage, sortBy, sortDir])
+
   const onUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const files = ev.target.files
     if (!files) return
@@ -91,7 +102,8 @@ const FilesPage: React.FC = () => {
       load(path)
     } catch (e: any) {
       setUploadProgress(null)
-      const msg = e.response?.data?.message || e.message || "Upload failed"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || e.message || "Upload failed") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -106,7 +118,8 @@ const FilesPage: React.FC = () => {
       notify({ message: "Folder created", severity: "success" })
       load(path)
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to create directory"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to create directory") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -114,6 +127,7 @@ const FilesPage: React.FC = () => {
 
   const enter = (name: string) => {
     const next = path === "." ? name : `${path}/${name}`
+    setPage(0)
     load(next)
   }
 
@@ -122,6 +136,7 @@ const FilesPage: React.FC = () => {
     const parts = path.split("/").filter(Boolean)
     parts.pop()
     const parent = parts.length ? parts.join("/") : "."
+    setPage(0)
     load(parent)
   }
 
@@ -132,7 +147,8 @@ const FilesPage: React.FC = () => {
       notify({ message: "Deleted", severity: "success" })
       load(path)
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to delete"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to delete") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -152,7 +168,8 @@ const FilesPage: React.FC = () => {
       notify({ message: "Renamed", severity: "success" })
       load(path)
     } catch (e: any) {
-      const msg = e.response?.data?.message || "Failed to rename"
+      const details = e.response?.data?.errors
+      const msg = (e.response?.data?.message || "Failed to rename") + (details ? `: ${Object.values(details).join(", ")}` : "")
       setError(msg)
       notify({ message: msg, severity: "error" })
     }
@@ -243,7 +260,8 @@ const FilesPage: React.FC = () => {
               load(path)
             } catch (err: any) {
               setUploadProgress(null)
-              const msg = err.response?.data?.message || err.message || "Upload failed"
+              const details = err.response?.data?.errors
+              const msg = (err.response?.data?.message || err.message || "Upload failed") + (details ? `: ${Object.values(details).join(", ")}` : "")
               setError(msg)
               notify({ message: msg, severity: "error" })
             }
@@ -254,85 +272,137 @@ const FilesPage: React.FC = () => {
       <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Name</TableCell>
+            <TableCell sortDirection={sortBy === "name" ? sortDir : false}>
+              <TableSortLabel
+                active={sortBy === "name"}
+                direction={sortBy === "name" ? sortDir : "asc"}
+                onClick={() => {
+                  setSortBy("name")
+                  setSortDir(sortBy === "name" && sortDir === "asc" ? "desc" : "asc")
+                }}
+              >
+                Name
+              </TableSortLabel>
+            </TableCell>
             <TableCell>Type</TableCell>
-            <TableCell align="right">Size</TableCell>
-            <TableCell>Modified</TableCell>
+            <TableCell align="right" sortDirection={sortBy === "size" ? sortDir : false}>
+              <TableSortLabel
+                active={sortBy === "size"}
+                direction={sortBy === "size" ? sortDir : "asc"}
+                onClick={() => {
+                  setSortBy("size")
+                  setSortDir(sortBy === "size" && sortDir === "asc" ? "desc" : "asc")
+                }}
+              >
+                Size
+              </TableSortLabel>
+            </TableCell>
+            <TableCell sortDirection={sortBy === "mtime" ? sortDir : false}>
+              <TableSortLabel
+                active={sortBy === "mtime"}
+                direction={sortBy === "mtime" ? sortDir : "asc"}
+                onClick={() => {
+                  setSortBy("mtime")
+                  setSortDir(sortBy === "mtime" && sortDir === "asc" ? "desc" : "asc")
+                }}
+              >
+                Modified
+              </TableSortLabel>
+            </TableCell>
             <TableCell align="right">Actions</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
-          {items.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage).map((it) => (
-            <TableRow key={it.name} hover>
-              <TableCell>{it.name}</TableCell>
-              <TableCell>{it.isDir ? "Folder" : "File"}</TableCell>
-              <TableCell align="right">{it.isDir ? "-" : it.size}</TableCell>
-              <TableCell>{new Date(it.mtime).toLocaleString()}</TableCell>
-              <TableCell align="right">
-                {it.isDir ? (
-                  <Button size="small" onClick={() => enter(it.name)}>
-                    Open
-                  </Button>
-                ) : (
-                  <Button size="small" href={downloadFileUrl(path === "." ? it.name : `${path}/${it.name}`, typeof targetUserId === "number" ? targetUserId : undefined)}>
-                    Download
-                  </Button>
-                )}
-                {!it.isDir && (
-                  <Button
-                    size="small"
-                    onClick={async () => {
-                      const rel = path === "." ? it.name : `${path}/${it.name}`
-                      // basic type inference for preview
-                      const lower = it.name.toLowerCase()
-                      if (/(\.png|\.jpg|\.jpeg|\.gif|\.webp|\.svg)$/.test(lower)) {
-                        const token = localStorage.getItem("token") || ""
-                        const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-                        const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
-                        setPreviewText(null)
-                        setPreviewSrc(url)
-                        setPreviewType("image")
-                      } else if (/\.pdf$/.test(lower)) {
-                        const token = localStorage.getItem("token") || ""
-                        const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-                        const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
-                        setPreviewText(null)
-                        setPreviewSrc(url)
-                        setPreviewType("pdf")
-                      } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml|\.ini|\.conf|\.env)$/.test(lower)) {
-                        try {
-                          setPreviewSrc(null)
-                          const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-                          const res = await axios.get(`${base}/files/text`, { params: { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined }, headers: { Authorization: `Bearer ${token}` } })
-                          setPreviewText(res.data.content)
-                          setPreviewType("text")
-                          setEditPath(rel)
-                          setEditContent(res.data.content)
-                        } catch (err: any) {
-                          setError(err.response?.data?.message || "Preview failed")
-                        }
-                      } else {
-                        setError("Preview not supported for this file type")
-                      }
-                    }}
-                  >
-                    Preview
-                  </Button>
-                )}
-                <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`, typeof targetUserId === "number" ? targetUserId : undefined)}>
-                  Zip
-                </Button>
-                <Button size="small" onClick={() => openRename(it.name)}>
-                  Rename
-                </Button>
-                <Button size="small" color="error" onClick={() => onDelete(it.name)}>
-                  Delete
-                </Button>
-              </TableCell>
-            </TableRow>
-          ))}
+          <FixedSizeList height={Math.min(48 * Math.max(items.length, 1), 48 * 10)} itemCount={items.length} itemSize={48} width="100%" itemKey={(index) => items[index]?.name || index}>
+            {({ index, style }: ListChildComponentProps) => {
+              const it = items[index]
+              if (!it) return null
+              return (
+                <TableRow hover style={style} key={it.name}>
+                  <TableCell>{it.name}</TableCell>
+                  <TableCell>{it.isDir ? "Folder" : "File"}</TableCell>
+                  <TableCell align="right">{it.isDir ? "-" : it.size}</TableCell>
+                  <TableCell>{new Date(it.mtime).toLocaleString()}</TableCell>
+                  <TableCell align="right">
+                    {it.isDir ? (
+                      <Button size="small" onClick={() => enter(it.name)}>
+                        Open
+                      </Button>
+                    ) : (
+                      <Button size="small" href={downloadFileUrl(path === "." ? it.name : `${path}/${it.name}`, typeof targetUserId === "number" ? targetUserId : undefined)}>
+                        Download
+                      </Button>
+                    )}
+                    {!it.isDir && (
+                      <Button
+                        size="small"
+                        onClick={async () => {
+                          const rel = path === "." ? it.name : `${path}/${it.name}`
+                          const lower = it.name.toLowerCase()
+                          if (/(\.png|\.jpg|\.jpeg|\.gif|\.webp|\.svg)$/.test(lower)) {
+                            const token = localStorage.getItem("token") || ""
+                            const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+                            const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
+                            setPreviewText(null)
+                            setPreviewSrc(url)
+                            setPreviewType("image")
+                          } else if (/\.pdf$/.test(lower)) {
+                            const token = localStorage.getItem("token") || ""
+                            const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+                            const url = `${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
+                            setPreviewText(null)
+                            setPreviewSrc(url)
+                            setPreviewType("pdf")
+                          } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml|\.ini|\.conf|\.env)$/.test(lower)) {
+                            try {
+                              setPreviewSrc(null)
+                              const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+                              const res = await axios.get(`${base}/files/text`, { params: { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined }, headers: { Authorization: `Bearer ${token}` } })
+                              setPreviewText(res.data.content)
+                              setPreviewType("text")
+                              setEditPath(rel)
+                              setEditContent(res.data.content)
+                            } catch (err: any) {
+                              setError(err.response?.data?.message || "Preview failed")
+                            }
+                          } else {
+                            setError("Preview not supported for this file type")
+                          }
+                        }}
+                      >
+                        Preview
+                      </Button>
+                    )}
+                    <Button size="small" href={zipUrl(path === "." ? it.name : `${path}/${it.name}`, typeof targetUserId === "number" ? targetUserId : undefined)}>
+                      Zip
+                    </Button>
+                    <Button size="small" onClick={() => openRename(it.name)}>
+                      Rename
+                    </Button>
+                    <Button size="small" color="error" onClick={() => onDelete(it.name)}>
+                      Delete
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )
+            }}
+          </FixedSizeList>
         </TableBody>
       </Table>
+
+      <TablePagination
+        component="div"
+        count={total}
+        page={page}
+        onPageChange={(_, newPage) => setPage(newPage)}
+        rowsPerPage={rowsPerPage}
+        onRowsPerPageChange={(e) => {
+          const val = parseInt(e.target.value, 10)
+          setRowsPerPage(val)
+          setPage(0)
+        }}
+        rowsPerPageOptions={[10, 25, 50, 100]}
+      />
 
       {(previewSrc || previewText) && (
         <Box mt={2}>

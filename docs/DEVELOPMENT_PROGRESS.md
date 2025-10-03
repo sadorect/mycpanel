@@ -22,17 +22,21 @@ This document tracks scope, what’s done, what’s pending, and how to verify e
 - App shell: responsive layout with drawer
 - Route guards and AuthProvider; shared Axios with 401 handling
 - File manager backend: per-user safe roots; list/mkdir/upload/rename/delete; tokenized download/zip/raw; text preview; write with optional backup; audit logging
-- File manager frontend: browse, breadcrumb, upload (button + DnD), mkdir, rename, delete, preview (image/pdf/text), edit+save, pagination slice, upload progress
+- File manager frontend: browse, breadcrumb, upload (button + DnD), mkdir, rename, delete, preview (image/pdf/text), edit+save, upload progress
 - RBAC: user full rights within own root; admin override across users via userId param
 - Admin user management endpoints (list, activate/deactivate, change role, resend activation, send reset)
 - Admin UI: Users page with compact Action dropdown + confirmation; browse-as-user and root preview; file audit viewer
 - System health endpoint (DB/Redis/SMTP) and health chips in Admin UI
 
+- Backend hardening: input validation (express-validator) and rate limiting (express-rate-limit) on auth and file endpoints
+- Files listing: server-side pagination and sorting (name/size/mtime), returns total; frontend wired with pagination and sortable columns
+- UI polish: global toast notifications for admin actions and file operations
+
 ## In progress / Planned (⏭️)
 
-- Files: server-side pagination/sorting; multi-select bulk ops; virtualization for large dirs; trash/restore; quotas
-- Admin UI: toasts for action success/failure; user search/filter/sort
-- Security: rate limiting; backend input validation (zod/joi); password policy enforcement
+- Files: virtualization for large dirs; multi-select bulk ops; trash/restore; quotas
+- Admin UI: user search/filter/sort
+- Security: password policy enforcement; optional per-user rate limiting key (token-aware)
 - Audit: auth audit (logins, resets, role changes) alongside file audit
 - Email: HTML templates (activation/reset), “test email” button in Admin
 - Tests: backend unit/integration; minimal frontend tests for auth and file actions
@@ -46,9 +50,12 @@ This document tracks scope, what’s done, what’s pending, and how to verify e
 - Change password: POST /api/auth/change-password with currentPassword/newPassword
 - Files (user): CRUD inside own root; zip/download; previews; write with backup creates .bak
 - Files (admin): Provide userId to operate on other users’ roots; UI selector relays userId
+- Files (pagination/sorting): GET /api/files?limit=25&offset=0&sortBy=name&sortDir=asc returns items+total; UI table headers toggle sort; pagination updates results
 - Admin management: activate/deactivate, role change, resend activation, send reset (with confirm)
 - Health: GET /api/admin/health shows db/redis/smtp ok or error
 - Route guards: unauthenticated access redirects to /login; 401 mid-session triggers logout
+- Validation: malformed inputs return 400 with { message, errors } and field-level messages
+- Rate limiting: repeated POST /api/auth/login over 5/min returns 429
 
 ## References
 
