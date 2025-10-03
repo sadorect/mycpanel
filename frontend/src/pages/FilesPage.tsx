@@ -4,6 +4,7 @@ import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, ren
 import axios from "axios"
 import DragAndDrop from "../components/DragAndDrop"
 import { getProfile, getAllUsers } from "../api/auth"
+import { useNotifications } from "../components/Notifications"
 
 const FilesPage: React.FC = () => {
   const [path, setPath] = useState<string>(".")
@@ -28,6 +29,7 @@ const FilesPage: React.FC = () => {
   const [isAdmin, setIsAdmin] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | "">("")
   const [users, setUsers] = useState<any[]>([])
+  const { notify } = useNotifications()
 
   const load = async (p: string, overrideUserId?: number) => {
     setLoading(true)
@@ -85,10 +87,13 @@ const FilesPage: React.FC = () => {
         },
       })
       setUploadProgress(null)
+      notify({ message: "Upload complete", severity: "success" })
       load(path)
     } catch (e: any) {
       setUploadProgress(null)
-      setError(e.response?.data?.message || e.message || "Upload failed")
+      const msg = e.response?.data?.message || e.message || "Upload failed"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -98,9 +103,12 @@ const FilesPage: React.FC = () => {
     try {
       await mkdir(token, rel, typeof targetUserId === "number" ? targetUserId : undefined)
       setNewFolder("")
+      notify({ message: "Folder created", severity: "success" })
       load(path)
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to create directory")
+      const msg = e.response?.data?.message || "Failed to create directory"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -121,9 +129,12 @@ const FilesPage: React.FC = () => {
     const target = path === "." ? name : `${path}/${name}`
     try {
       await deletePath(token, target, typeof targetUserId === "number" ? targetUserId : undefined)
+      notify({ message: "Deleted", severity: "success" })
       load(path)
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to delete")
+      const msg = e.response?.data?.message || "Failed to delete"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -138,9 +149,12 @@ const FilesPage: React.FC = () => {
     try {
       await renamePath(token, renameFrom, renameTo, typeof targetUserId === "number" ? targetUserId : undefined)
       setRenameOpen(false)
+      notify({ message: "Renamed", severity: "success" })
       load(path)
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to rename")
+      const msg = e.response?.data?.message || "Failed to rename"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -225,10 +239,13 @@ const FilesPage: React.FC = () => {
                 },
               })
               setUploadProgress(null)
+              notify({ message: "Upload complete", severity: "success" })
               load(path)
             } catch (err: any) {
               setUploadProgress(null)
-              setError(err.response?.data?.message || err.message || "Upload failed")
+              const msg = err.response?.data?.message || err.message || "Upload failed"
+              setError(msg)
+              notify({ message: msg, severity: "error" })
             }
           }}
         />
@@ -374,9 +391,12 @@ const FilesPage: React.FC = () => {
                 await axios.post(`${base}/files/write`, { path: editPath, content: editContent, backup: true, userId: typeof targetUserId === "number" ? targetUserId : undefined }, { headers: { Authorization: `Bearer ${token}` } })
                 setEditOpen(false)
                 setPreviewText(editContent)
+                notify({ message: "Saved", severity: "success" })
                 load(path)
               } catch (err: any) {
-                setError(err.response?.data?.message || "Save failed")
+                const msg = err.response?.data?.message || "Save failed"
+                setError(msg)
+                notify({ message: msg, severity: "error" })
               }
             }}
           >

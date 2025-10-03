@@ -3,6 +3,7 @@ import { Box, Typography, Table, TableHead, TableRow, TableCell, TableBody, Aler
 import { getAllUsers, adminSetActive, adminSetRole, adminResendActivation, adminSendReset, adminListFileAudit } from "../api/auth"
 import http from "../api/http"
 import { listFiles } from "../api/files"
+import { useNotifications } from "../components/Notifications"
 
 const AdminUsersPage: React.FC = () => {
   const [users, setUsers] = useState<any[]>([])
@@ -17,6 +18,7 @@ const AdminUsersPage: React.FC = () => {
   const [confirmText, setConfirmText] = useState("")
   const [confirmCtx, setConfirmCtx] = useState<{ user: any; value: string } | null>(null)
   const [health, setHealth] = useState<{ db: any; redis: any; smtp: any } | null>(null)
+  const { notify } = useNotifications()
 
   useEffect(() => {
     const token = localStorage.getItem("token") || ""
@@ -53,8 +55,11 @@ const AdminUsersPage: React.FC = () => {
       await adminSetActive(token, uid, active)
       const r = await getAllUsers(token)
       setUsers(r.data.users)
+      notify({ message: `User ${active ? "activated" : "deactivated"}`, severity: "success" })
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to update active state")
+      const msg = e.response?.data?.message || "Failed to update active state"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -65,8 +70,11 @@ const AdminUsersPage: React.FC = () => {
       await adminSetRole(token, uid, roleId)
       const r = await getAllUsers(token)
       setUsers(r.data.users)
+      notify({ message: "Role updated", severity: "success" })
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to update role")
+      const msg = e.response?.data?.message || "Failed to update role"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -75,8 +83,11 @@ const AdminUsersPage: React.FC = () => {
     try {
       const token = localStorage.getItem("token") || ""
       await adminResendActivation(token, uid)
+      notify({ message: "Activation email sent", severity: "success" })
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to send activation")
+      const msg = e.response?.data?.message || "Failed to send activation"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -85,8 +96,11 @@ const AdminUsersPage: React.FC = () => {
     try {
       const token = localStorage.getItem("token") || ""
       await adminSendReset(token, uid)
+      notify({ message: "Reset email sent", severity: "success" })
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to send reset")
+      const msg = e.response?.data?.message || "Failed to send reset"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
@@ -96,8 +110,11 @@ const AdminUsersPage: React.FC = () => {
       const token = localStorage.getItem("token") || ""
       const r = await adminListFileAudit(token, { ...filters, limit: 100, offset: 0 })
       setAudit(r.data)
+      if ((r.data?.items || []).length === 0) notify({ message: "No audit records for current filters", severity: "info" })
     } catch (e: any) {
-      setError(e.response?.data?.message || "Failed to load audit")
+      const msg = e.response?.data?.message || "Failed to load audit"
+      setError(msg)
+      notify({ message: msg, severity: "error" })
     }
   }
 
