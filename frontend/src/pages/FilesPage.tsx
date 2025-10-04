@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel, Checkbox, FormControlLabel, Tooltip } from "@mui/material"
+import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel, Checkbox, FormControlLabel, Tooltip, Menu } from "@mui/material"
 import { List } from "react-window"
 import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath, bulkDelete, zipMulti, writeFile } from "../api/files"
 import axios from "axios"
@@ -143,6 +143,7 @@ const FilesPage: React.FC = () => {
   const [imageZoom, setImageZoom] = useState(false)
   const [originalContent, setOriginalContent] = useState<string | null>(null)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<null | { mouseX: number; mouseY: number; item: any }>(null)
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -271,55 +272,54 @@ const FilesPage: React.FC = () => {
     }
   }
 
-  const renderActions = (it: any) => {
+  const runActionFor = async (it: any, action: string) => {
     const rel = path === "." ? it.name : `${path}/${it.name}`
-
-    const runAction = async (action: string) => {
-      try {
-        switch (action) {
-          case "open":
-            if (it.isDir) await load(rel)
-            break
-          case "download": {
-            const href = downloadFileUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
-            window.location.href = href
-            break
-          }
-          case "preview":
-            await openPreviewFor(it)
-            break
-          case "zip": {
-            const href = zipUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
-            window.location.href = href
-            break
-          }
-          case "rename": {
-            const baseName = it.name
-            const input = window.prompt("Rename to:", baseName)
-            if (!input || input === baseName) return
-            const from = rel
-            const to = path === "." ? input : `${path}/${input}`
-            await renamePath(token, from, to, typeof targetUserId === "number" ? targetUserId : undefined)
-            notify({ message: "Renamed", severity: "success" })
-            await load(path)
-            break
-          }
-          case "delete":
-            await deletePath(token, rel, typeof targetUserId === "number" ? targetUserId : undefined)
-            notify({ message: "Deleted", severity: "success" })
-            await load(path)
-            break
-          default:
-            break
+    try {
+      switch (action) {
+        case "open":
+          if (it.isDir) await load(rel)
+          break
+        case "download": {
+          const href = downloadFileUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
+          window.location.href = href
+          break
         }
-      } catch (e: any) {
-        setError(e.response?.data?.message || "Action failed")
+        case "preview":
+          await openPreviewFor(it)
+          break
+        case "zip": {
+          const href = zipUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
+          window.location.href = href
+          break
+        }
+        case "rename": {
+          const baseName = it.name
+          const input = window.prompt("Rename to:", baseName)
+          if (!input || input === baseName) return
+          const from = rel
+          const to = path === "." ? input : `${path}/${input}`
+          await renamePath(token, from, to, typeof targetUserId === "number" ? targetUserId : undefined)
+          notify({ message: "Renamed", severity: "success" })
+          await load(path)
+          break
+        }
+        case "delete":
+          await deletePath(token, rel, typeof targetUserId === "number" ? targetUserId : undefined)
+          notify({ message: "Deleted", severity: "success" })
+          await load(path)
+          break
+        default:
+          break
       }
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Action failed")
     }
+  }
 
+  const renderActions = (it: any) => {
     return (
       <FormControl size="small">
-        <Select value="" displayEmpty renderValue={() => "Actions"} onChange={(e) => runAction(e.target.value as string)} sx={{ minWidth: 140 }}>
+        <Select value="" displayEmpty renderValue={() => "Actions"} onChange={(e) => runActionFor(it, e.target.value as string)} sx={{ minWidth: 140 }}>
           <MenuItem value="open" disabled={!it.isDir}>
             Open
           </MenuItem>
@@ -342,7 +342,19 @@ const FilesPage: React.FC = () => {
   const renderRow = (it: any, style: React.CSSProperties = {}) => {
     if (!it) return null
     return (
-      <TableRow hover style={style} key={it.name}>
+      <TableRow
+        hover
+        style={style}
+        key={it.name}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setCtxMenu(
+            ctxMenu && ctxMenu.item?.name === it.name
+              ? null
+              : { mouseX: e.clientX - 2, mouseY: e.clientY - 4, item: it }
+          )
+        }}
+      >
         <TableCell padding="checkbox">
           <Checkbox checked={!!selected[it.name]} onChange={() => toggleSelect(it.name)} />
         </TableCell>
@@ -438,6 +450,9 @@ const FilesPage: React.FC = () => {
       <Box sx={{ mb: 2, p: 1, border: (theme) => `1px solid ${theme.palette.divider}`, borderRadius: 1 }}>
         <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ xs: "stretch", md: "center" }} justifyContent="space-between">
           <Stack direction="row" spacing={1} flexWrap="wrap">
+            <Button size="small" disabled={items.length === 0 || allSelected} onClick={() => setSelected(Object.fromEntries(items.map((it) => [it.name, true])))}>
+              Select all on page
+            </Button>
             <Button size="small" disabled={!anySelected} onClick={clearSelection}>
               Clear selection
             </Button>
@@ -477,6 +492,25 @@ const FilesPage: React.FC = () => {
           </Stack>
         </Stack>
       </Box>
+
+      {/* Context menu for row actions */}
+      <Menu
+        open={!!ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        anchorReference="anchorPosition"
+        anchorPosition={ctxMenu ? { top: ctxMenu.mouseY, left: ctxMenu.mouseX } : undefined}
+      >
+        {ctxMenu && (
+          <>
+            <MenuItem disabled={!ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "open"); setCtxMenu(null) }}>Open</MenuItem>
+            <MenuItem disabled={ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "download"); setCtxMenu(null) }}>Download</MenuItem>
+            <MenuItem disabled={ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "preview"); setCtxMenu(null) }}>Preview</MenuItem>
+            <MenuItem onClick={async () => { await runActionFor(ctxMenu.item, "zip"); setCtxMenu(null) }}>Zip</MenuItem>
+            <MenuItem onClick={async () => { await runActionFor(ctxMenu.item, "rename"); setCtxMenu(null) }}>Rename</MenuItem>
+            <MenuItem sx={{ color: "error.main" }} onClick={async () => { await runActionFor(ctxMenu.item, "delete"); setCtxMenu(null) }}>Delete</MenuItem>
+          </>
+        )}
+      </Menu>
 
       {/* Drag-and-drop upload */}
       <Box sx={{ mb: 2 }}>
