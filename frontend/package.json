@@ -23,7 +23,6 @@
     "react-router-dom": "^6.30.1",
     "react-scripts": "5.0.1",
     "react-window": "^2.2.0",
-    "rehype-highlight": "^7.0.2",
     "typescript": "^4.9.5",
     "web-vitals": "^2.1.4"
   },
