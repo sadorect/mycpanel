@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
-import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel, Checkbox, FormControlLabel } from "@mui/material"
+import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel, Checkbox, FormControlLabel, Tooltip } from "@mui/material"
 import { List } from "react-window"
 import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath, bulkDelete, zipMulti, writeFile } from "../api/files"
 import axios from "axios"
 import ReactMarkdown from "react-markdown"
+import FolderIcon from "@mui/icons-material/Folder"
+import InsertDriveFileIcon from "@mui/icons-material/InsertDriveFile"
 import DragAndDrop from "../components/DragAndDrop"
 import { getProfile, getAllUsers } from "../api/auth"
 import { useNotifications } from "../components/Notifications"
@@ -18,16 +20,11 @@ const FilesPage: React.FC = () => {
       return ""
     }
   }
-
   const [path, setPath] = useState<string>(".")
   const [items, setItems] = useState<Array<{ name: string; isDir: boolean; size: number; mtime: number }>>([])
   const [error, setError] = useState("")
   const [newFolder, setNewFolder] = useState("")
   const [loading, setLoading] = useState(false)
-  const [renameOpen, setRenameOpen] = useState(false)
-  const [renameFrom, setRenameFrom] = useState("")
-  const [renameTo, setRenameTo] = useState("")
-
   const token = localStorage.getItem("token") || ""
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(25)
@@ -50,6 +47,7 @@ const FilesPage: React.FC = () => {
   const [isAdmin, setIsAdmin] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | "">("")
   const [users, setUsers] = useState<any[]>([])
+  const [userFilter, setUserFilter] = useState("")
   const { notify } = useNotifications()
 
   const load = async (p: string, overrideUserId?: number) => {
@@ -99,6 +97,14 @@ const FilesPage: React.FC = () => {
 
   const crumbs = path.split("/").filter(Boolean)
   const crumbPaths = crumbs.map((_, idx) => crumbs.slice(0, idx + 1).join("/"))
+  const filteredUsers = useMemo(() => {
+    const q = userFilter.trim().toLowerCase()
+    if (!q) return users
+    return users.filter((u) => {
+      const s = `${u.email || ""} ${u.username || ""} ${u.name || ""}`.toLowerCase()
+      return s.includes(q)
+    })
+  }, [users, userFilter])
 
   const formatBytes = (bytes: number) => {
     if (!bytes || bytes < 0) return "-"
@@ -134,6 +140,9 @@ const FilesPage: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false)
+  const [imageZoom, setImageZoom] = useState(false)
+  const [originalContent, setOriginalContent] = useState<string | null>(null)
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -221,44 +230,49 @@ const FilesPage: React.FC = () => {
     }
   }
 
+  const openPreviewFor = async (it: any) => {
+    const rel = path === "." ? it.name : `${path}/${it.name}`
+    const lower = it.name.toLowerCase()
+    const token = localStorage.getItem("token") || ""
+    const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+    if (/\.(png|jpg|jpeg|gif|webp|svg)$/.test(lower)) {
+      setPreviewText(null)
+      setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
+      setPreviewType("image")
+      setPreviewPath(rel)
+      setPreviewOpen(true)
+      setImageZoom(false)
+    } else if (/\.pdf$/.test(lower)) {
+      setPreviewText(null)
+      setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
+      setPreviewType("pdf")
+      setPreviewPath(rel)
+      setPreviewOpen(true)
+      setImageZoom(false)
+    } else if (/\.(txt|md|log|json|js|ts|css|html|py|sh|yml|yaml|ini|conf|env)$/.test(lower)) {
+      try {
+        setPreviewSrc(null)
+        const res = await axios.get(`${base}/files/text`, {
+          params: { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined },
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        setPreviewText(res.data.content)
+        setPreviewType("text")
+        setEditPath(rel)
+        setEditContent(res.data.content)
+        setOriginalContent(res.data.content)
+        setPreviewPath(rel)
+        setPreviewOpen(true)
+      } catch (err: any) {
+        setError(err.response?.data?.message || "Preview failed")
+      }
+    } else {
+      setError("Preview not supported for this file type")
+    }
+  }
+
   const renderActions = (it: any) => {
     const rel = path === "." ? it.name : `${path}/${it.name}`
-    const handlePreview = async () => {
-      const lower = it.name.toLowerCase()
-      const token = localStorage.getItem("token") || ""
-      const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-      if (/(\.png|\.jpg|\.jpeg|\.gif|\.webp|\.svg)$/.test(lower)) {
-        setPreviewText(null)
-        setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
-        setPreviewType("image")
-        setPreviewPath(rel)
-        setPreviewOpen(true)
-      } else if (/\.pdf$/.test(lower)) {
-        setPreviewText(null)
-        setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
-        setPreviewType("pdf")
-        setPreviewPath(rel)
-        setPreviewOpen(true)
-      } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml|\.ini|\.conf|\.env)$/.test(lower)) {
-        try {
-          setPreviewSrc(null)
-          const res = await axios.get(`${base}/files/text`, {
-            params: { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined },
-            headers: { Authorization: `Bearer ${token}` },
-          })
-          setPreviewText(res.data.content)
-          setPreviewType("text")
-          setEditPath(rel)
-          setEditContent(res.data.content)
-          setPreviewPath(rel)
-          setPreviewOpen(true)
-        } catch (err: any) {
-          setError(err.response?.data?.message || "Preview failed")
-        }
-      } else {
-        setError("Preview not supported for this file type")
-      }
-    }
 
     const runAction = async (action: string) => {
       try {
@@ -272,7 +286,7 @@ const FilesPage: React.FC = () => {
             break
           }
           case "preview":
-            await handlePreview()
+            await openPreviewFor(it)
             break
           case "zip": {
             const href = zipUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
@@ -332,10 +346,29 @@ const FilesPage: React.FC = () => {
         <TableCell padding="checkbox">
           <Checkbox checked={!!selected[it.name]} onChange={() => toggleSelect(it.name)} />
         </TableCell>
-        <TableCell>{it.name}</TableCell>
+        <TableCell>
+          <Stack direction="row" spacing={1} alignItems="center">
+            {it.isDir ? <FolderIcon fontSize="small" /> : <InsertDriveFileIcon fontSize="small" />}
+            <Tooltip title={path === "." ? it.name : `${path}/${it.name}`}>
+              <span>{it.name}</span>
+            </Tooltip>
+          </Stack>
+        </TableCell>
         <TableCell>{it.isDir ? "Folder" : "File"}</TableCell>
-        <TableCell align="right">{it.isDir ? "-" : formatBytes(it.size)}</TableCell>
-        <TableCell>{new Date(it.mtime).toLocaleString()}</TableCell>
+        <TableCell align="right">
+          {it.isDir ? (
+            "-"
+          ) : (
+            <Tooltip title={`${it.size} bytes`}>
+              <span>{formatBytes(it.size)}</span>
+            </Tooltip>
+          )}
+        </TableCell>
+        <TableCell>
+          <Tooltip title={new Date(it.mtime).toISOString()}>
+            <span>{new Date(it.mtime).toLocaleString()}</span>
+          </Tooltip>
+        </TableCell>
         <TableCell align="right">{renderActions(it)}</TableCell>
       </TableRow>
     )
@@ -369,8 +402,8 @@ const FilesPage: React.FC = () => {
         Files
       </Typography>
 
-      {/* Toolbar: proxy user, folders-first, bulk actions, new folder, uploads */}
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={2} alignItems={{ xs: "stretch", sm: "center" }} sx={{ mb: 2 }}>
+      {/* Controls bar: filters and options */}
+      <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ xs: "stretch", md: "center" }} sx={{ mb: 1 }}>
         {isAdmin && (
           <FormControl size="small" sx={{ minWidth: 240 }}>
             <InputLabel id="view-as-user-label">View as user</InputLabel>
@@ -389,7 +422,7 @@ const FilesPage: React.FC = () => {
               }}
             >
               <MenuItem value="">Me</MenuItem>
-              {users.map((u) => (
+              {filteredUsers.map((u) => (
                 <MenuItem key={u.id ?? u.user_id} value={u.id ?? u.user_id}>
                   {u.email || u.username || u.name || `User #${u.id ?? u.user_id}`}
                 </MenuItem>
@@ -397,47 +430,53 @@ const FilesPage: React.FC = () => {
             </Select>
           </FormControl>
         )}
-
+        {isAdmin && <TextField size="small" placeholder="Filter users" value={userFilter} onChange={(e) => setUserFilter(e.target.value)} sx={{ minWidth: 200 }} />}
         <FormControlLabel control={<Checkbox checked={foldersFirst} onChange={(e) => setFoldersFirst(e.target.checked)} />} label="Folders first" />
-
-        <Stack direction="row" spacing={1}>
-          <Button size="small" color="error" disabled={!anySelected} onClick={handleBulkDelete}>
-            Delete selected
-          </Button>
-          <Button size="small" disabled={!anySelected} onClick={handleZipSelected}>
-            Zip selected
-          </Button>
-        </Stack>
-
-        <Stack direction="row" spacing={1} sx={{ flexGrow: 1 }}>
-          <TextField
-            size="small"
-            label="New folder"
-            value={newFolder}
-            onChange={(e) => setNewFolder(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleCreateFolder()
-            }}
-          />
-          <Button size="small" variant="outlined" onClick={handleCreateFolder} disabled={!newFolder.trim()}>
-            Create
-          </Button>
-        </Stack>
-
-        <Button size="small" variant="contained" component="label" disabled={uploadProgress !== null}>
-          Select files
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              const files = e.target.files ? Array.from(e.target.files) : []
-              if (files.length) handleUpload(files)
-            }}
-          />
-        </Button>
       </Stack>
+
+      {/* Actions bar: bulk and file operations */}
+      <Box sx={{ mb: 2, p: 1, border: (theme) => `1px solid ${theme.palette.divider}`, borderRadius: 1 }}>
+        <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ xs: "stretch", md: "center" }} justifyContent="space-between">
+          <Stack direction="row" spacing={1} flexWrap="wrap">
+            <Button size="small" disabled={!anySelected} onClick={clearSelection}>
+              Clear selection
+            </Button>
+            <Button size="small" color="error" disabled={!anySelected} onClick={handleBulkDelete}>
+              Delete selected
+            </Button>
+            <Button size="small" disabled={!anySelected} onClick={handleZipSelected}>
+              Zip selected
+            </Button>
+          </Stack>
+          <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ alignItems: "center" }}>
+            <TextField
+              size="small"
+              label="New folder"
+              value={newFolder}
+              onChange={(e) => setNewFolder(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleCreateFolder()
+              }}
+            />
+            <Button size="small" variant="outlined" onClick={handleCreateFolder} disabled={!newFolder.trim()}>
+              Create
+            </Button>
+            <Button size="small" variant="contained" component="label" disabled={uploadProgress !== null}>
+              Select files
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : []
+                  if (files.length) handleUpload(files)
+                }}
+              />
+            </Button>
+          </Stack>
+        </Stack>
+      </Box>
 
       {/* Drag-and-drop upload */}
       <Box sx={{ mb: 2 }}>
@@ -556,6 +595,7 @@ const FilesPage: React.FC = () => {
           setPreviewText(null)
           setPreviewType(null)
           setPreviewPath("")
+          setImageZoom(false)
         }}
         maxWidth="lg"
         fullWidth
@@ -563,9 +603,21 @@ const FilesPage: React.FC = () => {
         <DialogTitle>Preview{previewPath ? ` — ${previewPath}` : ""}</DialogTitle>
         <DialogContent dividers>
           {previewType === "image" && previewSrc && (
-            <Box sx={{ border: "1px solid #ddd", p: 1 }}>
+            <Box sx={{ border: "1px solid #ddd", p: 1, overflow: "auto" }}>
               {/* eslint-disable-next-line jsx-a11y/alt-text */}
-              <img src={previewSrc} style={{ maxWidth: "100%", maxHeight: "80vh" }} />
+              <img
+                src={previewSrc}
+                onClick={() => setImageZoom((z) => !z)}
+                style={{
+                  cursor: imageZoom ? "zoom-out" : "zoom-in",
+                  transform: imageZoom ? "scale(1.8)" : "scale(1)",
+                  transformOrigin: "top left",
+                  transition: "transform 0.2s ease",
+                  maxWidth: imageZoom ? "unset" : "100%",
+                  maxHeight: imageZoom ? "unset" : "80vh",
+                  display: "block",
+                }}
+              />
             </Box>
           )}
           {previewType === "pdf" && previewSrc && (
@@ -604,6 +656,7 @@ const FilesPage: React.FC = () => {
               setPreviewText(null)
               setPreviewType(null)
               setPreviewPath("")
+              setImageZoom(false)
             }}
           >
             Close
@@ -626,14 +679,42 @@ const FilesPage: React.FC = () => {
       </Dialog>
 
       {/* Edit Text Modal */}
-      <Dialog open={editOpen} onClose={() => setEditOpen(false)} maxWidth="md" fullWidth>
-        <DialogTitle>Edit file — {editPath}</DialogTitle>
+      <Dialog
+        open={editOpen}
+        onClose={() => {
+          if (originalContent !== null && editContent !== originalContent) {
+            const ok = window.confirm("Discard unsaved changes?")
+            if (!ok) return
+          }
+          setEditOpen(false)
+        }}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle>
+          Edit file — {editPath}
+          {lastSavedAt && (
+            <Typography component="span" variant="caption" sx={{ ml: 1, color: "text.secondary" }}>
+              (Last saved: {lastSavedAt})
+            </Typography>
+          )}
+        </DialogTitle>
         <DialogContent dividers>
           <TextField multiline minRows={12} fullWidth value={editContent} onChange={(e) => setEditContent(e.target.value)} sx={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace' }} />
           <FormControlLabel sx={{ mt: 1 }} control={<Checkbox checked={editBackup} onChange={(e) => setEditBackup(e.target.checked)} />} label="Create timestamped backup before saving" />
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setEditOpen(false)}>Cancel</Button>
+          <Button
+            onClick={() => {
+              if (originalContent !== null && editContent !== originalContent) {
+                const ok = window.confirm("Discard unsaved changes?")
+                if (!ok) return
+              }
+              setEditOpen(false)
+            }}
+          >
+            Cancel
+          </Button>
           <Button
             variant="contained"
             disabled={saving}
@@ -642,7 +723,9 @@ const FilesPage: React.FC = () => {
                 setSaving(true)
                 await writeFile(token, editPath, editContent, typeof targetUserId === "number" ? targetUserId : undefined, editBackup)
                 notify({ message: "Saved", severity: "success" })
-                setEditOpen(false)
+                // keep dialog open on Save
+                setOriginalContent(editContent)
+                setLastSavedAt(new Date().toLocaleString())
                 // refresh preview text in modal if still open
                 if (previewOpen && previewType === "text") setPreviewText(editContent)
                 // reload listing in case size/mtime changed
@@ -655,6 +738,28 @@ const FilesPage: React.FC = () => {
             }}
           >
             Save
+          </Button>
+          <Button
+            variant="outlined"
+            disabled={saving}
+            onClick={async () => {
+              try {
+                setSaving(true)
+                await writeFile(token, editPath, editContent, typeof targetUserId === "number" ? targetUserId : undefined, editBackup)
+                notify({ message: "Saved", severity: "success" })
+                setOriginalContent(editContent)
+                setLastSavedAt(new Date().toLocaleString())
+                if (previewOpen && previewType === "text") setPreviewText(editContent)
+                load(path)
+                setEditOpen(false)
+              } catch (e: any) {
+                setError(e.response?.data?.message || "Save failed")
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
+            Save & Close
           </Button>
         </DialogActions>
       </Dialog>
