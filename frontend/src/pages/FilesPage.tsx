@@ -370,11 +370,7 @@ const FilesPage: React.FC = () => {
         key={it.name}
         onContextMenu={(e) => {
           e.preventDefault()
-          setCtxMenu(
-            ctxMenu && ctxMenu.item?.name === it.name
-              ? null
-              : { mouseX: e.clientX - 2, mouseY: e.clientY - 4, item: it }
-          )
+          setCtxMenu(ctxMenu && ctxMenu.item?.name === it.name ? null : { mouseX: e.clientX - 2, mouseY: e.clientY - 4, item: it })
         }}
       >
         <TableCell padding="checkbox">
@@ -525,17 +521,36 @@ const FilesPage: React.FC = () => {
       </Box>
 
       {/* Context menu for row actions */}
-      <Menu
-        open={!!ctxMenu}
-        onClose={() => setCtxMenu(null)}
-        anchorReference="anchorPosition"
-        anchorPosition={ctxMenu ? { top: ctxMenu.mouseY, left: ctxMenu.mouseX } : undefined}
-      >
+      <Menu open={!!ctxMenu} onClose={() => setCtxMenu(null)} anchorReference="anchorPosition" anchorPosition={ctxMenu ? { top: ctxMenu.mouseY, left: ctxMenu.mouseX } : undefined}>
         {ctxMenu && (
           <>
-            <MenuItem disabled={!ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "open"); setCtxMenu(null) }}>Open</MenuItem>
-            <MenuItem disabled={ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "download"); setCtxMenu(null) }}>Download</MenuItem>
-            <MenuItem disabled={ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "preview"); setCtxMenu(null) }}>Preview</MenuItem>
+            <MenuItem
+              disabled={!ctxMenu.item.isDir}
+              onClick={async () => {
+                await runActionFor(ctxMenu.item, "open")
+                setCtxMenu(null)
+              }}
+            >
+              Open
+            </MenuItem>
+            <MenuItem
+              disabled={ctxMenu.item.isDir}
+              onClick={async () => {
+                await runActionFor(ctxMenu.item, "download")
+                setCtxMenu(null)
+              }}
+            >
+              Download
+            </MenuItem>
+            <MenuItem
+              disabled={ctxMenu.item.isDir}
+              onClick={async () => {
+                await runActionFor(ctxMenu.item, "preview")
+                setCtxMenu(null)
+              }}
+            >
+              Preview
+            </MenuItem>
             <MenuItem
               onClick={() => {
                 setZipMode("single")
@@ -548,8 +563,23 @@ const FilesPage: React.FC = () => {
             >
               Zip
             </MenuItem>
-            <MenuItem onClick={async () => { await runActionFor(ctxMenu.item, "rename"); setCtxMenu(null) }}>Rename</MenuItem>
-            <MenuItem sx={{ color: "error.main" }} onClick={async () => { await runActionFor(ctxMenu.item, "delete"); setCtxMenu(null) }}>Delete</MenuItem>
+            <MenuItem
+              onClick={async () => {
+                await runActionFor(ctxMenu.item, "rename")
+                setCtxMenu(null)
+              }}
+            >
+              Rename
+            </MenuItem>
+            <MenuItem
+              sx={{ color: "error.main" }}
+              onClick={async () => {
+                await runActionFor(ctxMenu.item, "delete")
+                setCtxMenu(null)
+              }}
+            >
+              Delete
+            </MenuItem>
           </>
         )}
       </Menu>
@@ -558,22 +588,15 @@ const FilesPage: React.FC = () => {
       <Dialog open={zipDialogOpen} onClose={() => !zipping && setZipDialogOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>Zip options</DialogTitle>
         <DialogContent dividers>
-          <Typography sx={{ mb: 2 }}>
-            Choose what to do with the zipped output.
-          </Typography>
+          <Typography sx={{ mb: 2 }}>Choose what to do with the zipped output.</Typography>
           <Stack spacing={2}>
-            <TextField
-              label="Destination filename (for Save)"
-              helperText="This will be created in the current folder if you choose Save"
-              value={zipDest}
-              onChange={(e) => setZipDest(e.target.value)}
-              placeholder="archive.zip"
-              fullWidth
-            />
+            <TextField label="Destination filename (for Save)" helperText="This will be created in the current folder if you choose Save" value={zipDest} onChange={(e) => setZipDest(e.target.value)} placeholder="archive.zip" fullWidth />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button disabled={zipping} onClick={() => setZipDialogOpen(false)}>Cancel</Button>
+          <Button disabled={zipping} onClick={() => setZipDialogOpen(false)}>
+            Cancel
+          </Button>
           <Button
             disabled={zipping}
             onClick={async () => {
