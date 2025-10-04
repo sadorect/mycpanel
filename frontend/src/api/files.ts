@@ -45,3 +45,6 @@ export const zipUrl = (relPath: string, userId?: number) => {
 export const zipMulti = (token: string, paths: string[], userId?: number) => http.post(`/files/zip-multi`, { paths, userId }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob" })
 
 export const writeFile = (token: string, relPath: string, content: string, userId?: number, backup: boolean = true) => http.post(`/files/write`, { path: relPath, content, backup, userId }, { headers: { Authorization: `Bearer ${token}` } })
+
+export const zipSave = (token: string, destPath: string, options: { path?: string; paths?: string[]; userId?: number }) =>
+  http.post(`/files/zip-save`, { destPath, ...options }, { headers: { Authorization: `Bearer ${token}` } })

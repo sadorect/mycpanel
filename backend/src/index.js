@@ -405,6 +405,61 @@ app.post("/api/files/zip-multi", downloadLimiter, [body("paths").isArray({ min: 
   }
 })
 
+// Zip and save to a destination path in user's storage
+app.post(
+  "/api/files/zip-save",
+  requireAuth,
+  fileWriteLimiter,
+  [
+    body("destPath").isString().isLength({ min: 1 }),
+    body("path").optional().isString().isLength({ min: 1 }),
+    body("paths").optional().isArray({ min: 1 }),
+    body("paths.*").optional().isString().isLength({ min: 1 }),
+    body("userId").optional().isInt({ min: 1 }),
+  ],
+  handleValidationErrors,
+  async (req, res) => {
+    try {
+      const { destPath, path: singlePath, paths: multiPaths = [], userId: targetUserId } = req.body || {}
+      if (!destPath) return res.status(400).json({ message: "destPath required" })
+      if (targetUserId && Number(req.user.role) !== 1) return res.status(403).json({ message: "Admin privileges required" })
+      const list = Array.isArray(multiPaths) && multiPaths.length ? multiPaths : singlePath ? [singlePath] : []
+      if (!list.length) return res.status(400).json({ message: "Provide path or paths" })
+
+      // Resolve destination and ensure .zip extension
+      const destAbs = resolveSafeFor(req, destPath, targetUserId)
+  const destDir = path.dirname(destAbs)
+      await fsp.mkdir(destDir, { recursive: true })
+  const normalizedDest = destAbs.endsWith(".zip") ? destAbs : destAbs + ".zip"
+
+      // Create writable stream and zip
+      const out = fs.createWriteStream(normalizedDest)
+      const archive = archiver("zip", { zlib: { level: 9 } })
+      archive.on("error", (err) => {
+        throw err
+      })
+      archive.pipe(out)
+      for (const rel of list) {
+        const abs = resolveSafeFor(req, rel, targetUserId)
+        const st = await fsp.stat(abs)
+        if (st.isDirectory()) archive.directory(abs, path.basename(abs))
+        else archive.file(abs, { name: path.basename(abs) })
+      }
+      archive.finalize()
+
+      await new Promise((resolve, reject) => {
+        out.on("close", resolve)
+        out.on("error", reject)
+      })
+
+      await logFileAction(req.user.userId, "zip-save", destPath, { count: list.length })
+  res.json({ message: "Zip saved", destPath: path.basename(normalizedDest) })
+    } catch (err) {
+      res.status(400).json({ message: err.message || "Zip save failed" })
+    }
+  }
+)
+
 // Content preview endpoints
 const mime = require("mime-types")
 

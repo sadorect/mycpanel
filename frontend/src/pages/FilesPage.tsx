@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel, Checkbox, FormControlLabel, Tooltip, Menu } from "@mui/material"
 import { List } from "react-window"
-import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath, bulkDelete, zipMulti, writeFile } from "../api/files"
+import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath, bulkDelete, zipMulti, writeFile, zipSave } from "../api/files"
 import axios from "axios"
 import ReactMarkdown from "react-markdown"
 import FolderIcon from "@mui/icons-material/Folder"
@@ -144,6 +144,11 @@ const FilesPage: React.FC = () => {
   const [originalContent, setOriginalContent] = useState<string | null>(null)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
   const [ctxMenu, setCtxMenu] = useState<null | { mouseX: number; mouseY: number; item: any }>(null)
+  const [zipDialogOpen, setZipDialogOpen] = useState(false)
+  const [zipMode, setZipMode] = useState<"single" | "multi">("single")
+  const [zipTarget, setZipTarget] = useState<any | null>(null)
+  const [zipDest, setZipDest] = useState("")
+  const [zipping, setZipping] = useState(false)
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -319,7 +324,24 @@ const FilesPage: React.FC = () => {
   const renderActions = (it: any) => {
     return (
       <FormControl size="small">
-        <Select value="" displayEmpty renderValue={() => "Actions"} onChange={(e) => runActionFor(it, e.target.value as string)} sx={{ minWidth: 140 }}>
+        <Select
+          value=""
+          displayEmpty
+          renderValue={() => "Actions"}
+          onChange={(e) => {
+            const action = e.target.value as string
+            if (action === "zip") {
+              setZipMode("single")
+              setZipTarget(it)
+              const base = it.isDir ? it.name : it.name.replace(/\.[^.]+$/, "")
+              setZipDest(`${base}.zip`)
+              setZipDialogOpen(true)
+            } else {
+              runActionFor(it, action)
+            }
+          }}
+          sx={{ minWidth: 140 }}
+        >
           <MenuItem value="open" disabled={!it.isDir}>
             Open
           </MenuItem>
@@ -459,7 +481,16 @@ const FilesPage: React.FC = () => {
             <Button size="small" color="error" disabled={!anySelected} onClick={handleBulkDelete}>
               Delete selected
             </Button>
-            <Button size="small" disabled={!anySelected} onClick={handleZipSelected}>
+            <Button
+              size="small"
+              disabled={!anySelected}
+              onClick={() => {
+                setZipMode("multi")
+                setZipTarget({ names: selectedNames })
+                setZipDest("selection.zip")
+                setZipDialogOpen(true)
+              }}
+            >
               Zip selected
             </Button>
           </Stack>
@@ -505,12 +536,106 @@ const FilesPage: React.FC = () => {
             <MenuItem disabled={!ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "open"); setCtxMenu(null) }}>Open</MenuItem>
             <MenuItem disabled={ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "download"); setCtxMenu(null) }}>Download</MenuItem>
             <MenuItem disabled={ctxMenu.item.isDir} onClick={async () => { await runActionFor(ctxMenu.item, "preview"); setCtxMenu(null) }}>Preview</MenuItem>
-            <MenuItem onClick={async () => { await runActionFor(ctxMenu.item, "zip"); setCtxMenu(null) }}>Zip</MenuItem>
+            <MenuItem
+              onClick={() => {
+                setZipMode("single")
+                setZipTarget(ctxMenu.item)
+                const base = ctxMenu.item.isDir ? ctxMenu.item.name : ctxMenu.item.name.replace(/\.[^.]+$/, "")
+                setZipDest(`${base}.zip`)
+                setCtxMenu(null)
+                setZipDialogOpen(true)
+              }}
+            >
+              Zip
+            </MenuItem>
             <MenuItem onClick={async () => { await runActionFor(ctxMenu.item, "rename"); setCtxMenu(null) }}>Rename</MenuItem>
             <MenuItem sx={{ color: "error.main" }} onClick={async () => { await runActionFor(ctxMenu.item, "delete"); setCtxMenu(null) }}>Delete</MenuItem>
           </>
         )}
       </Menu>
+
+      {/* Zip option dialog */}
+      <Dialog open={zipDialogOpen} onClose={() => !zipping && setZipDialogOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Zip options</DialogTitle>
+        <DialogContent dividers>
+          <Typography sx={{ mb: 2 }}>
+            Choose what to do with the zipped output.
+          </Typography>
+          <Stack spacing={2}>
+            <TextField
+              label="Destination filename (for Save)"
+              helperText="This will be created in the current folder if you choose Save"
+              value={zipDest}
+              onChange={(e) => setZipDest(e.target.value)}
+              placeholder="archive.zip"
+              fullWidth
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={zipping} onClick={() => setZipDialogOpen(false)}>Cancel</Button>
+          <Button
+            disabled={zipping}
+            onClick={async () => {
+              // Download flow
+              try {
+                setZipping(true)
+                if (zipMode === "single" && zipTarget) {
+                  const rel = path === "." ? zipTarget.name : `${path}/${zipTarget.name}`
+                  const href = zipUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
+                  window.location.href = href
+                } else if (zipMode === "multi") {
+                  const paths = selectedNames.map((n) => (path === "." ? n : `${path}/${n}`))
+                  const res = await zipMulti(token, paths, typeof targetUserId === "number" ? targetUserId : undefined)
+                  const blob = new Blob([res.data], { type: "application/zip" })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement("a")
+                  a.href = url
+                  a.download = zipDest || "selection.zip"
+                  document.body.appendChild(a)
+                  a.click()
+                  a.remove()
+                  URL.revokeObjectURL(url)
+                }
+                setZipDialogOpen(false)
+              } catch (e: any) {
+                setError(e.response?.data?.message || "Zip download failed")
+              } finally {
+                setZipping(false)
+              }
+            }}
+          >
+            Download
+          </Button>
+          <Button
+            variant="contained"
+            disabled={zipping || !zipDest.trim()}
+            onClick={async () => {
+              // Save flow
+              try {
+                setZipping(true)
+                const destPath = path === "." ? zipDest.trim() : `${path}/${zipDest.trim()}`
+                if (zipMode === "single" && zipTarget) {
+                  const rel = path === "." ? zipTarget.name : `${path}/${zipTarget.name}`
+                  await zipSave(token, destPath, { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined })
+                } else if (zipMode === "multi") {
+                  const paths = selectedNames.map((n) => (path === "." ? n : `${path}/${n}`))
+                  await zipSave(token, destPath, { paths, userId: typeof targetUserId === "number" ? targetUserId : undefined })
+                }
+                notify({ message: "Zip saved", severity: "success" })
+                setZipDialogOpen(false)
+                load(path)
+              } catch (e: any) {
+                setError(e.response?.data?.message || "Zip save failed")
+              } finally {
+                setZipping(false)
+              }
+            }}
+          >
+            Save
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Drag-and-drop upload */}
       <Box sx={{ mb: 2 }}>
