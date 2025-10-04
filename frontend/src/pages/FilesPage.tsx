@@ -133,6 +133,7 @@ const FilesPage: React.FC = () => {
   const [listWidth, setListWidth] = useState(800)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const uploadAbortRef = useRef<AbortController | null>(null)
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false)
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -184,8 +185,10 @@ const FilesPage: React.FC = () => {
 
   const handleBulkDelete = async () => {
     if (!selectedNames.length) return
-    const ok = window.confirm(`Delete ${selectedNames.length} selected item(s)?`)
-    if (!ok) return
+    setBulkConfirmOpen(true)
+  }
+
+  const confirmBulkDelete = async () => {
     try {
       const paths = selectedNames.map((n) => (path === "." ? n : `${path}/${n}`))
       await bulkDelete(token, paths, typeof targetUserId === "number" ? targetUserId : undefined)
@@ -194,6 +197,8 @@ const FilesPage: React.FC = () => {
       load(path)
     } catch (e: any) {
       setError(e.response?.data?.message || "Bulk delete failed")
+    } finally {
+      setBulkConfirmOpen(false)
     }
   }
 
@@ -337,7 +342,8 @@ const FilesPage: React.FC = () => {
   }
 
   const renderRows = () => {
-    if (items.length > 200) {
+    const canVirtualize = items.length > 200 && listWidth >= 320 && listHeight >= 200
+    if (canVirtualize) {
       return (
         <List
           height={listHeight}
@@ -518,7 +524,7 @@ const FilesPage: React.FC = () => {
               <TableCell align="right">Actions</TableCell>
             </TableRow>
           </TableHead>
-          {items.length > 200 ? (
+          {items.length > 200 && listWidth >= 320 && listHeight >= 200 ? (
             // Render virtualized rows directly; List above renders a <tbody> as outer element
             renderRows()
           ) : (
@@ -601,6 +607,20 @@ const FilesPage: React.FC = () => {
             }}
           >
             Close
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Bulk delete confirmation */}
+      <Dialog open={bulkConfirmOpen} onClose={() => setBulkConfirmOpen(false)}>
+        <DialogTitle>Delete selected</DialogTitle>
+        <DialogContent dividers>
+          <Typography>Are you sure you want to delete {selectedNames.length} selected item(s)?</Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setBulkConfirmOpen(false)}>Cancel</Button>
+          <Button color="error" variant="contained" onClick={confirmBulkDelete}>
+            Delete
           </Button>
         </DialogActions>
       </Dialog>
