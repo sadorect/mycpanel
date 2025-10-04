@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Box, Typography, Breadcrumbs, Link as MLink, Button, Table, TableHead, TableRow, TableCell, TableBody, TextField, Alert, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Select, MenuItem, InputLabel, FormControl, TablePagination, TableSortLabel, Checkbox, FormControlLabel } from "@mui/material"
 import { List } from "react-window"
-import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath, bulkDelete, zipMulti } from "../api/files"
+import { listFiles, mkdir, deletePath, uploadFiles, downloadFileUrl, zipUrl, renamePath, bulkDelete, zipMulti, writeFile } from "../api/files"
 import axios from "axios"
+import ReactMarkdown from "react-markdown"
 import DragAndDrop from "../components/DragAndDrop"
 import { getProfile, getAllUsers } from "../api/auth"
 import { useNotifications } from "../components/Notifications"
@@ -44,6 +45,8 @@ const FilesPage: React.FC = () => {
   const [editOpen, setEditOpen] = useState(false)
   const [editPath, setEditPath] = useState("")
   const [editContent, setEditContent] = useState("")
+  const [editBackup, setEditBackup] = useState(true)
+  const [saving, setSaving] = useState(false)
   const [isAdmin, setIsAdmin] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | "">("")
   const [users, setUsers] = useState<any[]>([])
@@ -97,6 +100,19 @@ const FilesPage: React.FC = () => {
   const crumbs = path.split("/").filter(Boolean)
   const crumbPaths = crumbs.map((_, idx) => crumbs.slice(0, idx + 1).join("/"))
 
+  const formatBytes = (bytes: number) => {
+    if (!bytes || bytes < 0) return "-"
+    const units = ["B", "KB", "MB", "GB", "TB"]
+    let i = 0
+    let val = bytes
+    while (val >= 1024 && i < units.length - 1) {
+      val /= 1024
+      i++
+    }
+    const fixed = val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)
+    return `${fixed} ${units[i]}`
+  }
+
   useEffect(() => {
     load(path)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,6 +131,8 @@ const FilesPage: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [listHeight, setListHeight] = useState(400)
   const [listWidth, setListWidth] = useState(800)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const ro = new ResizeObserver(() => {
@@ -128,91 +146,177 @@ const FilesPage: React.FC = () => {
     return () => ro.disconnect()
   }, [])
 
+  const handleUpload = async (files: File[]) => {
+    if (!files || files.length === 0) return
+    setError("")
+    setUploadProgress(0)
+    try {
+      uploadAbortRef.current = new AbortController()
+      await uploadFiles(token, path, files, typeof targetUserId === "number" ? targetUserId : undefined, (pct) => setUploadProgress(pct), uploadAbortRef.current.signal)
+      notify({ message: `Uploaded ${files.length} file${files.length > 1 ? "s" : ""}`, severity: "success" })
+      load(path)
+    } catch (e: any) {
+      if ((axios as any).isCancel?.(e) || e?.code === "ERR_CANCELED" || e?.message === "canceled") {
+        notify({ message: "Upload canceled", severity: "info" })
+      } else {
+        setError(e.response?.data?.message || "Upload failed")
+      }
+    } finally {
+      setUploadProgress(null)
+      if (fileInputRef.current) fileInputRef.current.value = ""
+      uploadAbortRef.current = null
+    }
+  }
+
+  const handleCreateFolder = async () => {
+    const name = newFolder.trim()
+    if (!name) return
+    try {
+      const rel = path === "." ? name : `${path}/${name}`
+      await mkdir(token, rel, typeof targetUserId === "number" ? targetUserId : undefined)
+      setNewFolder("")
+      notify({ message: "Folder created", severity: "success" })
+      load(path)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Failed to create folder")
+    }
+  }
+
+  const handleBulkDelete = async () => {
+    if (!selectedNames.length) return
+    const ok = window.confirm(`Delete ${selectedNames.length} selected item(s)?`)
+    if (!ok) return
+    try {
+      const paths = selectedNames.map((n) => (path === "." ? n : `${path}/${n}`))
+      await bulkDelete(token, paths, typeof targetUserId === "number" ? targetUserId : undefined)
+      clearSelection()
+      notify({ message: "Deleted selected items", severity: "success" })
+      load(path)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Bulk delete failed")
+    }
+  }
+
+  const handleZipSelected = async () => {
+    if (!selectedNames.length) return
+    try {
+      const paths = selectedNames.map((n) => (path === "." ? n : `${path}/${n}`))
+      const res = await zipMulti(token, paths, typeof targetUserId === "number" ? targetUserId : undefined)
+      const blob = new Blob([res.data], { type: "application/zip" })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = "selected.zip"
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (e: any) {
+      setError(e.response?.data?.message || "Zip failed")
+    }
+  }
+
   const renderActions = (it: any) => {
     const rel = path === "." ? it.name : `${path}/${it.name}`
+    const handlePreview = async () => {
+      const lower = it.name.toLowerCase()
+      const token = localStorage.getItem("token") || ""
+      const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
+      if (/(\.png|\.jpg|\.jpeg|\.gif|\.webp|\.svg)$/.test(lower)) {
+        setPreviewText(null)
+        setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
+        setPreviewType("image")
+        setPreviewPath(rel)
+        setPreviewOpen(true)
+      } else if (/\.pdf$/.test(lower)) {
+        setPreviewText(null)
+        setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
+        setPreviewType("pdf")
+        setPreviewPath(rel)
+        setPreviewOpen(true)
+      } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml|\.ini|\.conf|\.env)$/.test(lower)) {
+        try {
+          setPreviewSrc(null)
+          const res = await axios.get(`${base}/files/text`, {
+            params: { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined },
+            headers: { Authorization: `Bearer ${token}` },
+          })
+          setPreviewText(res.data.content)
+          setPreviewType("text")
+          setEditPath(rel)
+          setEditContent(res.data.content)
+          setPreviewPath(rel)
+          setPreviewOpen(true)
+        } catch (err: any) {
+          setError(err.response?.data?.message || "Preview failed")
+        }
+      } else {
+        setError("Preview not supported for this file type")
+      }
+    }
+
+    const runAction = async (action: string) => {
+      try {
+        switch (action) {
+          case "open":
+            if (it.isDir) await load(rel)
+            break
+          case "download": {
+            const href = downloadFileUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
+            window.location.href = href
+            break
+          }
+          case "preview":
+            await handlePreview()
+            break
+          case "zip": {
+            const href = zipUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)
+            window.location.href = href
+            break
+          }
+          case "rename": {
+            const baseName = it.name
+            const input = window.prompt("Rename to:", baseName)
+            if (!input || input === baseName) return
+            const from = rel
+            const to = path === "." ? input : `${path}/${input}`
+            await renamePath(token, from, to, typeof targetUserId === "number" ? targetUserId : undefined)
+            notify({ message: "Renamed", severity: "success" })
+            await load(path)
+            break
+          }
+          case "delete":
+            await deletePath(token, rel, typeof targetUserId === "number" ? targetUserId : undefined)
+            notify({ message: "Deleted", severity: "success" })
+            await load(path)
+            break
+          default:
+            break
+        }
+      } catch (e: any) {
+        setError(e.response?.data?.message || "Action failed")
+      }
+    }
+
     return (
-      <>
-        {it.isDir ? (
-          <Button size="small" onClick={() => load(rel)}>
+      <FormControl size="small">
+        <Select value="" displayEmpty renderValue={() => "Actions"} onChange={(e) => runAction(e.target.value as string)} sx={{ minWidth: 140 }}>
+          <MenuItem value="open" disabled={!it.isDir}>
             Open
-          </Button>
-        ) : (
-          <Button size="small" href={downloadFileUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)}>
+          </MenuItem>
+          <MenuItem value="download" disabled={it.isDir}>
             Download
-          </Button>
-        )}
-        {!it.isDir && (
-          <Button
-            size="small"
-            onClick={async () => {
-              const lower = it.name.toLowerCase()
-              const token = localStorage.getItem("token") || ""
-              const base = process.env.REACT_APP_API_BASE || "http://localhost:4000/api"
-              if (/(\.png|\.jpg|\.jpeg|\.gif|\.webp|\.svg)$/.test(lower)) {
-                setPreviewText(null)
-                setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
-                setPreviewType("image")
-                setPreviewPath(rel)
-                setPreviewOpen(true)
-              } else if (/\.pdf$/.test(lower)) {
-                setPreviewText(null)
-                setPreviewSrc(`${base}/files/raw?path=${encodeURIComponent(rel)}${token ? `&token=${encodeURIComponent(token)}` : ""}`)
-                setPreviewType("pdf")
-                setPreviewPath(rel)
-                setPreviewOpen(true)
-              } else if (/(\.txt|\.md|\.log|\.json|\.js|\.ts|\.css|\.html|\.py|\.sh|\.yml|\.yaml|\.ini|\.conf|\.env)$/.test(lower)) {
-                try {
-                  setPreviewSrc(null)
-                  const res = await axios.get(`${base}/files/text`, {
-                    params: { path: rel, userId: typeof targetUserId === "number" ? targetUserId : undefined },
-                    headers: { Authorization: `Bearer ${token}` },
-                  })
-                  setPreviewText(res.data.content)
-                  setPreviewType("text")
-                  setEditPath(rel)
-                  setEditContent(res.data.content)
-                  setPreviewPath(rel)
-                  setPreviewOpen(true)
-                } catch (err: any) {
-                  setError(err.response?.data?.message || "Preview failed")
-                }
-              } else {
-                setError("Preview not supported for this file type")
-              }
-            }}
-          >
+          </MenuItem>
+          <MenuItem value="preview" disabled={it.isDir}>
             Preview
-          </Button>
-        )}
-        <Button size="small" href={zipUrl(rel, typeof targetUserId === "number" ? targetUserId : undefined)}>
-          Zip
-        </Button>
-        <Button
-          size="small"
-          onClick={() => {
-            setRenameFrom(rel)
-            setRenameTo(rel)
-            setRenameOpen(true)
-          }}
-        >
-          Rename
-        </Button>
-        <Button
-          size="small"
-          color="error"
-          onClick={async () => {
-            try {
-              await deletePath(token, rel, typeof targetUserId === "number" ? targetUserId : undefined)
-              notify({ message: "Deleted", severity: "success" })
-              load(path)
-            } catch (e: any) {
-              setError(e.response?.data?.message || "Failed to delete")
-            }
-          }}
-        >
-          Delete
-        </Button>
-      </>
+          </MenuItem>
+          <MenuItem value="zip">Zip</MenuItem>
+          <MenuItem value="rename">Rename</MenuItem>
+          <MenuItem value="delete" sx={{ color: "error.main" }}>
+            Delete
+          </MenuItem>
+        </Select>
+      </FormControl>
     )
   }
 
@@ -225,7 +329,7 @@ const FilesPage: React.FC = () => {
         </TableCell>
         <TableCell>{it.name}</TableCell>
         <TableCell>{it.isDir ? "Folder" : "File"}</TableCell>
-        <TableCell align="right">{it.isDir ? "-" : it.size}</TableCell>
+        <TableCell align="right">{it.isDir ? "-" : formatBytes(it.size)}</TableCell>
         <TableCell>{new Date(it.mtime).toLocaleString()}</TableCell>
         <TableCell align="right">{renderActions(it)}</TableCell>
       </TableRow>
@@ -259,14 +363,92 @@ const FilesPage: React.FC = () => {
         Files
       </Typography>
 
+      {/* Toolbar: proxy user, folders-first, bulk actions, new folder, uploads */}
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={2} alignItems={{ xs: "stretch", sm: "center" }} sx={{ mb: 2 }}>
+        {isAdmin && (
+          <FormControl size="small" sx={{ minWidth: 240 }}>
+            <InputLabel id="view-as-user-label">View as user</InputLabel>
+            <Select
+              labelId="view-as-user-label"
+              label="View as user"
+              value={typeof targetUserId === "number" ? targetUserId : ""}
+              onChange={(e) => {
+                const val = e.target.value as any
+                const uid = val === "" ? "" : Number(val)
+                setTargetUserId(uid)
+                setPage(0)
+                setPath(".")
+                if (val === "") load(".")
+                else load(".", Number(val))
+              }}
+            >
+              <MenuItem value="">Me</MenuItem>
+              {users.map((u) => (
+                <MenuItem key={u.id ?? u.user_id} value={u.id ?? u.user_id}>
+                  {u.email || u.username || u.name || `User #${u.id ?? u.user_id}`}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
+
+        <FormControlLabel control={<Checkbox checked={foldersFirst} onChange={(e) => setFoldersFirst(e.target.checked)} />} label="Folders first" />
+
+        <Stack direction="row" spacing={1}>
+          <Button size="small" color="error" disabled={!anySelected} onClick={handleBulkDelete}>
+            Delete selected
+          </Button>
+          <Button size="small" disabled={!anySelected} onClick={handleZipSelected}>
+            Zip selected
+          </Button>
+        </Stack>
+
+        <Stack direction="row" spacing={1} sx={{ flexGrow: 1 }}>
+          <TextField
+            size="small"
+            label="New folder"
+            value={newFolder}
+            onChange={(e) => setNewFolder(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleCreateFolder()
+            }}
+          />
+          <Button size="small" variant="outlined" onClick={handleCreateFolder} disabled={!newFolder.trim()}>
+            Create
+          </Button>
+        </Stack>
+
+        <Button size="small" variant="contained" component="label" disabled={uploadProgress !== null}>
+          Select files
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : []
+              if (files.length) handleUpload(files)
+            }}
+          />
+        </Button>
+      </Stack>
+
+      {/* Drag-and-drop upload */}
+      <Box sx={{ mb: 2 }}>
+        <DragAndDrop onFiles={handleUpload} />
+      </Box>
+
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
         </Alert>
       )}
       {uploadProgress !== null && (
-        <Alert severity="info" sx={{ mb: 2 }}>
-          Uploading… {uploadProgress}%
+        <Alert severity="info" sx={{ mb: 2, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <span>Uploading… {uploadProgress}%</span>
+          <Button size="small" color="inherit" onClick={() => uploadAbortRef.current?.abort()}>
+            Cancel upload
+          </Button>
         </Alert>
       )}
 
@@ -385,7 +567,17 @@ const FilesPage: React.FC = () => {
               <iframe src={previewSrc} title="PDF Preview" style={{ width: "100%", height: "100%", border: 0 }} />
             </Box>
           )}
-          {previewType === "text" && previewText && <Box sx={{ border: "1px solid #ddd", p: 1, whiteSpace: "pre-wrap", maxHeight: "70vh", overflow: "auto" }}>{previewText}</Box>}
+          {previewType === "text" && previewText && (
+            <Box sx={{ border: "1px solid #ddd", p: 1, maxHeight: "70vh", overflow: "auto" }}>
+              {/\.md$/i.test(previewPath) ? (
+                <ReactMarkdown>{previewText}</ReactMarkdown>
+              ) : (
+                <pre style={{ margin: 0, whiteSpace: "pre" }}>
+                  <code>{previewText}</code>
+                </pre>
+              )}
+            </Box>
+          )}
         </DialogContent>
         <DialogActions>
           {(previewType === "image" || previewType === "pdf") && previewSrc && <Button onClick={() => window.open(previewSrc!, "_blank")}>Open in new tab</Button>}
@@ -409,6 +601,40 @@ const FilesPage: React.FC = () => {
             }}
           >
             Close
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Edit Text Modal */}
+      <Dialog open={editOpen} onClose={() => setEditOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle>Edit file — {editPath}</DialogTitle>
+        <DialogContent dividers>
+          <TextField multiline minRows={12} fullWidth value={editContent} onChange={(e) => setEditContent(e.target.value)} sx={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace' }} />
+          <FormControlLabel sx={{ mt: 1 }} control={<Checkbox checked={editBackup} onChange={(e) => setEditBackup(e.target.checked)} />} label="Create timestamped backup before saving" />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEditOpen(false)}>Cancel</Button>
+          <Button
+            variant="contained"
+            disabled={saving}
+            onClick={async () => {
+              try {
+                setSaving(true)
+                await writeFile(token, editPath, editContent, typeof targetUserId === "number" ? targetUserId : undefined, editBackup)
+                notify({ message: "Saved", severity: "success" })
+                setEditOpen(false)
+                // refresh preview text in modal if still open
+                if (previewOpen && previewType === "text") setPreviewText(editContent)
+                // reload listing in case size/mtime changed
+                load(path)
+              } catch (e: any) {
+                setError(e.response?.data?.message || "Save failed")
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
+            Save
           </Button>
         </DialogActions>
       </Dialog>

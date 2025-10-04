@@ -10,12 +10,21 @@ export const deletePath = (token: string, relPath: string, userId?: number) => h
 
 export const bulkDelete = (token: string, paths: string[], userId?: number) => http.post(`/files/bulk-delete`, { paths, userId }, { headers: { Authorization: `Bearer ${token}` } })
 
-export const uploadFiles = (token: string, relPath: string, files: File[], userId?: number) => {
+export const uploadFiles = (token: string, relPath: string, files: File[], userId?: number, onUploadProgress?: (percent: number) => void, signal?: AbortSignal) => {
   const form = new FormData()
   files.forEach((f) => form.append("files", f))
   return http.post(`/files/upload`, form, {
     params: { path: relPath, userId },
     headers: { Authorization: `Bearer ${token}` },
+    onUploadProgress: (e) => {
+      if (typeof onUploadProgress === "function") {
+        const total = e && typeof e.total === "number" ? e.total! : 0
+        const loaded = e && typeof e.loaded === "number" ? e.loaded! : 0
+        const pct = total > 0 ? Math.round((loaded * 100) / total) : 0
+        onUploadProgress(pct)
+      }
+    },
+    signal,
   })
 }
 
@@ -34,3 +43,5 @@ export const zipUrl = (relPath: string, userId?: number) => {
 }
 
 export const zipMulti = (token: string, paths: string[], userId?: number) => http.post(`/files/zip-multi`, { paths, userId }, { headers: { Authorization: `Bearer ${token}` }, responseType: "blob" })
+
+export const writeFile = (token: string, relPath: string, content: string, userId?: number, backup: boolean = true) => http.post(`/files/write`, { path: relPath, content, backup, userId }, { headers: { Authorization: `Bearer ${token}` } })
