@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent skeleton done (v0.1.0, read-only). Laravel app not yet created.
+Status: Go agent skeleton (v0.1.0, read-only) and Laravel app with a dashboard fed by the agent are done.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -58,7 +58,7 @@ curl --unix-socket /tmp/a.sock http://a/v1/system/info
 | Step | Laravel | Agent |
 |---|---|---|
 | 0 (done) | — | skeleton, sysinfo, service status, audit, tests |
-| 1 | scaffold `web/`, `AgentClient`, dashboard page showing `system/info` | — |
+| 1 (done) | `web/` scaffolded (Laravel 12), `AgentClient`, dashboard showing `system/info` | — |
 | 2 | port auth/RBAC from Node (users, roles, activation, reset) | — |
 | 3 | monitoring page (Reverb) | metrics stream, process list, log tail (read-only) |
 | 4 | domains UI | per-domain system users, Nginx/Apache vhost templates with `nginx -t` before reload |
