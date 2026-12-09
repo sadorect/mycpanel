@@ -1,0 +1,22 @@
+[Unit]
+Description=mycpanel privileged host agent
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/mycpanel-agent \
+  --socket /run/mycpanel/agent.sock \
+  --socket-gid %GID_OF_WEB_GROUP% \
+  --allowed-uids 0,%UID_OF_WEB_USER%
+RuntimeDirectory=mycpanel
+RuntimeDirectoryMode=0750
+LogsDirectory=mycpanel
+Restart=on-failure
+# Hardening. Loosen per-operation only as later phases need it.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/log/mycpanel /run/mycpanel
+
+[Install]
+WantedBy=multi-user.target

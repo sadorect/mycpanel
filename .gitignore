@@ -7,3 +7,4 @@ __pycache__/
 
 # Backend storage (user files)
 backend/storage/
+agent/bin/

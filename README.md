@@ -12,6 +12,11 @@ This repository contains the source code for a modular web-based admin control p
 - `scripts/` - Build and deployment scripts
 - `tests/` - Integration and e2e tests
 
+## Direction
+
+Moving to a Laravel control plane (`web/`) plus a Go host agent (`agent/`).
+See `docs/ARCHITECTURE.md`. `backend/` and `frontend/` are the legacy Node/React prototype.
+
 ## Getting Started
 
 See `docs/GETTING_STARTED.md` for local setup and test flows.
