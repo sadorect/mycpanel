@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent skeleton (v0.1.0, read-only) and Laravel app with a dashboard fed by the agent are done.
+Status: Go agent skeleton (v0.1.0, read-only) done. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard (admin only).
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -58,8 +58,8 @@ curl --unix-socket /tmp/a.sock http://a/v1/system/info
 | Step | Laravel | Agent |
 |---|---|---|
 | 0 (done) | — | skeleton, sysinfo, service status, audit, tests |
-| 1 (done) | `web/` scaffolded (Laravel 12), `AgentClient`, dashboard showing `system/info` | — |
-| 2 | port auth/RBAC from Node (users, roles, activation, reset) | — |
+| 1 (done) | `web/` scaffolded, `AgentClient`, dashboard showing `system/info` | — |
+| 2 (done) | auth/RBAC ported from Node, see `web/README.md` (auth audit log still to do) | — |
 | 3 | monitoring page (Reverb) | metrics stream, process list, log tail (read-only) |
 | 4 | domains UI | per-domain system users, Nginx/Apache vhost templates with `nginx -t` before reload |
 | 5 | databases UI | MySQL/Postgres create/drop/grant |

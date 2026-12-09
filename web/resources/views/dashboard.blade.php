@@ -1,41 +1,35 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>mycpanel</title>
-    <style>
-        body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:48rem;padding:0 1rem;color:#1a1a1a}
-        h1{margin-bottom:.25rem}
-        table{border-collapse:collapse;width:100%;margin:1rem 0}
-        th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #ddd}
-        th{width:11rem;color:#555;font-weight:600}
-        .err{background:#fde8e8;border:1px solid #f5b5b5;padding:.75rem 1rem;border-radius:6px}
-    </style>
-</head>
-<body>
-<h1>mycpanel</h1>
-<p>Host overview</p>
+<x-layouts::app :title="__('Dashboard')">
+    <div class="flex h-full w-full flex-1 flex-col gap-4 rounded-xl">
+        <div>
+            <flux:heading size="xl">{{ __('Welcome, :name', ['name' => auth()->user()->name]) }}</flux:heading>
+            <flux:text>{{ __('mycpanel control panel') }}</flux:text>
+        </div>
 
-@if ($error)
-    <div class="err" role="alert">{{ $error }}</div>
-@else
-    @php
-        $gb = fn ($b) => number_format($b / 1024 ** 3, 1).' GB';
-        $mb = fn ($kb) => number_format($kb / 1024, 0).' MB';
-        $up = (int) $info['uptime_seconds'];
-    @endphp
-    <table>
-        <tr><th>Hostname</th><td>{{ $info['hostname'] }}</td></tr>
-        <tr><th>OS</th><td>{{ $info['os'] }} (kernel {{ $info['kernel'] }})</td></tr>
-        <tr><th>CPUs</th><td>{{ $info['cpu_count'] }}</td></tr>
-        <tr><th>Uptime</th><td>{{ intdiv($up, 86400) }}d {{ intdiv($up % 86400, 3600) }}h {{ intdiv($up % 3600, 60) }}m</td></tr>
-        <tr><th>Load (1/5/15)</th><td>{{ implode(' / ', $info['load_avg']) }}</td></tr>
-        <tr><th>Memory</th><td>{{ $mb($info['memory']['available_kb']) }} available of {{ $mb($info['memory']['total_kb']) }}</td></tr>
-        @foreach ($info['disks'] as $d)
-            <tr><th>Disk {{ $d['mount'] }}</th><td>{{ $gb($d['free_bytes']) }} free of {{ $gb($d['total_bytes']) }}</td></tr>
-        @endforeach
-    </table>
-@endif
-</body>
-</html>
+        @if (auth()->user()->isAdmin())
+            <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
+                <flux:heading size="lg" class="mb-2">{{ __('Host overview') }}</flux:heading>
+
+                @if ($agentError)
+                    <flux:callout variant="danger" icon="exclamation-triangle" :heading="$agentError" />
+                @else
+                    @php
+                        $gb = fn ($b) => number_format($b / 1024 ** 3, 1).' GB';
+                        $mb = fn ($kb) => number_format($kb / 1024, 0).' MB';
+                        $up = (int) $info['uptime_seconds'];
+                    @endphp
+                    <dl class="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
+                        <dt class="text-zinc-500">{{ __('Hostname') }}</dt><dd>{{ $info['hostname'] }}</dd>
+                        <dt class="text-zinc-500">{{ __('OS') }}</dt><dd>{{ $info['os'] }} (kernel {{ $info['kernel'] }})</dd>
+                        <dt class="text-zinc-500">{{ __('CPUs') }}</dt><dd>{{ $info['cpu_count'] }}</dd>
+                        <dt class="text-zinc-500">{{ __('Uptime') }}</dt><dd>{{ intdiv($up, 86400) }}d {{ intdiv($up % 86400, 3600) }}h {{ intdiv($up % 3600, 60) }}m</dd>
+                        <dt class="text-zinc-500">{{ __('Load (1/5/15)') }}</dt><dd>{{ implode(' / ', $info['load_avg']) }}</dd>
+                        <dt class="text-zinc-500">{{ __('Memory') }}</dt><dd>{{ $mb($info['memory']['available_kb']) }} {{ __('available of') }} {{ $mb($info['memory']['total_kb']) }}</dd>
+                        @foreach ($info['disks'] as $d)
+                            <dt class="text-zinc-500">{{ __('Disk') }} {{ $d['mount'] }}</dt><dd>{{ $gb($d['free_bytes']) }} {{ __('free of') }} {{ $gb($d['total_bytes']) }}</dd>
+                        @endforeach
+                    </dl>
+                @endif
+            </div>
+        @endif
+    </div>
+</x-layouts::app>

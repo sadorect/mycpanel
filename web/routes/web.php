@@ -1,7 +1,21 @@
 <?php
 
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\UsernameAvailabilityController;
 use Illuminate\Support\Facades\Route;
 
-// TODO: put behind auth once Fortify/RBAC is ported (roadmap step 2).
-Route::get('/', DashboardController::class)->name('dashboard');
+Route::view('/', 'welcome')->name('home');
+
+Route::get('auth/username-available', UsernameAvailabilityController::class)
+    ->middleware(['guest', 'throttle:30,1'])
+    ->name('username.available');
+
+Route::middleware(['auth', 'verified'])->group(function () {
+    Route::get('dashboard', DashboardController::class)->name('dashboard');
+
+    Route::middleware('admin')->group(function () {
+        Route::livewire('admin/users', 'pages::admin.users')->name('admin.users');
+    });
+});
+
+require __DIR__.'/settings.php';

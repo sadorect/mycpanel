@@ -4,20 +4,25 @@ namespace App\Http\Controllers;
 
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
+use Illuminate\Http\Request;
 
 class DashboardController extends Controller
 {
-    public function __invoke(AgentClient $agent)
+    public function __invoke(Request $request, AgentClient $agent)
     {
-        try {
-            $info = $agent->systemInfo();
-            $error = null;
-        } catch (AgentException $e) {
-            report($e);
-            $info = null;
-            $error = 'The host agent is not reachable.';
+        $info = null;
+        $agentError = null;
+
+        // Host details are admin-only; regular users never trigger an agent call.
+        if ($request->user()->isAdmin()) {
+            try {
+                $info = $agent->systemInfo();
+            } catch (AgentException $e) {
+                report($e);
+                $agentError = __('The host agent is not reachable.');
+            }
         }
 
-        return view('dashboard', ['info' => $info, 'error' => $error]);
+        return view('dashboard', ['info' => $info, 'agentError' => $agentError]);
     }
 }
