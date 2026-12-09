@@ -34,10 +34,42 @@ class AgentClient
         return $this->get('/v1/services/'.rawurlencode($name));
     }
 
-    private function get(string $path): array
+    public function metrics(): array
+    {
+        return $this->get('/v1/system/metrics');
+    }
+
+    /** @param  'cpu'|'mem'|'pid'|'name'  $sort */
+    public function processes(string $sort = 'cpu', int $limit = 25): array
+    {
+        return $this->get('/v1/system/processes', ['sort' => $sort, 'limit' => $limit]);
+    }
+
+    /** @return list<array{name: string, active: string}> */
+    public function services(): array
+    {
+        return $this->get('/v1/services');
+    }
+
+    /** @return list<string> raw journal lines; they are untrusted text, always escape on output */
+    public function serviceLogs(string $name, int $lines = 100, ?int $priority = null, string $grep = ''): array
+    {
+        $query = ['lines' => $lines];
+        if ($priority !== null) {
+            $query['priority'] = $priority;
+        }
+        if ($grep !== '') {
+            $query['grep'] = $grep;
+        }
+
+        // Cold journal reads can be slow; the agent allows 20s, so wait a little longer than that.
+        return $this->get('/v1/services/'.rawurlencode($name).'/logs', $query, timeout: 25)['lines'] ?? [];
+    }
+
+    private function get(string $path, array $query = [], ?int $timeout = null): array
     {
         try {
-            $response = $this->request()->get('http://agent'.$path);
+            $response = $this->request()->timeout($timeout ?? $this->timeout)->get('http://agent'.$path, $query);
         } catch (ConnectionException $e) {
             throw new AgentException('Host agent unreachable: '.$e->getMessage(), 0, $e);
         }

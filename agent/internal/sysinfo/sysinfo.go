@@ -138,6 +138,8 @@ func (c *Collector) meminfo() (Memory, error) {
 	return m, sc.Err()
 }
 
+func numCPU() int { return runtime.NumCPU() }
+
 func osPrettyName(path string) string {
 	f, err := os.Open(path)
 	if err != nil {

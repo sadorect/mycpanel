@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/server"
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
@@ -40,6 +41,7 @@ func main() {
 
 	s := &server.Server{
 		Sys:         sysinfo.New(),
+		Procs:       processes.New(),
 		Services:    services.NewManager(strings.Split(*svcs, ",")),
 		Audit:       audit.New(aw),
 		AllowedUIDs: allowed,

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\LogDownloadController;
 use App\Http\Controllers\UsernameAvailabilityController;
 use Illuminate\Support\Facades\Route;
 
@@ -15,6 +16,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::middleware('admin')->group(function () {
         Route::livewire('admin/users', 'pages::admin.users')->name('admin.users');
+        Route::livewire('admin/monitoring', 'pages::admin.monitoring')->name('admin.monitoring');
+        Route::livewire('admin/logs', 'pages::admin.logs')->name('admin.logs');
+        Route::get('admin/logs/{unit}/download', LogDownloadController::class)->name('admin.logs.download');
     });
 });
 

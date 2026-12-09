@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent skeleton (v0.1.0, read-only) done. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard (admin only).
+Status: Go agent (v0.2.0, read-only) done through monitoring, processes and logs. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page and log viewer (all admin only).
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -42,9 +42,15 @@ and will be retired once auth and files are ported.
 |---|---|
 | `GET /v1/health` | liveness and version |
 | `GET /v1/system/info` | hostname, OS, kernel, CPUs, uptime, load, memory, disks (from `/proc`) |
-| `GET /v1/services/{name}` | `systemctl is-active` for allowlisted units |
+| `GET /v1/system/metrics` | CPU % (sampled over ~300 ms), load, memory, uptime, per-interface byte counters |
+| `GET /v1/system/processes?sort=cpu\|mem\|pid\|name&limit=1..200` | name, pid, uid, state, threads, RSS, CPU %. **Command lines are never exposed** (they often contain credentials) |
+| `GET /v1/services` | `systemctl is-active` for every allowlisted unit |
+| `GET /v1/services/{name}` | the same for one unit |
+| `GET /v1/services/{name}/logs?lines=1..500&priority=0..7&grep=` | `journalctl` tail for an allowlisted unit; `grep` is a case-insensitive filter applied by the agent and never reaches the command line |
 
-Errors are `{"error": "..."}` with 403 (not allowed) or 500 (internal, detail only in the audit log).
+Errors are `{"error": "..."}`: 400 (bad or malformed parameters; unparseable query strings are rejected, not ignored), 403 (peer or unit not allowed), 504 (journal read timed out; the limit is 20 s because cold reads of a multi-GB journal are slow), 500 (internal, detail only in the audit log, including the tool's stderr).
+
+The agent needs to read `/proc` (do not set `ProtectProc=invisible`) and the journal (run as root, or add the user to `systemd-journal`).
 
 Try it:
 ```
@@ -60,7 +66,7 @@ curl --unix-socket /tmp/a.sock http://a/v1/system/info
 | 0 (done) | — | skeleton, sysinfo, service status, audit, tests |
 | 1 (done) | `web/` scaffolded, `AgentClient`, dashboard showing `system/info` | — |
 | 2 (done) | auth/RBAC ported from Node, see `web/README.md` (auth audit log still to do) | — |
-| 3 | monitoring page (Reverb) | metrics stream, process list, log tail (read-only) |
+| 3 (done, polling) | monitoring page (`wire:poll` every 3 s), log viewer with filters, auto-refresh and download | metrics, process list, service list, log tail (read-only). **Deferred:** WebSocket/SSE push (Reverb) and start/stop/restart, which need per-unit action policy (never allow stopping `ssh` or the agent) and dry-run |
 | 4 | domains UI | per-domain system users, Nginx/Apache vhost templates with `nginx -t` before reload |
 | 5 | databases UI | MySQL/Postgres create/drop/grant |
 | 6 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
@@ -72,6 +78,7 @@ curl --unix-socket /tmp/a.sock http://a/v1/system/info
 - **JSON over a Unix socket instead of gRPC for now.** Stdlib only, trivially
   callable from PHP, `curl`-debuggable. Streaming (Phase 3) can use SSE or
   upgrade to gRPC when needed.
+- **Polling instead of WebSockets for now.** One agent call per 3 s per open monitoring page is cheap and needs no extra daemon. Revisit with SSE from the agent plus Reverb when many admins watch at once.
 - **Go 1.21 compatible** (no 1.22 routing features) so it builds with the
   toolchain tarball already on this machine.
 - **Allowlists over blocklists** for services, paths and operations.

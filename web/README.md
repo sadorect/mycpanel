@@ -31,6 +31,9 @@ AGENT_SOCKET=/tmp/a.sock php8.5 artisan serve            # agent running separat
 | admin: list, activate/deactivate, role, resend activation, send reset | `/admin/users` (Livewire): search/filter, disable/enable, role, resend verification, mark verified, send reset link. Admins cannot change themselves, and the last active admin is protected |
 | change password, profile | kit settings pages (plus 2FA and passkeys, which the prototype lacked) |
 
+## Admin pages
+`/admin/users`, `/admin/monitoring` (CPU, memory, load, network rates, services, top processes), `/admin/logs` (per-service journal viewer, filters, download). All admin-only and backed by the agent.
+
 Not ported yet: auth audit log (login/reset/role-change events).
 
 ## Tests

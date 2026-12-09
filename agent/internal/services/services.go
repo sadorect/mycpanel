@@ -5,6 +5,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -16,12 +17,24 @@ var ErrNotAllowed = errors.New("service not in allowlist")
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+		// Keep the tool's own explanation: it ends up in the audit log (never in the HTTP response).
+		msg := strings.TrimSpace(string(ee.Stderr))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		err = fmt.Errorf("%w: %s", err, msg)
+	}
+	return out, err
 }
 
 type Manager struct {
 	Allowed map[string]bool
 	Run     Runner
+	// JournalTimeout bounds one journalctl call; zero means DefaultJournalTimeout.
+	JournalTimeout time.Duration
 }
 
 func NewManager(allowed []string) *Manager {

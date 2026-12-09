@@ -9,22 +9,28 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 type ctxKey struct{}
 
 type Server struct {
-	Sys      *sysinfo.Collector
+	Sys   *sysinfo.Collector
+	Procs *processes.Lister
+	// Sample is the window used to compute CPU percentages.
+	Sample   time.Duration
 	Services *services.Manager
 	Audit    *audit.Logger
 	// AllowedUIDs may call the API (e.g. root and the web app's user).
@@ -53,12 +59,89 @@ func (s *Server) Handler() http.Handler {
 		info, err := s.Sys.Collect()
 		return nil, info, err
 	}))
-	mux.HandleFunc("/v1/services/", s.op("services.status", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
-		name := strings.TrimPrefix(r.URL.Path, "/v1/services/")
-		st, err := s.Services.Status(name)
-		return map[string]string{"name": name}, st, err
+	mux.HandleFunc("/v1/system/metrics", s.op("system.metrics", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		m, err := s.Sys.Metrics(s.sample())
+		return nil, m, err
 	}))
+	mux.HandleFunc("/v1/system/processes", s.op("system.processes", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		sortBy := r.URL.Query().Get("sort")
+		limit, err := intParam(r, "limit", 25, 1, 200)
+		args := map[string]any{"sort": sortBy, "limit": limit}
+		if err != nil {
+			return args, nil, err
+		}
+		res, err := s.Procs.List(s.sample(), sortBy, limit)
+		if errors.Is(err, processes.ErrBadSort) {
+			err = badRequest(err.Error())
+		}
+		return args, res, err
+	}))
+	mux.HandleFunc("/v1/services", s.servicesRoute)
+	mux.HandleFunc("/v1/services/", s.servicesRoute)
 	return mux
+}
+
+func (s *Server) sample() time.Duration {
+	if s.Sample > 0 {
+		return s.Sample
+	}
+	return 300 * time.Millisecond
+}
+
+// servicesRoute handles /v1/services, /v1/services/{name} and /v1/services/{name}/logs.
+func (s *Server) servicesRoute(w http.ResponseWriter, r *http.Request) {
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/services"), "/")
+	parts := strings.Split(rest, "/")
+	switch {
+	case rest == "":
+		s.op("services.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			l, err := s.Services.List()
+			return nil, l, err
+		})(w, r)
+	case len(parts) == 1:
+		s.op("services.status", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			st, err := s.Services.Status(parts[0])
+			return map[string]string{"name": parts[0]}, st, err
+		})(w, r)
+	case len(parts) == 2 && parts[1] == "logs":
+		s.op("services.logs", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			q := r.URL.Query()
+			lines, err := intParam(r, "lines", 100, 1, services.MaxLogLines)
+			if err != nil {
+				return nil, nil, err
+			}
+			prio, err := intParam(r, "priority", -1, -1, 7)
+			if err != nil {
+				return nil, nil, err
+			}
+			args := map[string]any{"name": parts[0], "lines": lines, "priority": prio, "grep": q.Get("grep")}
+			out, err := s.Services.Logs(parts[0], lines, prio, q.Get("grep"))
+			if errors.Is(err, services.ErrBadLogQuery) {
+				err = badRequest("invalid log query")
+			}
+			return args, map[string]any{"name": parts[0], "lines": out}, err
+		})(w, r)
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	}
+}
+
+type badRequestError string
+
+func (e badRequestError) Error() string { return string(e) }
+func badRequest(msg string) error       { return badRequestError(msg) }
+
+// intParam reads an optional integer query parameter within [min, max].
+func intParam(r *http.Request, key string, def, min, max int) (int, error) {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < min || n > max {
+		return 0, badRequest(key + " must be an integer between " + strconv.Itoa(min) + " and " + strconv.Itoa(max))
+	}
+	return n, nil
 }
 
 type opFn func(http.ResponseWriter, *http.Request) (args any, result any, err error)
@@ -71,13 +154,25 @@ func (s *Server) op(name string, fn opFn) http.HandlerFunc {
 			return
 		}
 		uid := peerUID(r)
+		if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+			// Go would otherwise silently drop the bad pair and run with defaults.
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed query string"})
+			return
+		}
 		if !s.AllowedUIDs[uid] {
 			s.Audit.Log(audit.Entry{Op: name, UID: uid, Result: "denied"})
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 			return
 		}
 		args, res, err := fn(w, r)
+		var bad badRequestError
 		switch {
+		case errors.As(err, &bad):
+			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "denied", Error: err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, services.ErrTimeout):
+			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "error", Error: err.Error()})
+			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "timed out reading logs; try fewer lines or a narrower filter"})
 		case errors.Is(err, services.ErrNotAllowed):
 			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "denied", Error: err.Error()})
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
