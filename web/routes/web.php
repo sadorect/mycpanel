@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\BackupDownloadController;
+use App\Http\Controllers\FileDownloadController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LogDownloadController;
 use App\Http\Controllers\UsernameAvailabilityController;
@@ -18,6 +19,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // admins, or the database's / account's owner (checked in the pages)
     Route::livewire('databases/{database}/access', 'pages::database-access')->name('databases.access');
     Route::livewire('cron', 'pages::cron')->name('cron');
+    Route::livewire('files', 'pages::files')->name('files');
+    Route::get('files/download', FileDownloadController::class)->name('files.download');
     Route::livewire('backups', 'pages::backups')->name('backups');
     Route::get('backups/{domain}/{backupId}/download', BackupDownloadController::class)->name('backups.download');
 

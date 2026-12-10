@@ -194,6 +194,71 @@ class AgentClient
         return $this->get('/v1/cron', ['user' => $user])['jobs'] ?? [];
     }
 
+    /** One folder of a hosting account's home ("/" is the home). */
+    public function listFiles(string $user, string $path): array
+    {
+        return $this->get('/v1/files', ['user' => $user, 'path' => $path], 60);
+    }
+
+    public function statFile(string $user, string $path): array
+    {
+        return $this->get('/v1/files/stat', ['user' => $user, 'path' => $path], 60);
+    }
+
+    /**
+     * A file's content for the editor, refused above $max bytes.
+     *
+     * @return array{content: string, mtime: int}
+     */
+    public function readFile(string $user, string $path, int $max): array
+    {
+        try {
+            $response = $this->request()->timeout(120)->get('http://agent/v1/files/read', ['user' => $user, 'path' => $path, 'max' => $max]);
+        } catch (ConnectionException $e) {
+            throw new AgentException('Host agent unreachable: '.$e->getMessage(), 0, $e);
+        }
+        if ($response->failed()) {
+            $json = $response->json() ?? [];
+            throw new AgentException('Agent error on /v1/files/read: '.($json['error'] ?? 'HTTP '.$response->status()), $response->status(), body: is_array($json) ? $json : []);
+        }
+
+        return ['content' => $response->body(), 'mtime' => (int) $response->header('X-Mtime')];
+    }
+
+    /**
+     * Creates or replaces a file; $content is a string or a stream
+     * (uploads are streamed, never loaded whole). $expectMtime refuses the
+     * save when the file changed since it was opened.
+     */
+    public function writeFile(string $user, string $path, mixed $content, bool $overwrite = false, ?int $expectMtime = null): array
+    {
+        $query = http_build_query(array_filter(['user' => $user, 'path' => $path, 'overwrite' => $overwrite ? '1' : null, 'expect_mtime' => $expectMtime], fn ($v) => $v !== null));
+        $body = is_string($content) ? $content : \GuzzleHttp\Psr7\Utils::streamFor($content);
+        try {
+            $response = $this->request()->timeout(self::LONG)->withBody($body, 'application/octet-stream')->post('http://agent/v1/files/write?'.$query);
+        } catch (ConnectionException $e) {
+            throw new AgentException('Host agent unreachable: '.$e->getMessage(), 0, $e);
+        }
+        if ($response->failed()) {
+            $json = $response->json() ?? [];
+            throw new AgentException('Agent error on /v1/files/write: '.($json['error'] ?? 'HTTP '.$response->status()), $response->status(), body: is_array($json) ? $json : []);
+        }
+
+        return $response->json() ?? [];
+    }
+
+    /** mkdir, rename, copy, delete, chmod, extract, compress. */
+    public function fileOp(string $user, string $op, array $params = []): array
+    {
+        return $this->post('/v1/files/op', ['user' => $user, 'op' => $op] + $params, self::LONG);
+    }
+
+    /** Streams a file to $write; false if it broke off. */
+    public function streamFile(string $user, string $path, callable $write): bool
+    {
+        return $this->streamRaw('http://agent/v1/files/read?'.http_build_query(['user' => $user, 'path' => $path]), $write);
+    }
+
     /** Every account's limits and usage (or one account's). */
     public function limits(?string $user = null): array
     {
@@ -284,7 +349,12 @@ class AgentClient
      */
     public function streamBackupFile(string $domain, string $id, string $destination, string $file, callable $write): bool
     {
-        $ch = curl_init('http://agent/v1/backups/download?'.http_build_query(compact('domain', 'id', 'destination', 'file')));
+        return $this->streamRaw('http://agent/v1/backups/download?'.http_build_query(compact('domain', 'id', 'destination', 'file')), $write);
+    }
+
+    private function streamRaw(string $url, callable $write): bool
+    {
+        $ch = curl_init($url);
         $status = 0;
         curl_setopt_array($ch, [
             CURLOPT_UNIX_SOCKET_PATH => $this->socket,

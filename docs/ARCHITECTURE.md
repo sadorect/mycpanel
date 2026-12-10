@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.11.0: per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.12.0: web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -60,6 +60,11 @@ and will be retired once auth and files are ported.
 | `POST /v1/databases/logins` `{"engine","name","login","read_only","dry_run"}` | add a login to a database (full, or read-only); password returned once. `/v1/databases/logins/delete` removes one (objects it created go to the main login) |
 | `POST /v1/databases/hosts` `{"engine","name","login","hosts","dry_run"}` | remote addresses allowed for a login (empty = local only). MySQL: one account per address, so a new password is generated and returned once; PostgreSQL: `mycpanel_hba.conf`, password unchanged. `/v1/databases/password` takes `login` too |
 | `GET /v1/cron?user=` / `POST /v1/cron` `{"user","jobs","dry_run"}` | an account's cron jobs (`schedule`, `command`, `timeout_min`, `allow_overlap`, `enabled`); POST replaces the list, new jobs get an id |
+| `GET /v1/files?user=&path=` | one folder of the account's home (`/` = the home): name, type (dir, file, link with its text and target type), size, mode, mtime (ns); dirs first, at most 5000 |
+| `GET /v1/files/stat?user=&path=` | one entry (links followed inside the home) |
+| `GET /v1/files/read?user=&path=&max=` | streams a regular file (`X-Mtime` header); `max` refuses bigger files |
+| `POST /v1/files/write?user=&path=&overwrite=&expect_mtime=` | body (`application/octet-stream`, up to 16 GB) becomes the file, atomically (temporary file + rename), keeping an existing file's mode; refused if it exists without `overwrite`, or changed since `expect_mtime` |
+| `POST /v1/files/op` `{"user","op","path","paths","to","mode","overwrite"}` | `mkdir`, `rename` (move), `copy` (trees, links as links), `delete` (`paths`, links removed not followed), `chmod` (0000-0777 only), `extract` (.zip/.tar/.tar.gz into `to`), `compress` (`paths` into a new .zip/.tar.gz) |
 | `GET /v1/limits?user=` | defaults, whether disk quotas are enforced (and why not), and each account's limits (`custom` or following the defaults) with usage: disk bytes/files (from the quota system, or the last scan), memory, processes and total CPU time of its slices |
 | `POST /v1/limits` `{"user","custom","limits":{"cpu_percent","memory_mb","tasks","disk_mb"},"dry_run"}` | set an account's limits (0 = no limit); `custom:false` returns it to the defaults |
 | `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
@@ -340,6 +345,56 @@ entry; deleting logins or the database leaves no accounts or rules behind.
 Real `php-fpm -t` accepts the per-site pool with limits; the generated job
 script runs the command unchanged through the real `sh`.
 
+### Web file manager (step 15)
+
+`--files`. Owners (and admins, for any account) browse, upload, edit,
+download, rename/move, copy, delete, chmod, extract and compress files in
+the account's home on **Files**.
+
+- **As the account**: every operation runs the agent binary as a helper
+  (`mycpanel-agent file-helper HOME`) through `systemd-run --uid=USER
+  --gid=USER --slice=mycpanel-USER.slice --pipe --wait`: the kernel applies
+  the account's permissions (a jailed SFTP home's root-owned top level is
+  read-only here too), its quota and its resource limits, and new files
+  are its own. The request is the first line on the helper's stdin, so
+  file names never appear in the process list; file data follows it or
+  comes back on stdout, streamed both ways.
+- **Inside the home, like the SFTP jail**: paths are resolved with
+  `openat2(RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS)` anchored at the home:
+  `..` stops at it and absolute symlinks resolve inside it, exactly as
+  inside the chroot. Operations then work on the resolved parent directory
+  through `/proc/self/fd`, never following the last component where that
+  matters (delete removes a link, not its target; chmod refuses links).
+- **Writes** go to a temporary file in the same folder, then a rename: a
+  half-finished upload or save never replaces a file. The editor (text
+  files up to 2 MB; binary content is refused) saves with the mtime it
+  opened, so a change made meanwhile by SFTP, the site or another tab is
+  reported instead of overwritten.
+- **Archives**: extraction refuses names leading out of the destination
+  (zip-slip), and symlinks that are absolute or climb out of it (the web
+  server, outside the jail, would follow them); devices and hard links are
+  skipped; setuid/setgid bits are dropped; dates are kept. Without
+  "replace", any existing file stops it before anything is written.
+  Limits: 200,000 entries, 50 GB. Compression writes .zip or .tar.gz
+  (links stored as links) to a new file.
+- **Long operations** (extract, compress, copy, delete) run as a queued
+  `RunFileOperation` job, so proxies' request timeouts do not cut them;
+  the page polls for the outcome. Uploads go through Livewire's temporary
+  storage (limit `FILES_MAX_UPLOAD_MB`, default 512; PHP's
+  `upload_max_filesize`/`post_max_size` must allow it) and are streamed to
+  the agent; downloads are streamed from the agent, any size.
+- **Audit**: edits, uploads, creations and every operation are recorded
+  with the account and paths (never content); admins' downloads from
+  accounts they do not own are recorded.
+
+Verified: escape attempts (`..`, absolute and relative symlinks out of the
+home, writes through links) fail against the real kernel; zip-slip and
+unsafe links in archives are refused; the real `systemd-run --pipe --wait`
+carries 3 MB of random data both ways unchanged and passes the helper's
+exit code and error; in the preview, an upload, its download (same
+SHA-256), compress and extract round-trip. Not exercised here (needs
+root): `--uid` to another account.
+
 ### Resource limits (step 11)
 
 `--limits`. Every hosting account has CPU (100% = one core), memory,
@@ -486,7 +541,7 @@ without root and without touching the real host.
 | 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
 | 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |
 | 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80, needs step 13's DNS), uploading an existing certificate |
-| 15 | web file manager | browse/upload/edit files in the browser, scoped to the owner's home exactly as the SFTP jail is |
+| 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

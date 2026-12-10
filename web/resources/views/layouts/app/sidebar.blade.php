@@ -15,6 +15,9 @@
                     <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
                         {{ __('Dashboard') }}
                     </flux:sidebar.item>
+                    <flux:sidebar.item icon="folder-open" :href="route('files')" :current="request()->routeIs('files')" wire:navigate>
+                        {{ __('Files') }}
+                    </flux:sidebar.item>
                     <flux:sidebar.item icon="clock" :href="route('cron')" :current="request()->routeIs('cron')" wire:navigate>
                         {{ __('Cron jobs') }}
                     </flux:sidebar.item>

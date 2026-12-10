@@ -21,6 +21,14 @@ return [
         'max_keep' => 60,
     ],
 
+    'files' => [
+        // Largest upload in the file manager. PHP must accept it too:
+        // upload_max_filesize and post_max_size in the panel's php.ini.
+        'max_upload_mb' => (int) env('FILES_MAX_UPLOAD_MB', 512),
+        // Largest file opened in the editor (the agent's limit is 2 MB).
+        'max_edit_bytes' => 2 * 1024 * 1024,
+    ],
+
     'audit' => [
         // Entries older than this are removed by the daily `model:prune` run.
         'retention_days' => (int) env('AUDIT_RETENTION_DAYS', 365),

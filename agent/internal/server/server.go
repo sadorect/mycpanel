@@ -22,6 +22,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
+	"github.com/sadorect/mycpanel/agent/internal/files"
 	"github.com/sadorect/mycpanel/agent/internal/limits"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
@@ -30,7 +31,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.11.0"
+const Version = "0.12.0"
 
 type ctxKey struct{}
 
@@ -49,6 +50,8 @@ type Server struct {
 	Backups *backup.Manager
 	// Limits is nil when resource limits are disabled.
 	Limits *limits.Manager
+	// Files is nil when the file manager is disabled.
+	Files *files.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -357,6 +360,7 @@ func (s *Server) Handler() http.Handler {
 		return spec, res, err
 	}))
 	s.backupRoutes(mux)
+	s.fileRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
 	return mux
@@ -517,7 +521,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]

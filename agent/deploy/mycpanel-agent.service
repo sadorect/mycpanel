@@ -15,7 +15,11 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --sftp \
   --cron \
   --limits \
+  --files \
   --backups
+# --files: the web file manager. Each operation runs this binary as the
+# account (systemd-run --uid, in its slice, so its permissions, quota and
+# limits apply), resolving every path inside its home as the SFTP jail does.
 # --limits: per-account CPU, memory and process limits (systemd slices
 # mycpanel-USER.slice for PHP and cron, user-UID.slice for SSH/SFTP) and
 # disk quotas. Disk limits are enforced only when the filesystem holding

@@ -35,6 +35,12 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureDefaults();
 
+        // file manager uploads: Livewire's temporary uploads follow our limit
+        config([
+            'livewire.temporary_file_upload.rules' => ['required', 'file', 'max:'.(config('mycpanel.files.max_upload_mb') * 1024)],
+            'livewire.temporary_file_upload.max_upload_time' => 30,
+        ]);
+
         Event::subscribe(AuthEventSubscriber::class);
         User::observe(UserObserver::class);
     }

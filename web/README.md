@@ -54,6 +54,10 @@ Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in produc
 
 Backups and restores run on their own queue so they never hold up site changes. They need a dedicated worker, `php8.5 artisan queue:work backups --queue=backups --timeout=22000` (`web/deploy/mycpanel-queue-backups.service`), plus the scheduler. The agent needs `--backups`.
 
+## Files
+
+`/files` is a file manager for the home folder of each hosting account the user may manage (owners: their own; admins: all), exactly as SFTP shows it. Browse, edit text files (up to 2 MB; a file changed meanwhile is not overwritten), upload (limit `FILES_MAX_UPLOAD_MB`, default 512; raise PHP's `upload_max_filesize` and `post_max_size` to match), download, rename or move, copy, delete, change permissions, extract .zip/.tar/.tar.gz and compress to .zip/.tar.gz. Copy, delete, extract and compress run on the queue (the worker must run). The agent does everything as the account and never outside its home; it needs `--files`.
+
 ## Resource limits
 
 `/admin/limits` sets CPU (100% = one core), memory, process and disk limits per hosting account, or the defaults that accounts follow unless given their own (0 = no limit). Each change shows the agent's plan first. They cover the account's PHP, cron jobs and SSH/SFTP sessions; disk limits are enforced only when the home filesystem has user quotas on (the page says so otherwise, with the fix). Owners see their usage against the limits on **My sites**. The agent needs `--limits`.

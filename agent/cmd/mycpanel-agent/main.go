@@ -28,6 +28,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
+	"github.com/sadorect/mycpanel/agent/internal/files"
 	"github.com/sadorect/mycpanel/agent/internal/limits"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/server"
@@ -37,6 +38,10 @@ import (
 )
 
 func main() {
+	// the file manager's helper: runs as a hosting account (see internal/files)
+	if len(os.Args) > 1 && os.Args[1] == "file-helper" {
+		os.Exit(files.RunHelper(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	sock := flag.String("socket", "/run/mycpanel/agent.sock", "unix socket path")
 	gid := flag.Int("socket-gid", -1, "group id owning the socket (the web app's group); -1 = unchanged")
 	uids := flag.String("allowed-uids", "0", "comma-separated peer uids allowed to call the agent")
@@ -61,6 +66,7 @@ func main() {
 	sftpPasswords := flag.Bool("sftp-passwords", true, "allow password logins for SFTP users (keys always work)")
 	sshService := flag.String("ssh-service", "ssh", "systemd unit of the SSH server (ssh on Debian/Ubuntu, sshd elsewhere)")
 	cronOn := flag.Bool("cron", false, "enable per-owner cron jobs (needs --webserver)")
+	filesOn := flag.Bool("files", false, "enable the web file manager for site owners (needs --webserver)")
 	limitsOn := flag.Bool("limits", false, "enable per-account CPU, memory, process and disk limits (needs --webserver)")
 	backupsOn := flag.Bool("backups", false, "enable site backups and restores, locally and to S3 (needs --webserver)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
@@ -406,6 +412,40 @@ func main() {
 		} else {
 			log.Printf("resource limits enabled; disk limits NOT enforced: %s", note)
 		}
+	}
+
+	if *filesOn {
+		if s.Domains == nil {
+			log.Fatal("--files needs --webserver: files belong to the accounts of mycpanel sites")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			log.Fatal(err)
+		}
+		// each operation runs as the account, in its slice (limits apply),
+		// with stdin/stdout piped
+		asUser := func(user, home string, argv []string) []string {
+			return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password",
+				"--uid=" + user, "--gid=" + user, "--slice=" + domains.Slice(user), "--working-directory=" + home,
+				"--property=RuntimeMaxSec=7200", "--description=mycpanel file manager for " + user, "--"}, argv...)
+		}
+		if *sandbox != "" {
+			// sandbox accounts are not real users: the helper runs as the agent's user
+			asUser = func(_, _ string, argv []string) []string { return argv }
+		} else if _, err := exec.LookPath("systemd-run"); err != nil {
+			log.Fatal("--files: systemd-run not found")
+		}
+		dm := s.Domains
+		s.Files = &files.Manager{HomeBase: dm.HomeBase, Exe: exe, AsUser: asUser,
+			Accounts: func() ([]string, error) {
+				recs, err := dm.List()
+				var out []string
+				for _, r := range recs {
+					out = append(out, r.User)
+				}
+				return out, err
+			}}
+		log.Printf("file manager enabled")
 	}
 
 	if *backupsOn {
