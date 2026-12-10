@@ -146,3 +146,33 @@ func TestDomainWritesNeedAnAllowedPeerAndConfiguration(t *testing.T) {
 		t.Errorf("not configured: %d want 503", code)
 	}
 }
+
+func TestPHPVersionsAndUpdateRoutes(t *testing.T) {
+	s, _ := domainServer(t, nil)
+	me := os.Getuid()
+	s.Domains.PHP = &domains.PHP{Versions: map[string]domains.PHPVersion{
+		"8.3": {Version: "8.3", PoolDir: t.TempDir(), Service: "php8.3-fpm", TestCmd: []string{"php-fpm8.3", "-t"}},
+	}, SocketDir: "/run/php", WebGroup: "www-data", MaxChildren: 5}
+
+	req, _ := http.NewRequest("GET", "/v1/php", nil)
+	req = req.WithContext(WithUID(req.Context(), me))
+	rec := newRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.code != 200 || !strings.Contains(rec.b.String(), `"versions":["8.3"]`) {
+		t.Fatalf("%d %s", rec.code, rec.b.String())
+	}
+	post(t, s, "/v1/domains", "application/json", `{"domain":"shop.com","user":"shop"}`, me)
+	code, res := post(t, s, "/v1/domains/update", "application/json", `{"domain":"shop.com","php":"8.3","web_dir":"public","dry_run":true}`, me)
+	if code != 200 || res["status"] != "planned" || res["pool_config"] == nil {
+		t.Fatalf("%d %v", code, res)
+	}
+	if code, _ := post(t, s, "/v1/domains/update", "application/json", `{"domain":"shop.com","php":"7.0"}`, me); code != 400 {
+		t.Errorf("uninstalled version: %d", code)
+	}
+	if code, _ := post(t, s, "/v1/domains/update", "application/json", `{"domain":"nope.com"}`, me); code != 404 {
+		t.Errorf("unknown site: %d", code)
+	}
+	if code, _ := post(t, s, "/v1/domains/update", "application/json", `{"domain":"shop.com","extra":1}`, me); code != 400 {
+		t.Errorf("unknown field: %d", code)
+	}
+}

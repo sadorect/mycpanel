@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.3.0: monitoring, processes, logs and domain management (first write operations). Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.4.0: monitoring, processes, logs, domain management and per-owner PHP-FPM (first write operations). Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -49,10 +49,12 @@ and will be retired once auth and files are ported.
 | `GET /v1/services/{name}/logs?lines=1..500&priority=0..7&grep=` | `journalctl` tail for an allowlisted unit; `grep` is a case-insensitive filter applied by the agent and never reaches the command line |
 
 | `GET /v1/domains` | sites the agent manages (from its ownership records) |
-| `POST /v1/domains` `{"domain","user","dry_run"}` | create a site: system user (no shell), docroot, vhost, config test, reload. Dry run returns the plan and rendered config. Repeating a satisfied request returns `unchanged` |
+| `POST /v1/domains` `{"domain","user","php","web_dir","dry_run"}` | create a site: system user (no shell), docroot, optional PHP-FPM pool, log rotation, vhost, config tests, reloads. `php` is `""` (static) or an installed version; `web_dir` is a folder inside `public_html` such as `public` (Laravel). Dry run returns the plan, rendered vhost and pool. Repeating a satisfied request returns `unchanged` |
+| `POST /v1/domains/update` `{"domain","php","web_dir","dry_run"}` | change a live site's PHP version (or turn PHP on/off) and web directory; the full desired state is sent. Rolled back as a whole if any test fails, so the site stays up on its old settings |
+| `GET /v1/php` | installed PHP-FPM versions (`/etc/php/X.Y/fpm`), oldest first |
 | `POST /v1/domains/delete` `{"domain","remove_user","dry_run"}` | back up and remove the vhost, test, reload; files kept unless `remove_user` and no other site uses that account (then the account and home go, as the last, irreversible step) |
 
-Domain management is enabled with `--webserver nginx|apache` (`--home-base`, `--state-dir` adjust paths; `--sandbox DIR` for development). Write requests must be `application/json`, at most 64 KiB, with no unknown fields; 409 means a conflict with something mycpanel did not create, 422 means the web server rejected the config (its own output is returned and the change was rolled back).
+Domain management is enabled with `--webserver nginx|apache` (`--home-base`, `--state-dir` adjust paths; `--web-group` (default `www-data`) is given access to PHP sockets; `--php-max-children` caps PHP workers per owner; `--sandbox DIR` for development). Write requests must be `application/json`, at most 64 KiB, with no unknown fields; 409 means a conflict with something mycpanel did not create, 422 means the web server rejected the config (its own output is returned and the change was rolled back).
 
 Errors are `{"error": "..."}`: 400 (bad or malformed parameters; unparseable query strings are rejected, not ignored), 403 (peer or unit not allowed), 504 (journal read timed out; the limit is 20 s because cold reads of a multi-GB journal are slow), 500 (internal, detail only in the audit log, including the tool's stderr).
 
@@ -93,6 +95,39 @@ The agent keeps its own record of what it created
 (`/var/lib/mycpanel/domains/<domain>.json`) and only ever modifies or deletes
 things that record says it owns. It never edits a config it did not write.
 
+### What a site gets (step 4 + 4b)
+
+- **Isolation**: one system user per owner, no login shell, home `0711`.
+  PHP runs in a per-owner PHP-FPM pool *as that user*, with `open_basedir`
+  limited to the home directory and private `tmp` for uploads and sessions.
+  One account never holds two panel users' sites.
+- **PHP-FPM pool** (`/etc/php/X.Y/fpm/pool.d/mycpanel-<user>.conf`):
+  `pm = ondemand` (no idle workers, so hundreds of small sites cost almost no
+  memory), `max_children` cap, workers recycled every 500 requests, 300 s
+  request limit, slow log after 5 s, errors to `~/logs`, OPcache on, larger
+  realpath cache. Shared by all sites of the same owner on the same version,
+  removed with the last one. Checked with `php-fpm -t` before reload; the
+  pool is reloaded before the web server so the socket exists first. A
+  stopped PHP-FPM is reported as a warning on the result, not ignored.
+- **Vhost**: gzip/deflate for text including HTML, 30-day caching for static
+  assets, dotfiles (`.env`, `.git`) refused, `try_files` / `FallbackResource`
+  front-controller routing for PHP apps, `AllowOverride All` on Apache PHP
+  sites for `.htaccess` apps. Static sites refuse `.php` outright, so source
+  can never be served as text; Apache PHP sites are refused unless
+  `mod_proxy_fcgi` is loaded, for the same reason.
+- **Logs**: `~/domains/<domain>/logs` and `~/logs/php*.log`, rotated daily or
+  at 100 MB, 14 kept, compressed (`/etc/logrotate.d/mycpanel-<user>`, `su` as
+  the owner, `copytruncate` so no reloads).
+- **Backups** of removed configs are kept, newest 5 per domain.
+
+Verified for real (not only in tests): the generated Apache vhost and pool,
+run by a real Apache and PHP-FPM 8.3 as an unprivileged user, served PHP,
+routed `/users/42` to `index.php`, refused `.env` and a static site's `.php`
+without leaking source, confined scripts by `open_basedir`, gzipped HTML and
+sent cache headers. `apache2 -t`, both installed `php-fpm -t` and
+`logrotate -d` accept the templates in the test suite. The nginx template is
+covered by unit tests only until nginx is installed on a test machine.
+
 For development, `--sandbox DIR` roots every path under `DIR` and simulates
 the privileged commands (useradd, config test, reload), so the full flow runs
 without root and without touching the real host.
@@ -105,11 +140,22 @@ without root and without touching the real host.
 | 1 (done) | `web/` scaffolded, `AgentClient`, dashboard showing `system/info` | — |
 | 2 (done) | auth/RBAC ported from Node, plus an append-only audit log of auth, security and account events; see `web/README.md` | — |
 | 3 (done, polling) | monitoring page (`wire:poll` every 3 s), log viewer with filters, auto-refresh and download | metrics, process list, service list, log tail (read-only). **Deferred:** WebSocket/SSE push (Reverb) and start/stop/restart, which need per-unit action policy (never allow stopping `ssh` or the agent) and dry-run |
-| 4 (done, HTTP only) | domains page: preview (dry run) then create, live status, retry/discard, delete with typed confirmation and optional account removal; "My sites" for owners; queued jobs; audit entries | per-site system users, nginx and Apache vhosts, config test before reload, rollback, ownership records, sandbox mode. **Next:** HTTPS (with step 7's certificates), PHP-FPM pool per user, backup pruning, SFTP for owners |
-| 5 | databases UI | MySQL/Postgres create/drop/grant |
-| 6 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
-| 7 | mail/DNS/SSL UIs | wrap Postfix/Dovecot, BIND/PowerDNS, certbot/lego |
-| 8 | file manager (port) | scoped file ops under account roots |
+| 4 (done) | domains page: preview (dry run) then create, live status, retry/discard, delete with typed confirmation and optional account removal; "My sites" for owners; queued jobs; audit entries | per-site system users, nginx and Apache vhosts, config test before reload, rollback, ownership records, sandbox mode |
+| 4b (done) | PHP version (default newest) and web directory on create; Settings dialog to switch PHP version / turn PHP on or off with its own preview; `UpdateDomain` job | per-owner PHP-FPM pools, update operation, gzip/caching/dotfile rules, log rotation, backup pruning. See "What a site gets" |
+| 5 | databases UI | MySQL/MariaDB and PostgreSQL: create/drop database and user, grants scoped to the owner, password reset; connection details on "My sites" |
+| 6 | HTTPS | Let's Encrypt via certbot/lego per site (HTTP-01 through the existing `.well-known` exception), HTTPS vhost variants, HTTP→HTTPS redirect, HSTS option, HTTP/2, renewal timer and expiry monitoring |
+| 7 | file access for owners | SFTP chroot per system user (OpenSSH `Match User`, internal-sftp) with keys or password, so owners can deploy; web file manager port reuses the same scoping |
+| 8 | per-site PHP settings | `memory_limit`, `upload_max_filesize`/`post_max_size` (kept in step with `client_max_body_size`), `max_execution_time`, per-pool `max_children` override; installed extensions list; per-owner cron jobs |
+| 9 | service control and live updates | start/stop/restart with a per-unit allowlist (never `ssh` or the agent) and dry run; Reverb/SSE push instead of polling |
+| 10 | backups and restore | per-site files + databases to local/S3, schedules, retention, restore with dry run |
+| 11 | resource limits | disk quotas per owner, cgroup CPU/memory limits per user slice, usage on "My sites" |
+| 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
+| 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |
+
+Every step ships with the operational pieces it needs to run well (tests
+against the real tool's parser, log rotation, cleanup, limits); anything
+that affects functionality or performance is listed here as a step, never
+left as a footnote.
 
 ## Decisions
 

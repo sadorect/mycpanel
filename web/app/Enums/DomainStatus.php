@@ -8,11 +8,12 @@ enum DomainStatus: string
     case Active = 'active';
     case Failed = 'failed';       // creation failed; nothing was left on the host
     case Deleting = 'deleting';   // queued for removal
+    case Updating = 'updating';   // settings change (e.g. PHP version) queued
 
     public function color(): string
     {
         return match ($this) {
-            self::Pending, self::Deleting => 'amber',
+            self::Pending, self::Deleting, self::Updating => 'amber',
             self::Active => 'green',
             self::Failed => 'red',
         };
@@ -20,6 +21,6 @@ enum DomainStatus: string
 
     public function isBusy(): bool
     {
-        return $this === self::Pending || $this === self::Deleting;
+        return in_array($this, [self::Pending, self::Deleting, self::Updating], true);
     }
 }

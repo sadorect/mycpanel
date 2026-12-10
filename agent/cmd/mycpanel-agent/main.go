@@ -30,6 +30,8 @@ func main() {
 	webKind := flag.String("webserver", "", "enable domain management for this web server: nginx or apache (empty = disabled)")
 	homeBase := flag.String("home-base", "/home", "parent directory of site owners' home directories")
 	stateDir := flag.String("state-dir", "/var/lib/mycpanel", "where the agent records what it created")
+	webGroup := flag.String("web-group", "www-data", "group the web server runs as; it is given access to each site's PHP-FPM socket")
+	phpChildren := flag.Int("php-max-children", 5, "per-owner cap on concurrent PHP workers (pm.max_children)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -54,7 +56,7 @@ func main() {
 		AllowedUIDs: allowed,
 	}
 	if *webKind != "" {
-		etc, home, state := "/etc", *homeBase, *stateDir
+		etc, home, state, run_ := "/etc", *homeBase, *stateDir, "/run"
 		var users domains.Users = domains.SystemUsers{Run: execx.Exec}
 		run := execx.Exec
 		if *sandbox != "" {
@@ -62,7 +64,11 @@ func main() {
 			if err != nil {
 				log.Fatal(err)
 			}
-			etc, home, state = filepath.Join(root, "etc"), filepath.Join(root, "home"), filepath.Join(root, "var/lib/mycpanel")
+			etc, home, state, run_ = filepath.Join(root, "etc"), filepath.Join(root, "home"), filepath.Join(root, "var/lib/mycpanel"), filepath.Join(root, "run")
+			// mirror the PHP versions really installed here, with empty pool dirs
+			for v := range domains.DetectPHP("/etc") {
+				os.MkdirAll(filepath.Join(etc, "php", v, "fpm", "pool.d"), 0o755)
+			}
 			users = &domains.SandboxUsers{File: filepath.Join(root, "passwd"), HomeBase: home}
 			run = simulated
 			log.Printf("SANDBOX MODE: nothing outside %s is changed; privileged commands are simulated", root)
@@ -74,16 +80,26 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		for _, d := range []string{web.AvailableDir, web.EnabledDir, home} {
+		for _, d := range []string{web.AvailableDir, web.EnabledDir, home, filepath.Join(etc, "logrotate.d")} {
 			if *sandbox != "" {
 				os.MkdirAll(d, 0o755)
 			} else if _, err := os.Stat(d); err != nil {
 				log.Fatalf("%s: %v (is %s installed?)", d, err, *webKind)
 			}
 		}
+		if *phpChildren < 1 || *phpChildren > 200 {
+			log.Fatalf("--php-max-children must be 1-200, got %d", *phpChildren)
+		}
+		php := &domains.PHP{Versions: domains.DetectPHP(etc), SocketDir: filepath.Join(run_, "php"), WebGroup: *webGroup, MaxChildren: *phpChildren}
+		if len(php.Versions) == 0 {
+			log.Printf("no PHP-FPM found under %s/php: PHP sites are unavailable until it is installed (and the agent restarted)", etc)
+		} else {
+			log.Printf("PHP-FPM versions: %s", strings.Join(php.List(), ", "))
+		}
 		s.Domains = &domains.Manager{
-			Web: web, HomeBase: home, Users: users, Run: run,
+			Web: web, PHP: php, HomeBase: home, Users: users, Run: run,
 			StateDir: filepath.Join(state, "domains"), BackupDir: filepath.Join(state, "backups"),
+			LogrotateDir: filepath.Join(etc, "logrotate.d"),
 		}
 	}
 
@@ -101,6 +117,9 @@ func simulated(ctx context.Context, name string, args ...string) ([]byte, error)
 	log.Printf("sandbox: simulated %s %s", name, strings.Join(args, " "))
 	if name == "systemctl" && len(args) > 0 && args[0] == "is-active" {
 		return []byte("active\n"), nil
+	}
+	if name == "apache2ctl" && len(args) == 1 && args[0] == "-M" {
+		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n"), nil
 	}
 	return nil, nil
 }

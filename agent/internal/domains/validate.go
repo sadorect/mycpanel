@@ -9,6 +9,7 @@ var (
 	labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	userRe  = regexp.MustCompile(`^[a-z][a-z0-9]{2,15}$`)
 	digits  = regexp.MustCompile(`^[0-9]+$`)
+	webDir  = regexp.MustCompile(`^[a-z0-9_-]{1,32}(/[a-z0-9_-]{1,32}){0,3}$`)
 )
 
 // reserved usernames are refused even if no such account exists yet.
@@ -63,4 +64,16 @@ func quote(s string) string {
 		s = s[:70] + "…"
 	}
 	return `"` + s + `"`
+}
+
+// ValidateWebDir checks the optional web root inside public_html, e.g.
+// "public" for Laravel. Empty means public_html itself.
+func ValidateWebDir(d string) error {
+	if d == "" {
+		return nil
+	}
+	if !webDir.MatchString(d) {
+		return invalid("web directory must be a relative path like \"public\" (lowercase letters, digits, _ and -; up to 4 levels)")
+	}
+	return nil
 }

@@ -4,12 +4,14 @@ use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Jobs\CreateDomain;
 use App\Jobs\DeleteDomain;
+use App\Jobs\UpdateDomain;
 use App\Models\Domain;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Title;
@@ -22,11 +24,14 @@ new #[Title('Domains')] class extends Component {
     // Mirrors the agent's rules for fast feedback; the agent remains the authority.
     public const DOMAIN_RE = '/^(?=.{4,253}$)(?!www\.)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/';
     public const USER_RE = '/^[a-z][a-z0-9]{2,15}$/';
+    public const WEB_DIR_RE = '#^[a-z0-9_-]{1,32}(/[a-z0-9_-]{1,32}){0,3}$#';
 
     public string $domain = '';
     public string $ownerId = '';
     public string $systemUser = '';
     public bool $userEdited = false;
+    public string $php = '';      // '' = static site
+    public string $webDir = '';   // '' = public_html itself
 
     public ?array $preview = null;
     public ?string $previewError = null;
@@ -35,6 +40,42 @@ new #[Title('Domains')] class extends Component {
     public bool $removeUser = false;
     public string $confirmText = '';
     public ?array $deletePreview = null;
+
+    public ?int $editingId = null;
+    public string $editPhp = '';
+    public string $editWebDir = '';
+    public ?array $editPreview = null;
+    public ?string $editError = null;
+
+    public function mount(): void
+    {
+        // Most hosted sites run PHP: default to the newest installed version.
+        $this->php = (string) (collect($this->phpVersions())->last() ?? '');
+    }
+
+    /** Installed PHP-FPM versions (cached briefly; empty if the agent is down). */
+    public function phpVersions(): array
+    {
+        return Cache::remember('agent.php_versions', 60, function () {
+            try {
+                return app(AgentClient::class)->phpVersions();
+            } catch (AgentException $e) {
+                report($e);
+
+                return [];
+            }
+        });
+    }
+
+    private function phpRule(): array
+    {
+        return ['nullable', 'string', Rule::in($this->phpVersions())];
+    }
+
+    private function webDirRule(): array
+    {
+        return ['nullable', 'string', 'max:140', 'regex:'.self::WEB_DIR_RE];
+    }
 
     public function updatedDomain(): void
     {
@@ -53,6 +94,17 @@ new #[Title('Domains')] class extends Component {
 
     public function updatedOwnerId(): void
     {
+        $this->preview = null;
+    }
+
+    public function updatedPhp(): void
+    {
+        $this->preview = null;
+    }
+
+    public function updatedWebDir(): void
+    {
+        $this->webDir = trim(Str::lower($this->webDir), " /");
         $this->preview = null;
     }
 
@@ -85,6 +137,8 @@ new #[Title('Domains')] class extends Component {
                     $fail(__('This system user already belongs to another owner.'));
                 }
             }],
+            'php' => $this->phpRule(),
+            'webDir' => $this->webDirRule(),
         ];
     }
 
@@ -93,6 +147,10 @@ new #[Title('Domains')] class extends Component {
         return [
             'domain.regex' => __('Enter a lowercase domain like example.com (no www., no IP addresses).'),
             'systemUser.regex' => __('3-16 lowercase letters or digits, starting with a letter.'),
+            'php.in' => __('That PHP version is not installed on the server.'),
+            'webDir.regex' => __('A relative folder such as "public" (lowercase letters, digits, _ and -, up to 4 levels).'),
+            'editPhp.in' => __('That PHP version is not installed on the server.'),
+            'editWebDir.regex' => __('A relative folder such as "public" (lowercase letters, digits, _ and -, up to 4 levels).'),
         ];
     }
 
@@ -100,12 +158,13 @@ new #[Title('Domains')] class extends Component {
     {
         $this->authorizeAdmin();
         $this->updatedDomain();
+        $this->updatedWebDir();
         $this->validate();
 
         $this->preview = null;
         $this->previewError = null;
         try {
-            $this->preview = app(AgentClient::class)->createDomain($this->domain, $this->systemUser, dryRun: true);
+            $this->preview = app(AgentClient::class)->createDomain($this->domain, $this->systemUser, $this->php ?: null, $this->webDir, dryRun: true);
         } catch (AgentException $e) {
             report($e);
             $this->previewError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
@@ -118,11 +177,16 @@ new #[Title('Domains')] class extends Component {
         abort_unless($this->preview !== null, 422, __('Preview the change first.'));
         $this->validate();
 
-        $domain = Domain::create(['domain' => $this->domain, 'owner_id' => (int) $this->ownerId, 'system_user' => $this->systemUser]);
-        AuditLogger::record('domain.create_requested', $domain->owner, ['domain' => $domain->domain, 'system_user' => $domain->system_user]);
+        $domain = Domain::create([
+            'domain' => $this->domain, 'owner_id' => (int) $this->ownerId, 'system_user' => $this->systemUser,
+            'php_version' => $this->php ?: null, 'web_dir' => $this->webDir,
+        ]);
+        AuditLogger::record('domain.create_requested', $domain->owner, [
+            'domain' => $domain->domain, 'system_user' => $domain->system_user, 'php' => $domain->php_version, 'web_dir' => $domain->web_dir,
+        ]);
         CreateDomain::dispatch($domain->id, Auth::id());
 
-        $this->reset('domain', 'ownerId', 'systemUser', 'userEdited', 'preview', 'previewError');
+        $this->reset('domain', 'ownerId', 'systemUser', 'userEdited', 'webDir', 'preview', 'previewError');
         Flux::toast(variant: 'success', text: __('Creating :domain…', ['domain' => $domain->domain]));
     }
 
@@ -146,6 +210,69 @@ new #[Title('Domains')] class extends Component {
 
         AuditLogger::record('domain.discarded', $domain->owner, ['domain' => $domain->domain]);
         $domain->delete();
+    }
+
+    public function editSettings(int $id): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($id);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+
+        $this->editingId = $id;
+        $this->editPhp = (string) $domain->php_version;
+        $this->editWebDir = $domain->web_dir;
+        $this->reset('editPreview', 'editError');
+        $this->resetErrorBag();
+        Flux::modal('edit-domain')->show();
+    }
+
+    public function updatedEditPhp(): void
+    {
+        $this->editPreview = null;
+    }
+
+    public function updatedEditWebDir(): void
+    {
+        $this->editWebDir = trim(Str::lower($this->editWebDir), " /");
+        $this->editPreview = null;
+    }
+
+    public function previewUpdate(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->editingId);
+        $this->updatedEditWebDir();
+        $this->validate(['editPhp' => $this->phpRule(), 'editWebDir' => $this->webDirRule()]);
+
+        $this->reset('editPreview', 'editError');
+        try {
+            $this->editPreview = app(AgentClient::class)->updateDomain($domain->domain, $this->editPhp ?: null, $this->editWebDir, dryRun: true);
+        } catch (AgentException $e) {
+            report($e);
+            $this->editError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
+        }
+    }
+
+    public function applyUpdate(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->editingId);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+        abort_unless($this->editPreview !== null, 422, __('Preview the change first.'));
+        $this->validate(['editPhp' => $this->phpRule(), 'editWebDir' => $this->webDirRule()]);
+
+        if (($this->editPreview['status'] ?? '') === 'unchanged') {
+            Flux::modal('edit-domain')->close();
+
+            return;
+        }
+        $domain->forceFill(['status' => DomainStatus::Updating, 'last_error' => null])->save();
+        AuditLogger::record('domain.update_requested', $domain->owner, ['domain' => $domain->domain, 'php' => $this->editPhp ?: null, 'web_dir' => $this->editWebDir]);
+        UpdateDomain::dispatch($domain->id, $this->editPhp ?: null, $this->editWebDir, Auth::id());
+
+        $this->reset('editingId', 'editPhp', 'editWebDir', 'editPreview', 'editError');
+        Flux::modal('edit-domain')->close();
+        Flux::toast(variant: 'success', text: __('Updating :domain…', ['domain' => $domain->domain]));
     }
 
     public function confirmDelete(int $id): void
@@ -214,6 +341,8 @@ new #[Title('Domains')] class extends Component {
             'owners' => User::orderBy('name')->get(['id', 'name', 'email']),
             'busy' => $domains->getCollection()->contains(fn ($d) => $d->status->isBusy()),
             'deleting' => $this->deletingId ? Domain::find($this->deletingId) : null,
+            'editing' => $this->editingId ? Domain::find($this->editingId) : null,
+            'phpVersions' => $this->phpVersions(),
         ];
     }
 };
@@ -222,7 +351,7 @@ new #[Title('Domains')] class extends Component {
 <div class="flex h-full w-full flex-1 flex-col gap-6" @if ($busy) wire:poll.3s @endif>
     <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
         <flux:heading size="lg" class="mb-3">{{ __('Add a domain') }}</flux:heading>
-        <form wire:submit="previewCreate" class="grid gap-3 md:grid-cols-4 md:items-end">
+        <form wire:submit="previewCreate" class="grid gap-3 md:grid-cols-3 md:items-end">
             <flux:input wire:model.blur="domain" :label="__('Domain')" placeholder="example.com" autocomplete="off" />
             <flux:select wire:model.live="ownerId" :label="__('Owner')" :placeholder="__('Choose an account')">
                 @foreach ($owners as $o)
@@ -230,8 +359,18 @@ new #[Title('Domains')] class extends Component {
                 @endforeach
             </flux:select>
             <flux:input wire:model.blur="systemUser" :label="__('System user')" autocomplete="off" />
+            <flux:select wire:model.live="php" :label="__('PHP')">
+                <flux:select.option value="">{{ __('None (static files only)') }}</flux:select.option>
+                @foreach ($phpVersions as $v)
+                    <flux:select.option :value="$v">PHP {{ $v }}</flux:select.option>
+                @endforeach
+            </flux:select>
+            <flux:input wire:model.blur="webDir" :label="__('Web directory (optional)')" :description="__('Inside public_html, e.g. public for Laravel')" placeholder="public" autocomplete="off" />
             <flux:button type="submit" variant="primary">{{ __('Preview') }}</flux:button>
         </form>
+        @if (! $phpVersions)
+            <flux:text class="mt-2 text-amber-600">{{ __('No PHP-FPM versions reported by the agent: only static sites can be created. Install php-fpm on the server and restart the agent.') }}</flux:text>
+        @endif
 
         @if ($previewError)
             <flux:callout class="mt-4" variant="danger" icon="exclamation-triangle" :heading="__('The agent refused this change')">
@@ -254,6 +393,12 @@ new #[Title('Domains')] class extends Component {
                     <summary class="cursor-pointer text-sm">{{ __('Generated web server config') }}</summary>
                     <pre class="mt-2 max-h-80 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-100">{{ $preview['config'] ?? '' }}</pre>
                 </details>
+                @if (! empty($preview['pool_config']))
+                    <details>
+                        <summary class="cursor-pointer text-sm">{{ __('Generated PHP-FPM pool') }}</summary>
+                        <pre class="mt-2 max-h-80 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-100">{{ $preview['pool_config'] }}</pre>
+                    </details>
+                @endif
                 <flux:button wire:click="create" variant="primary" icon="check">{{ __('Create :domain', ['domain' => $domain]) }}</flux:button>
             </div>
         @endif
@@ -264,6 +409,7 @@ new #[Title('Domains')] class extends Component {
             <flux:table.column>{{ __('Domain') }}</flux:table.column>
             <flux:table.column>{{ __('Owner') }}</flux:table.column>
             <flux:table.column>{{ __('System user') }}</flux:table.column>
+            <flux:table.column>{{ __('PHP') }}</flux:table.column>
             <flux:table.column>{{ __('Status') }}</flux:table.column>
             <flux:table.column></flux:table.column>
         </flux:table.columns>
@@ -273,6 +419,12 @@ new #[Title('Domains')] class extends Component {
                     <flux:table.cell class="font-medium">{{ $d->domain }}</flux:table.cell>
                     <flux:table.cell>{{ $d->owner?->email ?? __('(deleted account)') }}</flux:table.cell>
                     <flux:table.cell>{{ $d->system_user }}</flux:table.cell>
+                    <flux:table.cell>
+                        {{ $d->php_version ? 'PHP '.$d->php_version : __('static') }}
+                        @if ($d->web_dir !== '')
+                            <div class="text-xs text-zinc-500">/{{ $d->web_dir }}</div>
+                        @endif
+                    </flux:table.cell>
                     <flux:table.cell>
                         <flux:badge size="sm" :color="$d->status->color()">{{ $d->status->value }}</flux:badge>
                         @if ($d->last_error)
@@ -284,6 +436,7 @@ new #[Title('Domains')] class extends Component {
                     </flux:table.cell>
                     <flux:table.cell>
                         @if ($d->status === \App\Enums\DomainStatus::Active)
+                            <flux:button size="sm" wire:click="editSettings({{ $d->id }})">{{ __('Settings') }}</flux:button>
                             <flux:button size="sm" variant="danger" wire:click="confirmDelete({{ $d->id }})">{{ __('Delete') }}</flux:button>
                         @elseif ($d->status === \App\Enums\DomainStatus::Failed)
                             <flux:button size="sm" wire:click="retry({{ $d->id }})">{{ __('Retry') }}</flux:button>
@@ -293,11 +446,55 @@ new #[Title('Domains')] class extends Component {
                 </flux:table.row>
             @empty
                 <flux:table.row>
-                    <flux:table.cell colspan="5" class="text-center text-zinc-500">{{ __('No domains yet.') }}</flux:table.cell>
+                    <flux:table.cell colspan="6" class="text-center text-zinc-500">{{ __('No domains yet.') }}</flux:table.cell>
                 </flux:table.row>
             @endforelse
         </flux:table.rows>
     </flux:table>
+
+    <flux:modal name="edit-domain" class="max-w-2xl">
+        @if ($editing)
+            <form wire:submit="previewUpdate" class="space-y-4">
+                <flux:heading size="lg">{{ __(':domain settings', ['domain' => $editing->domain]) }}</flux:heading>
+                <flux:select wire:model.live="editPhp" :label="__('PHP')">
+                    <flux:select.option value="">{{ __('None (static files only)') }}</flux:select.option>
+                    @foreach ($phpVersions as $v)
+                        <flux:select.option :value="$v">PHP {{ $v }}</flux:select.option>
+                    @endforeach
+                </flux:select>
+                <flux:input wire:model.blur="editWebDir" :label="__('Web directory')" :description="__('Inside public_html. Created if missing; existing files are not moved.')" placeholder="public" autocomplete="off" />
+                @if ($editError)
+                    <flux:callout variant="danger" icon="exclamation-triangle" :heading="__('The agent refused this change')">
+                        <pre class="whitespace-pre-wrap text-xs">{{ $editError }}</pre>
+                    </flux:callout>
+                @endif
+                @if ($editPreview)
+                    <div class="space-y-2" data-test="update-preview">
+                        @if (($editPreview['status'] ?? '') === 'unchanged')
+                            <flux:text>{{ __('Nothing to change.') }}</flux:text>
+                        @else
+                            <flux:text>{{ __('The agent will:') }}</flux:text>
+                            <ol class="list-decimal space-y-1 ps-6 text-sm">
+                                @foreach ($editPreview['steps'] ?? [] as $step)
+                                    <li>{{ $step }}</li>
+                                @endforeach
+                            </ol>
+                        @endif
+                        @foreach ($editPreview['notes'] ?? [] as $note)
+                            <flux:text class="text-amber-600">{{ $note }}</flux:text>
+                        @endforeach
+                    </div>
+                @endif
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                    <flux:button type="submit">{{ __('Preview') }}</flux:button>
+                    @if ($editPreview)
+                        <flux:button wire:click="applyUpdate" variant="primary">{{ __('Apply') }}</flux:button>
+                    @endif
+                </div>
+            </form>
+        @endif
+    </flux:modal>
 
     <flux:modal name="delete-domain" class="max-w-xl">
         @if ($deleting)

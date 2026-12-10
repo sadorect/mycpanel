@@ -73,9 +73,21 @@ class AgentClient
     }
 
     /** Plans (dryRun) or creates a site. Creation runs a config test and reload: allow time. */
-    public function createDomain(string $domain, string $systemUser, bool $dryRun = false): array
+    public function createDomain(string $domain, string $systemUser, ?string $php = null, string $webDir = '', bool $dryRun = false): array
     {
-        return $this->post('/v1/domains', ['domain' => $domain, 'user' => $systemUser, 'dry_run' => $dryRun]);
+        return $this->post('/v1/domains', ['domain' => $domain, 'user' => $systemUser, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]);
+    }
+
+    /** Sets the complete desired PHP version (null = static) and web directory of a site. */
+    public function updateDomain(string $domain, ?string $php, string $webDir = '', bool $dryRun = false): array
+    {
+        return $this->post('/v1/domains/update', ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]);
+    }
+
+    /** @return list<string> installed PHP-FPM versions, oldest first */
+    public function phpVersions(): array
+    {
+        return $this->get('/v1/php')['versions'] ?? [];
     }
 
     public function deleteDomain(string $domain, bool $removeUser = false, bool $dryRun = false): array

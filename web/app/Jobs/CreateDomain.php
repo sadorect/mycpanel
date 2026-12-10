@@ -42,7 +42,7 @@ class CreateDomain implements ShouldBeUnique, ShouldQueue
         }
 
         try {
-            $result = $agent->createDomain($domain->domain, $domain->system_user);
+            $result = $agent->createDomain($domain->domain, $domain->system_user, $domain->php_version, $domain->web_dir);
         } catch (AgentException $e) {
             if (! $e->isPermanent()) {
                 throw $e; // agent down or 5xx: let the queue retry
@@ -54,7 +54,7 @@ class CreateDomain implements ShouldBeUnique, ShouldQueue
 
         $domain->forceFill(['status' => DomainStatus::Active, 'last_error' => null])->save();
         AuditLogger::record('domain.created', $domain->owner, [
-            'domain' => $domain->domain, 'system_user' => $domain->system_user,
+            'domain' => $domain->domain, 'system_user' => $domain->system_user, 'php' => $domain->php_version, 'web_dir' => $domain->web_dir,
             'agent_status' => $result['status'] ?? null, 'notes' => $result['notes'] ?? [],
         ], actor: $this->actor());
     }

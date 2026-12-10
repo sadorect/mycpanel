@@ -36,7 +36,7 @@ AGENT_SOCKET=/tmp/a.sock php8.5 artisan serve            # agent running separat
 
 ## Domains
 
-`/admin/domains`: enter a domain, owner and system user (suggested from the domain), **Preview** shows exactly what the agent will do and the generated vhost, then **Create** queues a `CreateDomain` job. Deleting asks for the domain to be typed and shows the agent's plan; deleting the system user and its files is opt-in and marked irreversible. Owners see their sites at `/sites`.
+`/admin/domains`: enter a domain, owner, system user (suggested from the domain), PHP version (defaults to the newest installed; "None" for a static site) and optional web directory (`public` for Laravel). **Preview** shows exactly what the agent will do, the generated vhost and PHP-FPM pool, then **Create** queues a `CreateDomain` job. **Settings** on a live site switches the PHP version, turns PHP on/off or changes the web directory, again with a preview; the `UpdateDomain` job only updates the row once the agent has applied the change, so the table always shows what is live. Deleting asks for the domain to be typed and shows the agent's plan; deleting the system user and its files is opt-in and marked irreversible. Owners see their sites at `/sites`.
 
 Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in production). Agent 4xx answers (invalid, conflict, config rejected) fail the job immediately with the reason shown on the page; agent downtime is retried. One system account never holds two owners' sites.
 

@@ -3,6 +3,7 @@ package domains
 import (
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,12 @@ import (
 // it is installed, so a template typo fails here instead of on a server.
 
 func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
+	for _, php := range []string{"", "/run/php/php8.3-fpm-mycpanel-shop.sock"} {
+		apacheSyntax(t, php)
+	}
+}
+
+func apacheSyntax(t *testing.T, phpSocket string) {
 	bin, err := exec.LookPath("apache2")
 	if err != nil {
 		if _, e := os.Stat("/usr/sbin/apache2"); e != nil {
@@ -25,7 +32,7 @@ func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("apache", d)
-	conf, err := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs"})
+	conf, err := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +44,9 @@ func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
 		`Listen 127.0.0.1:18080`, `ErrorLog "` + d + `/error.log"`,
 		`LoadModule mpm_event_module ` + mods + `/mod_mpm_event.so`,
 		`LoadModule authz_core_module ` + mods + `/mod_authz_core.so`,
+		`LoadModule dir_module ` + mods + `/mod_dir.so`,
+		`LoadModule proxy_module ` + mods + `/mod_proxy.so`,
+		`LoadModule proxy_fcgi_module ` + mods + `/mod_proxy_fcgi.so`,
 		`LogFormat "%h %l %u %t \"%r\" %>s %b" combined`,
 		`Include "` + d + `/vhost.conf"`, ``,
 	}, "\n")
@@ -55,7 +65,7 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("nginx", d)
-	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs"})
+	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock"})
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
 	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
@@ -65,5 +75,36 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	out, err := exec.Command(bin, "-t", "-p", d, "-c", d+"/nginx.conf").CombinedOutput()
 	if err != nil {
 		t.Fatalf("nginx rejected the generated vhost:\n%s\n---\n%s", out, conf)
+	}
+}
+
+// The pool is rendered for the current user: php-fpm -t insists the pool's
+// user exists, and every other directive is exercised unchanged.
+func TestPoolTemplateIsValidFPMSyntax(t *testing.T) {
+	bins, _ := filepath.Glob("/usr/sbin/php-fpm*")
+	if len(bins) == 0 {
+		t.Skip("php-fpm not installed")
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	if g, err := user.LookupGroup(me.Username); err != nil || g.Gid != me.Gid {
+		t.Skip("pool template uses group = user; this account's primary group has another name")
+	}
+	d := t.TempDir()
+	os.Mkdir(d+"/logs", 0o750) // created by the plan before the pool is written
+	p := &PHP{SocketDir: d, WebGroup: me.Username, MaxChildren: 5}
+	cfg, err := p.renderPool(PHPVersion{Version: "8.3"}, me.Username, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(d+"/pool.conf", []byte(cfg), 0o644)
+	os.WriteFile(d+"/main.conf", []byte("[global]\npid = "+d+"/fpm.pid\nerror_log = "+d+"/fpm.log\ninclude = "+d+"/pool.conf\n"), 0o644)
+	for _, bin := range bins {
+		out, err := exec.Command(bin, "-t", "-y", d+"/main.conf").CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "test is successful") {
+			t.Errorf("%s rejected the generated pool:\n%s\n---\n%s", bin, out, cfg)
+		}
 	}
 }

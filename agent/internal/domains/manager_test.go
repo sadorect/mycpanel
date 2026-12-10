@@ -18,12 +18,24 @@ type fakeHost struct {
 	testFails  bool
 	reloadFail bool
 	stopped    bool
+	fpmFails   bool
+	fpmStopped bool
+	noFcgi     bool // apache without mod_proxy_fcgi
 }
 
 func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	call := name + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, call)
 	switch {
+	case call == "apache2ctl -M":
+		if f.noFcgi {
+			return []byte("Loaded Modules:\n core_module (static)\n mpm_event_module (shared)\n"), nil
+		}
+		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n"), nil
+	case strings.HasPrefix(name, "php-fpm") && f.fpmFails:
+		return nil, &execx.ExitError{Err: errors.New("exit 78"), Stderr: "ERROR: [pool shop] pm.max_children must be a positive value"}
+	case strings.HasPrefix(call, "systemctl is-active") && strings.Contains(call, "-fpm") && f.fpmStopped:
+		return []byte("inactive\n"), errors.New("exit 3")
 	case strings.HasPrefix(call, "systemctl is-active"):
 		if f.stopped {
 			return []byte("inactive\n"), errors.New("exit 3")
@@ -47,15 +59,21 @@ func newManager(t *testing.T, kind string) (*Manager, *fakeHost, string) {
 	os.MkdirAll(web.AvailableDir, 0o755)
 	os.MkdirAll(web.EnabledDir, 0o755)
 	os.MkdirAll(filepath.Join(root, "home"), 0o755) // exists on every real host
+	os.MkdirAll(filepath.Join(root, "etc", "logrotate.d"), 0o755)
+	for _, v := range []string{"8.2", "8.3"} {
+		os.MkdirAll(filepath.Join(root, "etc", "php", v, "fpm", "pool.d"), 0o755)
+	}
 	host := &fakeHost{}
 	m := &Manager{
-		Web:       web,
-		HomeBase:  filepath.Join(root, "home"),
-		StateDir:  filepath.Join(root, "state"),
-		BackupDir: filepath.Join(root, "backups"),
-		Users:     &SandboxUsers{File: filepath.Join(root, "passwd"), HomeBase: filepath.Join(root, "home")},
-		Run:       host.run,
-		Now:       func() time.Time { return time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC) },
+		Web:          web,
+		HomeBase:     filepath.Join(root, "home"),
+		StateDir:     filepath.Join(root, "state"),
+		BackupDir:    filepath.Join(root, "backups"),
+		Users:        &SandboxUsers{File: filepath.Join(root, "passwd"), HomeBase: filepath.Join(root, "home")},
+		Run:          host.run,
+		Now:          func() time.Time { return time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC) },
+		LogrotateDir: filepath.Join(root, "etc", "logrotate.d"),
+		PHP:          &PHP{Versions: DetectPHP(filepath.Join(root, "etc")), SocketDir: "/run/php", WebGroup: "www-data", MaxChildren: 5},
 	}
 	return m, host, root
 }
@@ -166,12 +184,12 @@ func TestInvalidInputIsRejectedBeforeAnything(t *testing.T) {
 	m, host, root := newManager(t, "nginx")
 	before := snapshot(t, root)
 	for _, s := range []CreateSpec{
-		{"Example.com", "examp", false}, {"example", "examp", false}, {"exa_mple.com", "examp", false},
-		{"-bad.com", "examp", false}, {"example.com;", "examp", false}, {"example.com\nserver{", "examp", false},
-		{"127.0.0.1", "examp", false}, {"www.example.com", "examp", false}, {"../../etc.com", "examp", false},
-		{strings.Repeat("a", 64) + ".com", "examp", false},
-		{"example.com", "root", false}, {"example.com", "ab", false}, {"example.com", "1abc", false},
-		{"example.com", "Exam", false}, {"example.com", "a-b-c", false}, {"example.com", "../x", false},
+		{Domain: "Example.com", User: "examp"}, {Domain: "example", User: "examp"}, {Domain: "exa_mple.com", User: "examp"},
+		{Domain: "-bad.com", User: "examp"}, {Domain: "example.com;", User: "examp"}, {Domain: "example.com\nserver{", User: "examp"},
+		{Domain: "127.0.0.1", User: "examp"}, {Domain: "www.example.com", User: "examp"}, {Domain: "../../etc.com", User: "examp"},
+		{Domain: strings.Repeat("a", 64) + ".com", User: "examp"},
+		{Domain: "example.com", User: "root"}, {Domain: "example.com", User: "ab"}, {Domain: "example.com", User: "1abc"},
+		{Domain: "example.com", User: "Exam"}, {Domain: "example.com", User: "a-b-c"}, {Domain: "example.com", User: "../x"},
 	} {
 		if _, err := m.Create(s); KindOf(err) != KindInvalid {
 			t.Errorf("%q/%q: got %v want invalid", s.Domain, s.User, err)

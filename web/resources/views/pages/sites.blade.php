@@ -21,7 +21,8 @@ new #[Title('My sites')] class extends Component {
                 <div class="font-medium">{{ $site->domain }}</div>
                 <flux:badge size="sm" :color="$site->status->color()">{{ $site->status->value }}</flux:badge>
             </div>
-            <flux:text size="sm" class="mt-1">{{ __('Files: /home/:user/domains/:domain/public_html', ['user' => $site->system_user, 'domain' => $site->domain]) }}</flux:text>
+            <flux:text size="sm" class="mt-1">{{ __('Files: :path', ['path' => $site->docRoot()]) }}</flux:text>
+            <flux:text size="sm">{{ $site->php_version ? __('PHP :v (runs as :user)', ['v' => $site->php_version, 'user' => $site->system_user]) : __('Static site (no PHP)') }}</flux:text>
         </div>
     @empty
         <flux:text>{{ __('You have no sites yet. An administrator can create one for you.') }}</flux:text>

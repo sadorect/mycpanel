@@ -1,15 +1,18 @@
-// Package domains creates and removes web sites: a system user, a document
-// root and a web server vhost, applied as one rollback-able plan.
+// Package domains creates, updates and removes web sites: a system user, a
+// document root, an optional PHP-FPM pool and a web server vhost, each change
+// applied as one rollback-able plan.
 package domains
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,29 +22,44 @@ import (
 
 type Manager struct {
 	Web       *WebServer
+	PHP       *PHP   // nil or empty: PHP sites unavailable
 	HomeBase  string // normally /home
 	StateDir  string // normally /var/lib/mycpanel/domains
 	BackupDir string // normally /var/lib/mycpanel/backups
-	Users     Users
-	Run       execx.Runner
-	Now       func() time.Time
+	// LogrotateDir is normally /etc/logrotate.d; empty disables log rotation config.
+	LogrotateDir string
+	Users        Users
+	Run          execx.Runner
+	Now          func() time.Time
 
 	mu sync.Mutex // one mutation at a time
 }
 
-// Record is the agent's proof of ownership: it only touches what a record lists.
+// Record is the agent's proof of ownership: it only touches what records list.
 type Record struct {
 	Domain      string    `json:"domain"`
 	User        string    `json:"user"`
 	CreatedUser bool      `json:"created_user"`
 	WebServer   string    `json:"web_server"`
 	DocRoot     string    `json:"doc_root"`
+	PHP         string    `json:"php,omitempty"`
+	WebDir      string    `json:"web_dir,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
 type CreateSpec struct {
 	Domain string `json:"domain"`
 	User   string `json:"user"`
+	PHP    string `json:"php"`     // "" = static site, else an installed version like "8.3"
+	WebDir string `json:"web_dir"` // "" = public_html, else e.g. "public" (Laravel)
+	DryRun bool   `json:"dry_run"`
+}
+
+// UpdateSpec is the complete desired state for the changeable settings.
+type UpdateSpec struct {
+	Domain string `json:"domain"`
+	PHP    string `json:"php"`
+	WebDir string `json:"web_dir"`
 	DryRun bool   `json:"dry_run"`
 }
 
@@ -52,12 +70,15 @@ type DeleteSpec struct {
 }
 
 type Result struct {
-	Domain string   `json:"domain"`
-	User   string   `json:"user,omitempty"`
-	Status string   `json:"status"` // planned | created | unchanged | deleted
-	Steps  []string `json:"steps"`
-	Config string   `json:"config,omitempty"`
-	Notes  []string `json:"notes,omitempty"`
+	Domain  string   `json:"domain"`
+	User    string   `json:"user,omitempty"`
+	PHP     string   `json:"php,omitempty"`
+	DocRoot string   `json:"doc_root,omitempty"`
+	Status  string   `json:"status"` // planned | created | updated | unchanged | deleted
+	Steps   []string `json:"steps"`
+	Config  string   `json:"config,omitempty"`
+	Pool    string   `json:"pool_config,omitempty"`
+	Notes   []string `json:"notes,omitempty"`
 }
 
 func (m *Manager) now() time.Time {
@@ -67,11 +88,32 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
-func (m *Manager) paths(domain, user string) (home, siteDir, docRoot, logDir, conf, link string) {
-	home = filepath.Join(m.HomeBase, user)
-	siteDir = filepath.Join(home, "domains", domain)
-	return home, siteDir, filepath.Join(siteDir, "public_html"), filepath.Join(siteDir, "logs"),
-		filepath.Join(m.Web.AvailableDir, domain+".conf"), filepath.Join(m.Web.EnabledDir, domain+".conf")
+func (m *Manager) home(user string) string { return filepath.Join(m.HomeBase, user) }
+
+func (m *Manager) siteDir(domain, user string) string {
+	return filepath.Join(m.home(user), "domains", domain)
+}
+
+func (m *Manager) docRoot(domain, user, webDir string) string {
+	d := filepath.Join(m.siteDir(domain, user), "public_html")
+	if webDir != "" {
+		d = filepath.Join(d, filepath.FromSlash(webDir))
+	}
+	return d
+}
+
+func (m *Manager) logDir(domain, user string) string {
+	return filepath.Join(m.siteDir(domain, user), "logs")
+}
+
+func (m *Manager) confPaths(domain string) (conf, link string) {
+	return filepath.Join(m.Web.AvailableDir, domain+".conf"), filepath.Join(m.Web.EnabledDir, domain+".conf")
+}
+
+// paths is kept for tests: home, siteDir, docRoot, logDir, conf, link.
+func (m *Manager) paths(domain, user string) (string, string, string, string, string, string) {
+	conf, link := m.confPaths(domain)
+	return m.home(user), m.siteDir(domain, user), m.docRoot(domain, user, ""), m.logDir(domain, user), conf, link
 }
 
 func (m *Manager) recordPath(domain string) string { return filepath.Join(m.StateDir, domain+".json") }
@@ -105,7 +147,7 @@ func (m *Manager) List() ([]Record, error) {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
 			continue
 		}
-		r, err := m.load(e.Name()[:len(e.Name())-5])
+		r, err := m.load(strings.TrimSuffix(e.Name(), ".json"))
 		if err != nil {
 			return nil, err
 		}
@@ -116,6 +158,9 @@ func (m *Manager) List() ([]Record, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Domain < out[j].Domain })
 	return out, nil
 }
+
+// PHPVersions lists installed PHP-FPM versions, oldest first.
+func (m *Manager) PHPVersions() []string { return m.PHP.List() }
 
 // otherSiteOf returns another managed site using the same system user, if any.
 func (m *Manager) otherSiteOf(user, except string) (*Record, error) {
@@ -131,6 +176,183 @@ func (m *Manager) otherSiteOf(user, except string) (*Record, error) {
 	return nil, nil
 }
 
+// poolInUse reports whether a site other than `except` uses user's pool for version.
+func (m *Manager) poolInUse(user, version, except string) (bool, error) {
+	recs, err := m.List()
+	if err != nil {
+		return false, err
+	}
+	for _, r := range recs {
+		if r.User == user && r.PHP == version && r.Domain != except {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *Manager) render(domain, user, webDir, php string) (string, error) {
+	sock := ""
+	if php != "" {
+		sock = m.PHP.socket(m.PHP.Versions[php], user)
+	}
+	return m.Web.Render(vhost{Domain: domain, DocRoot: m.docRoot(domain, user, webDir), LogDir: m.logDir(domain, user), PHPSocket: sock})
+}
+
+// validatePHP checks the version is installed and the web server can serve it.
+func (m *Manager) validatePHP(version string) (PHPVersion, error) {
+	v, err := m.PHP.validate(version)
+	if err != nil {
+		return v, err
+	}
+	return v, m.Web.CheckPHPSupport(m.Run)
+}
+
+// poolSteps adds user's PHP-FPM pool for v, unless another site already has it.
+func (m *Manager) poolSteps(user string, v PHPVersion, res *Result, exceptDomain string) ([]mutate.Step, error) {
+	inUse, err := m.poolInUse(user, v.Version, exceptDomain)
+	if err != nil || inUse {
+		return nil, err
+	}
+	file := m.PHP.poolFile(v, user)
+	if fileExists(file) {
+		return nil, conflict(file + " already exists and was not created for a mycpanel site; refusing to overwrite it")
+	}
+	home := m.home(user)
+	cfg, err := m.PHP.renderPool(v, user, home)
+	if err != nil {
+		return nil, err
+	}
+	res.Pool = cfg
+	return []mutate.Step{
+		{
+			Desc: "create " + home + "/tmp (private) and " + home + "/logs for PHP",
+			Do: func() error {
+				for d, mode := range map[string]os.FileMode{filepath.Join(home, "tmp"): 0o700, filepath.Join(home, "logs"): 0o750} {
+					if fileExists(d) {
+						continue
+					}
+					if err := os.Mkdir(d, mode); err != nil {
+						return err
+					}
+					if err := m.Users.Chown(d, user); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		{
+			Desc: "write PHP " + v.Version + " FPM pool " + file + " (runs as " + user + ")",
+			Do:   func() error { return writeAtomic(file, []byte(cfg), 0o644) },
+			// Removing the file is not enough: FPM keeps the pool until reloaded.
+			Undo: func() error {
+				if err := removeIfExists(file); err != nil {
+					return err
+				}
+				_, err := reloadFPM(m.Run, v)
+				return err
+			},
+		},
+		{
+			Desc: "test the PHP " + v.Version + " FPM configuration (" + joinCmd(v.TestCmd) + ")",
+			Do:   func() error { return testFPM(m.Run, v) },
+		},
+		{
+			Desc: "reload " + v.Service + " so the pool's socket exists",
+			Do: func() error {
+				running, err := reloadFPM(m.Run, v)
+				if err == nil && !running {
+					res.Notes = append(res.Notes, "WARNING: "+v.Service+" is not running, so PHP pages will fail until it is started (systemctl start "+v.Service+")")
+				}
+				return err
+			},
+		},
+	}, nil
+}
+
+// poolRemoveSteps removes user's pool for version if no other site needs it.
+func (m *Manager) poolRemoveSteps(user, version, exceptDomain string, res *Result) ([]mutate.Step, error) {
+	if version == "" {
+		return nil, nil
+	}
+	inUse, err := m.poolInUse(user, version, exceptDomain)
+	if err != nil || inUse {
+		return nil, err
+	}
+	var v PHPVersion
+	ok := false
+	if m.PHP != nil {
+		v, ok = m.PHP.Versions[version]
+	}
+	if !ok {
+		res.Notes = append(res.Notes, "PHP "+version+" is no longer installed; nothing to clean up for it")
+		return nil, nil
+	}
+	file := m.PHP.poolFile(v, user)
+	old, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []mutate.Step{
+		{
+			Desc: "remove PHP " + version + " FPM pool " + file + " (no other site of " + user + " uses it)",
+			Do:   func() error { return removeIfExists(file) },
+			Undo: func() error { return writeAtomic(file, old, 0o644) },
+		},
+		{
+			Desc: "reload " + v.Service + " to stop the pool's workers",
+			Do:   func() error { _, err := reloadFPM(m.Run, v); return err },
+		},
+	}, nil
+}
+
+// docRootSteps creates the web directory chain under public_html if missing,
+// removing on undo only what it created.
+func (m *Manager) docRootSteps(domain, user, webDir string) []mutate.Step {
+	root := m.docRoot(domain, user, webDir)
+	var created []string
+	return []mutate.Step{{
+		Desc: "create web directory " + root,
+		Do: func() error {
+			base := filepath.Join(m.siteDir(domain, user), "public_html")
+			cur := base
+			for _, part := range append([]string{""}, strings.Split(webDir, "/")...) {
+				if part != "" {
+					cur = filepath.Join(cur, part)
+				}
+				if fileExists(cur) {
+					continue
+				}
+				if err := os.Mkdir(cur, 0o755); err != nil {
+					return err
+				}
+				created = append(created, cur)
+				if err := m.Users.Chown(cur, user); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Undo: func() error {
+			for i := len(created) - 1; i >= 0; i-- {
+				os.Remove(created[i]) // only removes if still empty
+			}
+			return nil
+		},
+	}}
+}
+
+func placeholder(domain, php string) (name, body string) {
+	d := html.EscapeString(domain)
+	if php == "" {
+		return "index.html", "<!doctype html><title>" + d + "</title><h1>" + d + "</h1><p>Hosted by mycpanel.</p>\n"
+	}
+	return "index.php", "<!doctype html><title>" + d + "</title><h1>" + d + "</h1>\n<p>Hosted by mycpanel, running PHP <?= htmlspecialchars(PHP_VERSION) ?>.</p>\n"
+}
+
 // Create plans (and unless DryRun, applies) a new site.
 func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 	if err := ValidateDomain(spec.Domain); err != nil {
@@ -139,13 +361,24 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 	if err := ValidateUser(spec.User); err != nil {
 		return nil, err
 	}
+	if err := ValidateWebDir(spec.WebDir); err != nil {
+		return nil, err
+	}
+	var phpv PHPVersion
+	if spec.PHP != "" {
+		var err error
+		if phpv, err = m.validatePHP(spec.PHP); err != nil {
+			return nil, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	home, siteDir, docRoot, logDir, conf, link := m.paths(spec.Domain, spec.User)
-	res := &Result{Domain: spec.Domain, User: spec.User, Status: "planned"}
+	home, siteDir := m.home(spec.User), m.siteDir(spec.Domain, spec.User)
+	docRoot, logDir := m.docRoot(spec.Domain, spec.User, spec.WebDir), m.logDir(spec.Domain, spec.User)
+	conf, link := m.confPaths(spec.Domain)
+	res := &Result{Domain: spec.Domain, User: spec.User, PHP: spec.PHP, DocRoot: docRoot, Status: "planned"}
 
-	// Idempotency and conflicts.
 	existing, err := m.load(spec.Domain)
 	if err != nil {
 		return nil, err
@@ -154,16 +387,19 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 		if existing.User != spec.User {
 			return nil, conflict(fmt.Sprintf("%s already exists, owned by system user %q", spec.Domain, existing.User))
 		}
+		if existing.PHP != spec.PHP || existing.WebDir != spec.WebDir {
+			return nil, conflict(spec.Domain + " already exists with different settings; use update to change them")
+		}
 		res.Status = "unchanged"
 		res.Steps = []string{}
 		return res, nil
 	}
 	for _, p := range []string{conf, link} {
-		if _, err := os.Lstat(p); err == nil {
+		if fileExists(p) {
 			return nil, conflict(p + " already exists and was not created by mycpanel; refusing to overwrite it")
 		}
 	}
-	if _, err := os.Lstat(siteDir); err == nil {
+	if fileExists(siteDir) {
 		return nil, conflict(siteDir + " already exists; refusing to reuse a directory mycpanel did not create")
 	}
 	userExists, err := m.Users.Exists(spec.User)
@@ -187,12 +423,13 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 		res.Notes = append(res.Notes, fmt.Sprintf("reusing system user %q (already owns %s)", spec.User, other.Domain))
 	}
 
-	config, err := m.Web.Render(vhost{Domain: spec.Domain, DocRoot: docRoot, LogDir: logDir})
+	config, err := m.render(spec.Domain, spec.User, spec.WebDir, spec.PHP)
 	if err != nil {
 		return nil, err
 	}
 	res.Config = config
-	rec := Record{Domain: spec.Domain, User: spec.User, CreatedUser: userIsOurs, WebServer: m.Web.Kind, DocRoot: docRoot, CreatedAt: m.now().UTC()}
+	rec := Record{Domain: spec.Domain, User: spec.User, CreatedUser: userIsOurs, WebServer: m.Web.Kind, DocRoot: docRoot,
+		PHP: spec.PHP, WebDir: spec.WebDir, CreatedAt: m.now().UTC()}
 
 	var steps []mutate.Step
 	if createUser {
@@ -202,66 +439,70 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 			Undo: func() error { return m.Users.Delete(spec.User, true) },
 		})
 	}
+	idxName, idxBody := placeholder(spec.Domain, spec.PHP)
 	steps = append(steps,
 		mutate.Step{
 			Desc: "allow the web server to traverse " + home + " (mode 0711)",
 			Do:   func() error { return os.Chmod(home, 0o711) },
 		},
 		mutate.Step{
-			Desc: "create " + docRoot + " and " + logDir + " with a placeholder index.html",
+			Desc: "create " + docRoot + " and " + logDir + " with a placeholder " + idxName,
 			Do: func() error {
-				for _, d := range []string{filepath.Join(home, "domains"), siteDir, docRoot, logDir} {
-					if err := os.Mkdir(d, 0o755); err != nil && !(errors.Is(err, os.ErrExist) && d == filepath.Join(home, "domains")) {
-						return err
+				domainsDir := filepath.Join(home, "domains")
+				if err := os.Mkdir(domainsDir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+					return err
+				}
+				if err := m.Users.Chown(domainsDir, spec.User); err != nil {
+					return err
+				}
+				if err := os.MkdirAll(docRoot, 0o755); err != nil {
+					return err
+				}
+				if err := os.Mkdir(logDir, 0o750); err != nil {
+					return err
+				}
+				idx := filepath.Join(docRoot, idxName)
+				if err := writeAtomic(idx, []byte(idxBody), 0o644); err != nil {
+					return err
+				}
+				// chown every path from the site dir down to the docroot, plus logs and index
+				paths := []string{logDir, idx}
+				for p := docRoot; ; p = filepath.Dir(p) {
+					paths = append(paths, p)
+					if p == siteDir {
+						break
 					}
 				}
-				if err := os.Chmod(logDir, 0o750); err != nil {
-					return err
-				}
-				idx := filepath.Join(docRoot, "index.html")
-				if err := writeAtomic(idx, []byte("<!doctype html><title>"+spec.Domain+"</title><h1>"+spec.Domain+"</h1><p>Hosted by mycpanel.</p>\n"), 0o644); err != nil {
-					return err
-				}
-				for _, p := range []string{filepath.Join(home, "domains"), siteDir, docRoot, logDir, idx} {
+				for _, p := range paths {
 					if err := m.Users.Chown(p, spec.User); err != nil {
 						return err
 					}
 				}
 				return nil
 			},
-			// siteDir did not exist before (checked above), so removing it removes only what we made.
+			// siteDir did not exist before (checked above), so this removes only what we made.
 			Undo: func() error { return os.RemoveAll(siteDir) },
 		},
-		mutate.Step{
-			Desc: "write " + m.Web.Kind + " config " + conf,
-			Do:   func() error { return writeAtomic(conf, []byte(config), 0o644) },
-			Undo: func() error { return removeIfExists(conf) },
-		},
-		mutate.Step{
-			Desc: "enable site: link " + link,
-			Do:   func() error { return os.Symlink(conf, link) },
-			Undo: func() error { return removeIfExists(link) },
-		},
-		mutate.Step{
-			Desc: "test the " + m.Web.Kind + " configuration (" + joinCmd(m.Web.TestCmd) + ")",
-			Do:   func() error { return m.Web.Test(m.Run) },
-		},
-		mutate.Step{
-			Desc: "reload " + m.Web.Service + " if it is running",
-			Do: func() error {
-				reloaded, err := m.Web.Reload(m.Run)
-				if err == nil && !reloaded {
-					res.Notes = append(res.Notes, m.Web.Service+" is not running: the site goes live when it is started")
-				}
-				return err
-			},
-		},
-		mutate.Step{
-			Desc: "record ownership in " + m.recordPath(spec.Domain),
-			Do:   func() error { return m.saveRecord(rec) },
-			Undo: func() error { return removeIfExists(m.recordPath(spec.Domain)) },
-		},
 	)
+	if spec.PHP != "" {
+		ps, err := m.poolSteps(spec.User, phpv, res, spec.Domain)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, ps...)
+	}
+	lr, err := m.logrotateSteps(spec.User)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, lr...)
+	steps = append(steps, m.vhostSteps(spec.Domain, config, res)...)
+	steps = append(steps, mutate.Step{
+		Desc: "record ownership in " + m.recordPath(spec.Domain),
+		Do:   func() error { return m.saveRecord(rec) },
+		Undo: func() error { return removeIfExists(m.recordPath(spec.Domain)) },
+	})
+
 	res.Steps = mutate.Descriptions(steps)
 	if spec.DryRun {
 		return res, nil
@@ -270,6 +511,132 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 		return nil, err
 	}
 	res.Status = "created"
+	return res, nil
+}
+
+// vhostSteps writes and enables a new vhost, tests it and reloads.
+func (m *Manager) vhostSteps(domain, config string, res *Result) []mutate.Step {
+	conf, link := m.confPaths(domain)
+	return []mutate.Step{
+		{
+			Desc: "write " + m.Web.Kind + " config " + conf,
+			Do:   func() error { return writeAtomic(conf, []byte(config), 0o644) },
+			Undo: func() error { return removeIfExists(conf) },
+		},
+		{
+			Desc: "enable site: link " + link,
+			Do:   func() error { return os.Symlink(conf, link) },
+			Undo: func() error { return removeIfExists(link) },
+		},
+		m.webTestStep(),
+		m.webReloadStep(res),
+	}
+}
+
+func (m *Manager) webTestStep() mutate.Step {
+	return mutate.Step{
+		Desc: "test the " + m.Web.Kind + " configuration (" + joinCmd(m.Web.TestCmd) + ")",
+		Do:   func() error { return m.Web.Test(m.Run) },
+	}
+}
+
+func (m *Manager) webReloadStep(res *Result) mutate.Step {
+	return mutate.Step{
+		Desc: "reload " + m.Web.Service + " if it is running",
+		Do: func() error {
+			reloaded, err := m.Web.Reload(m.Run)
+			if err == nil && !reloaded && res != nil {
+				res.Notes = append(res.Notes, m.Web.Service+" is not running: changes go live when it is started")
+			}
+			return err
+		},
+	}
+}
+
+// Update changes a site's PHP version (or turns PHP on/off) and web directory.
+func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
+	if err := ValidateDomain(spec.Domain); err != nil {
+		return nil, err
+	}
+	if err := ValidateWebDir(spec.WebDir); err != nil {
+		return nil, err
+	}
+	var phpv PHPVersion
+	if spec.PHP != "" {
+		var err error
+		if phpv, err = m.validatePHP(spec.PHP); err != nil {
+			return nil, err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, err := m.load(spec.Domain)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, notFound(spec.Domain + " is not managed by mycpanel")
+	}
+	res := &Result{Domain: rec.Domain, User: rec.User, PHP: spec.PHP, DocRoot: m.docRoot(rec.Domain, rec.User, spec.WebDir), Status: "planned"}
+	if rec.PHP == spec.PHP && rec.WebDir == spec.WebDir {
+		res.Status = "unchanged"
+		res.Steps = []string{}
+		return res, nil
+	}
+	conf, _ := m.confPaths(rec.Domain)
+	oldConfig, err := os.ReadFile(conf)
+	if err != nil {
+		return nil, fmt.Errorf("reading current config: %w", err)
+	}
+	config, err := m.render(rec.Domain, rec.User, spec.WebDir, spec.PHP)
+	if err != nil {
+		return nil, err
+	}
+	res.Config = config
+	updated := *rec
+	updated.PHP, updated.WebDir, updated.DocRoot = spec.PHP, spec.WebDir, res.DocRoot
+
+	var steps []mutate.Step
+	if spec.PHP != "" && spec.PHP != rec.PHP {
+		ps, err := m.poolSteps(rec.User, phpv, res, rec.Domain)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, ps...)
+	}
+	if spec.WebDir != rec.WebDir {
+		steps = append(steps, m.docRootSteps(rec.Domain, rec.User, spec.WebDir)...)
+	}
+	steps = append(steps,
+		mutate.Step{
+			Desc: "rewrite " + m.Web.Kind + " config " + conf,
+			Do:   func() error { return writeAtomic(conf, []byte(config), 0o644) },
+			Undo: func() error { return writeAtomic(conf, oldConfig, 0o644) },
+		},
+		m.webTestStep(),
+		m.webReloadStep(res),
+		mutate.Step{
+			Desc: "update ownership record",
+			Do:   func() error { return m.saveRecord(updated) },
+			Undo: func() error { return m.saveRecord(*rec) },
+		},
+	)
+	if rec.PHP != spec.PHP {
+		rs, err := m.poolRemoveSteps(rec.User, rec.PHP, rec.Domain, res)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, rs...)
+	}
+	res.Steps = mutate.Descriptions(steps)
+	if spec.DryRun {
+		return res, nil
+	}
+	if err := mutate.Apply(steps); err != nil {
+		return nil, err
+	}
+	res.Status = "updated"
 	return res, nil
 }
 
@@ -289,8 +656,9 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 	if rec == nil {
 		return nil, notFound(spec.Domain + " is not managed by mycpanel")
 	}
-	_, siteDir, _, _, conf, link := m.paths(rec.Domain, rec.User)
-	res := &Result{Domain: rec.Domain, User: rec.User, Status: "planned"}
+	siteDir := m.siteDir(rec.Domain, rec.User)
+	conf, link := m.confPaths(rec.Domain)
+	res := &Result{Domain: rec.Domain, User: rec.User, PHP: rec.PHP, Status: "planned"}
 	backup := filepath.Join(m.BackupDir, fmt.Sprintf("%s-%s.conf", rec.Domain, m.now().UTC().Format("20060102-150405")))
 
 	steps := []mutate.Step{
@@ -300,7 +668,10 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 				if err := os.MkdirAll(m.BackupDir, 0o700); err != nil {
 					return err
 				}
-				return copyFile(conf, backup)
+				if err := copyFile(conf, backup); err != nil {
+					return err
+				}
+				return m.pruneBackups(rec.Domain)
 			},
 		},
 		{
@@ -313,32 +684,36 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 			Do:   func() error { return removeIfExists(conf) },
 			Undo: func() error { return copyFile(backup, conf) },
 		},
-		{
-			Desc: "test the " + m.Web.Kind + " configuration (" + joinCmd(m.Web.TestCmd) + ")",
-			Do:   func() error { return m.Web.Test(m.Run) },
-		},
-		{
-			Desc: "reload " + m.Web.Service + " if it is running",
-			Do:   func() error { _, err := m.Web.Reload(m.Run); return err },
-		},
-		{
-			Desc: "forget ownership record",
-			Do:   func() error { return removeIfExists(m.recordPath(rec.Domain)) },
-			Undo: func() error { return m.saveRecord(*rec) },
-		},
+		m.webTestStep(),
+		m.webReloadStep(nil),
 	}
+	// The pool goes before the account: userdel refuses while FPM workers run as the user.
+	rs, err := m.poolRemoveSteps(rec.User, rec.PHP, rec.Domain, res)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, rs...)
+	other, err := m.otherSiteOf(rec.User, rec.Domain)
+	if err != nil {
+		return nil, err
+	}
+	if other == nil {
+		steps = append(steps, m.logrotateRemoveSteps(rec.User)...)
+	}
+	steps = append(steps, mutate.Step{
+		Desc: "forget ownership record",
+		Do:   func() error { return removeIfExists(m.recordPath(rec.Domain)) },
+		Undo: func() error { return m.saveRecord(*rec) },
+	})
 
 	if spec.RemoveUser {
-		other, err := m.otherSiteOf(rec.User, rec.Domain)
 		switch {
-		case err != nil:
-			return nil, err
 		case !rec.CreatedUser:
 			res.Notes = append(res.Notes, fmt.Sprintf("system user %q was not created by mycpanel; kept", rec.User))
 		case other != nil:
 			res.Notes = append(res.Notes, fmt.Sprintf("system user %q is still used by %s; kept", rec.User, other.Domain))
 		default:
-			// Irreversible, so it runs last, after the reload has succeeded.
+			// Irreversible, so it runs last, after everything else has succeeded.
 			steps = append(steps, mutate.Step{
 				Desc: fmt.Sprintf("delete system user %s and its home directory (irreversible)", rec.User),
 				Do:   func() error { return m.Users.Delete(rec.User, true) },
@@ -417,13 +792,4 @@ func removeIfExists(p string) error {
 	return nil
 }
 
-func joinCmd(c []string) string {
-	s := ""
-	for i, p := range c {
-		if i > 0 {
-			s += " "
-		}
-		s += p
-	}
-	return s
-}
+func joinCmd(c []string) string { return strings.Join(c, " ") }

@@ -5,6 +5,7 @@ namespace Tests\Feature\Admin;
 use App\Enums\DomainStatus;
 use App\Jobs\CreateDomain;
 use App\Jobs\DeleteDomain;
+use App\Jobs\UpdateDomain;
 use App\Models\AuditLog;
 use App\Models\Domain;
 use App\Models\User;
@@ -84,7 +85,7 @@ class DomainsTest extends TestCase
         }
         $this->page($admin)->set('domain', 'ok.example.com')->set('ownerId', '999999')->call('previewCreate')->assertHasErrors('ownerId');
 
-        Http::assertNothingSent();
+        Http::assertNotSent(fn (Request $r) => $r->method() === 'POST'); // only the read-only PHP version lookup
     }
 
     public function test_a_system_user_cannot_be_shared_between_owners_and_domains_are_unique(): void
@@ -296,5 +297,140 @@ class DomainsTest extends TestCase
         $this->get(route('sites'))->assertOk(); // still logged in as alice
         auth()->logout();
         $this->get(route('sites'))->assertRedirect(route('login'));
+    }
+
+    // ---- PHP-FPM ----
+
+    private function fakeAgent(array $routes = []): void
+    {
+        Http::fake($routes + ['agent/v1/php' => Http::response(['versions' => ['8.2', '8.3']])]);
+    }
+
+    private function active(string $name, ?string $php = null, string $webDir = ''): Domain
+    {
+        $d = Domain::create(['domain' => $name, 'owner_id' => User::factory()->create()->id, 'system_user' => 'shop', 'php_version' => $php, 'web_dir' => $webDir]);
+        $d->forceFill(['status' => DomainStatus::Active])->save();
+
+        return $d;
+    }
+
+    public function test_php_defaults_to_the_newest_installed_version_and_is_sent_to_the_agent(): void
+    {
+        Queue::fake();
+        $this->fakeAgent(['agent/v1/domains' => Http::response($this->plan() + ['pool_config' => "[shop]\nuser = shop\n"])]);
+        $admin = User::factory()->admin()->create();
+
+        $c = $this->page($admin)->assertSet('php', '8.3')->assertSee('PHP 8.2')
+            ->set('domain', 'shop.example.com')->set('ownerId', (string) User::factory()->create()->id)->set('webDir', ' /Public/ ')
+            ->call('previewCreate')->assertHasNoErrors()->assertSet('webDir', 'public')
+            ->assertSee('Generated PHP-FPM pool');
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && $r['php'] === '8.3' && $r['web_dir'] === 'public' && $r['dry_run'] === true);
+
+        $c->call('create');
+        $d = Domain::sole();
+        $this->assertSame('8.3', $d->php_version);
+        $this->assertSame('public', $d->web_dir);
+        $this->assertSame('/home/shop/domains/shop.example.com/public_html/public', $d->docRoot());
+    }
+
+    public function test_static_sites_and_validation_of_php_and_web_dir(): void
+    {
+        Queue::fake();
+        $this->fakeAgent(['agent/v1/domains' => Http::response($this->plan())]);
+        $admin = User::factory()->admin()->create();
+        $owner = (string) User::factory()->create()->id;
+
+        $this->page($admin)->set('domain', 'a.com')->set('ownerId', $owner)->set('php', '7.4')->call('previewCreate')->assertHasErrors('php');
+        foreach (['../etc', 'a//b', 'a/b/c/d/e', 'pub lic'] as $bad) {
+            $this->page($admin)->set('domain', 'a.com')->set('ownerId', $owner)->set('webDir', $bad)->call('previewCreate')->assertHasErrors('webDir');
+        }
+        $this->page($admin)->set('domain', 'a.com')->set('ownerId', $owner)->set('php', '')->call('previewCreate')->assertHasNoErrors()->call('create');
+        $this->assertNull(Domain::sole()->php_version);
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && $r['php'] === '');
+    }
+
+    public function test_when_the_agent_reports_no_php_only_static_sites_are_offered(): void
+    {
+        Http::fake(['agent/v1/php' => Http::response(['versions' => []])]);
+        $this->page(User::factory()->admin()->create())->assertSet('php', '')->assertSee('only static sites can be created');
+    }
+
+    public function test_retrying_a_failed_create_keeps_its_php_settings(): void
+    {
+        $this->fakeAgent(['agent/v1/domains' => Http::response($this->plan('created'))]);
+        $d = Domain::create(['domain' => 'shop.com', 'owner_id' => null, 'system_user' => 'shop', 'php_version' => '8.2', 'web_dir' => 'public']);
+
+        CreateDomain::dispatchSync($d->id);
+
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && $r['php'] === '8.2' && $r['web_dir'] === 'public' && $r['dry_run'] === false);
+    }
+
+    public function test_settings_change_needs_a_preview_then_queues_an_update(): void
+    {
+        Queue::fake();
+        $this->fakeAgent(['agent/v1/domains/update' => Http::response(['domain' => 'shop.com', 'status' => 'planned',
+            'steps' => ['write PHP 8.3 FPM pool', 'rewrite nginx config'], 'notes' => []])]);
+        $admin = User::factory()->admin()->create();
+        $d = $this->active('shop.com', '8.2');
+
+        $c = $this->page($admin)->call('editSettings', $d->id)->assertSet('editPhp', '8.2')
+            ->set('editPhp', '8.3')->set('editWebDir', 'public');
+        $c->call('applyUpdate')->assertStatus(422);
+        Queue::assertNothingPushed();
+
+        $c = $this->page($admin)->call('editSettings', $d->id)->set('editPhp', '8.3')->set('editWebDir', 'public')
+            ->call('previewUpdate')->assertSee('write PHP 8.3 FPM pool')->call('applyUpdate');
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/update') && $r['dry_run'] === true && $r['php'] === '8.3');
+        $this->assertSame(DomainStatus::Updating, $d->fresh()->status);
+        $this->assertSame('8.2', $d->fresh()->php_version, 'the row keeps describing what is live until the job succeeds');
+        Queue::assertPushed(UpdateDomain::class, fn ($j) => $j->php === '8.3' && $j->webDir === 'public' && $j->actorId === $admin->id);
+
+        $this->page($admin)->call('editSettings', $d->id)->assertStatus(422); // busy rows cannot be edited
+        $d->refresh()->forceFill(['status' => DomainStatus::Active])->save();
+        $this->page($admin)->call('editSettings', $d->id)->set('editPhp', '9.9')->call('previewUpdate')->assertHasErrors('editPhp');
+    }
+
+    public function test_update_job_outcomes(): void
+    {
+        $this->fakeAgent(['agent/v1/domains/update' => Http::sequence()
+            ->push(['status' => 'updated', 'notes' => []])
+            ->push(['error' => 'the web server rejected the generated configuration; the change was rolled back', 'output' => 'php-fpm 8.3: bad'], 422)
+            ->push(['error' => 'internal'], 500)]);
+
+        $ok = $this->active('ok.com', null);
+        $ok->forceFill(['status' => DomainStatus::Updating])->save();
+        UpdateDomain::dispatchSync($ok->id, '8.3', 'public');
+        $ok->refresh();
+        $this->assertSame([DomainStatus::Active, '8.3', 'public', null], [$ok->status, $ok->php_version, $ok->web_dir, $ok->last_error]);
+        $this->assertSame(['php' => null, 'web_dir' => ''], AuditLog::where('event', 'domain.updated')->sole()->metadata['from']);
+
+        $bad = $this->active('bad.com', '8.2');
+        $bad->forceFill(['status' => DomainStatus::Updating])->save();
+        UpdateDomain::dispatchSync($bad->id, '8.3');
+        $bad->refresh();
+        $this->assertSame([DomainStatus::Active, '8.2'], [$bad->status, $bad->php_version], 'rolled back: site stays up on its old settings');
+        $this->assertStringContainsString('php-fpm 8.3: bad', $bad->last_error);
+
+        $down = $this->active('down.com', '8.2');
+        $down->forceFill(['status' => DomainStatus::Updating])->save();
+        try {
+            (new UpdateDomain($down->id, '8.3'))->handle(app(\App\Services\Agent\AgentClient::class));
+            $this->fail('a 5xx must be retried');
+        } catch (\App\Services\Agent\AgentException) {
+        }
+        $this->assertSame(DomainStatus::Updating, $down->fresh()->status);
+        (new UpdateDomain($down->id, '8.3'))->failed(new \RuntimeException('gave up'));
+        $this->assertSame(DomainStatus::Active, $down->fresh()->status);
+        $this->assertSame(2, AuditLog::where('event', 'domain.update_failed')->count());
+    }
+
+    public function test_my_sites_shows_php_and_the_real_web_root(): void
+    {
+        $alice = User::factory()->create();
+        Domain::create(['domain' => 'alice.com', 'owner_id' => $alice->id, 'system_user' => 'alice', 'php_version' => '8.3', 'web_dir' => 'public']);
+        Domain::create(['domain' => 'static.com', 'owner_id' => $alice->id, 'system_user' => 'alice']);
+
+        $this->actingAs($alice)->get(route('sites'))->assertSee('PHP 8.3 (runs as alice)')->assertSee('/home/alice/domains/alice.com/public_html/public')
+            ->assertSee('Static site (no PHP)');
     }
 }

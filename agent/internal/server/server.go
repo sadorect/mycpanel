@@ -24,7 +24,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 type ctxKey struct{}
 
@@ -103,6 +103,23 @@ func (s *Server) Handler() http.Handler {
 			return nil, l, err
 		})(w, r)
 	})
+	mux.HandleFunc("/v1/domains/update", s.opFor(http.MethodPost, "domains.update", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.UpdateSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Domains == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Domains.Update(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/php", s.op("php.versions", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if s.Domains == nil {
+			return nil, nil, errNotConfigured
+		}
+		return nil, map[string]any{"versions": s.Domains.PHPVersions()}, nil
+	}))
 	mux.HandleFunc("/v1/domains/delete", s.opFor(http.MethodPost, "domains.delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec domains.DeleteSpec
 		if err := decodeJSON(w, r, &spec); err != nil {

@@ -31,17 +31,48 @@ server {
     listen [::]:80;
     server_name {{.Domain}} www.{{.Domain}};
     root {{.DocRoot}};
-    index index.html index.htm;
+    index {{if .PHPSocket}}index.php {{end}}index.html index.htm;
+    client_max_body_size 64m;
 
     access_log {{.LogDir}}/access.log;
     error_log {{.LogDir}}/error.log;
 
-    location / {
-        try_files $uri $uri/ =404;
+    # compress text responses
+    gzip on;
+    gzip_vary on;
+    gzip_comp_level 5;
+    gzip_min_length 256;
+    gzip_types text/plain text/css text/xml application/json application/javascript application/xml application/rss+xml image/svg+xml;
+
+    # long-lived caching for static assets
+    location ~* \.(?:css|js|mjs|jpg|jpeg|png|gif|webp|avif|ico|svg|woff2?|ttf|otf|eot)$ {
+        expires 30d;
+        add_header Cache-Control "public";
+        access_log off;
+        try_files $uri =404;
     }
 
-    # never serve dotfiles such as .git or .env
-    location ~ /\. {
+    location / {
+        try_files $uri $uri/ {{if .PHPSocket}}/index.php?$query_string{{else}}=404{{end}};
+    }
+{{if .PHPSocket}}
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_pass unix:{{.PHPSocket}};
+        fastcgi_read_timeout 300s;
+    }
+{{else}}
+    # PHP is off for this site: never serve PHP source as plain text
+    location ~ \.php$ {
+        deny all;
+    }
+{{end}}
+    # never serve dotfiles such as .git or .env (ACME's .well-known stays reachable)
+    location ~ /\.(?!well-known) {
         deny all;
     }
 }
@@ -55,14 +86,57 @@ var apacheTmpl = template.Must(template.New("apache").Parse(managedMarker + ` (d
 
     <Directory "{{.DocRoot}}">
         Options -Indexes +SymLinksIfOwnerMatch
+{{- if .PHPSocket}}
+        # .htaccess allowed: WordPress, Laravel and most PHP apps ship rules there
+        AllowOverride All
+        DirectoryIndex index.php index.html
+        FallbackResource /index.php
+{{- else}}
         AllowOverride None
+{{- end}}
         Require all granted
     </Directory>
-
+{{if .PHPSocket}}
+    <FilesMatch "\.php$">
+        <If "-f %{REQUEST_FILENAME}">
+            SetHandler "proxy:unix:{{.PHPSocket}}|fcgi://localhost"
+        </If>
+    </FilesMatch>
+    # if the FastCGI handler is ever missing, refuse rather than leak PHP source
+    <IfModule !mod_proxy_fcgi.c>
+        <FilesMatch "\.php$">
+            Require all denied
+        </FilesMatch>
+    </IfModule>
+    <IfModule mod_proxy.c>
+        ProxyTimeout 300
+    </IfModule>
+{{else}}
+    # PHP is off for this site: never serve PHP source as plain text
+    <FilesMatch "\.php$">
+        Require all denied
+    </FilesMatch>
+{{end}}
     # never serve dotfiles such as .git or .env
     <FilesMatch "^\.">
         Require all denied
     </FilesMatch>
+
+    # compress text responses and cache static assets (if the modules are enabled)
+    <IfModule mod_deflate.c>
+        AddOutputFilterByType DEFLATE text/html text/plain text/css text/xml application/json application/javascript application/xml image/svg+xml
+    </IfModule>
+    <IfModule mod_expires.c>
+        ExpiresActive On
+        ExpiresByType text/css "access plus 30 days"
+        ExpiresByType application/javascript "access plus 30 days"
+        ExpiresByType image/png "access plus 30 days"
+        ExpiresByType image/jpeg "access plus 30 days"
+        ExpiresByType image/gif "access plus 30 days"
+        ExpiresByType image/webp "access plus 30 days"
+        ExpiresByType image/svg+xml "access plus 30 days"
+        ExpiresByType font/woff2 "access plus 30 days"
+    </IfModule>
 
     ErrorLog "{{.LogDir}}/error.log"
     CustomLog "{{.LogDir}}/access.log" combined
@@ -83,7 +157,7 @@ func NewWebServer(kind, etc string) (*WebServer, error) {
 	return nil, fmt.Errorf("unsupported web server %q (want nginx or apache)", kind)
 }
 
-type vhost struct{ Domain, DocRoot, LogDir string }
+type vhost struct{ Domain, DocRoot, LogDir, PHPSocket string }
 
 // Render is only ever called with validated values; the template has no
 // other inputs, so nothing user-controlled can add directives.
@@ -126,4 +200,30 @@ func (w *WebServer) Reload(run execx.Runner) (reloaded bool, err error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// CheckPHPSupport makes sure the web server can actually hand .php files to
+// PHP-FPM. On Apache a missing mod_proxy_fcgi would otherwise mean PHP
+// source is served as plain text, so PHP sites are refused until it is enabled.
+func (w *WebServer) CheckPHPSupport(run execx.Runner) error {
+	if w.Kind != "apache" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := run(ctx, "apache2ctl", "-M")
+	if err != nil && len(out) == 0 {
+		return fmt.Errorf("could not list Apache modules: %w", err)
+	}
+	var missing []string
+	for _, mod := range []string{"proxy_module", "proxy_fcgi_module"} {
+		if !strings.Contains(string(out), mod) {
+			missing = append(missing, mod)
+		}
+	}
+	if len(missing) > 0 {
+		return invalid("Apache cannot run PHP sites until these modules are enabled: " + strings.Join(missing, ", ") +
+			" (run: a2enmod proxy_fcgi && systemctl restart apache2)")
+	}
+	return nil
 }
