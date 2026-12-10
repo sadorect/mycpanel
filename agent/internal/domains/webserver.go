@@ -22,17 +22,26 @@ type WebServer struct {
 	EnabledDir   string
 	Service      string
 	TestCmd      []string
-	tmpl         *template.Template
+	// HTTP2On: nginx >= 1.25.1 enables HTTP/2 with "http2 on;" (the older
+	// "listen ... http2" form is deprecated there).
+	HTTP2On bool
+	tmpl    *template.Template
 }
 
-var nginxTmpl = template.Must(template.New("nginx").Parse(managedMarker + ` (do not edit: changes are overwritten)
-server {
-    listen 80;
-    listen [::]:80;
-    server_name {{.Domain}} www.{{.Domain}};
+// TLS settings follow Mozilla's "intermediate" profile: TLS 1.2 and 1.3,
+// forward-secret AEAD ciphers only, no session tickets.
+const tlsCiphers = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+
+// hstsValue: two years. Only sent when the owner opts in, because browsers
+// then refuse plain HTTP for the domain until it expires.
+const hstsValue = "max-age=63072000"
+
+var tmplFuncs = template.FuncMap{"ciphers": func() string { return tlsCiphers }, "hsts": func() string { return hstsValue }}
+
+var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{define "body"}}
     root {{.DocRoot}};
     index {{if .PHPSocket}}index.php {{end}}index.html index.htm;
-    client_max_body_size 64m;
+    client_max_body_size {{.MaxBodyMB}}m;
 
     access_log {{.LogDir}}/access.log;
     error_log {{.LogDir}}/error.log;
@@ -48,6 +57,10 @@ server {
     location ~* \.(?:css|js|mjs|jpg|jpeg|png|gif|webp|avif|ico|svg|woff2?|ttf|otf|eot)$ {
         expires 30d;
         add_header Cache-Control "public";
+{{- if and .CertFile .HSTS}}
+        # add_header in a location replaces the server's, so repeat HSTS here
+        add_header Strict-Transport-Security "{{hsts}}" always;
+{{- end}}
         access_log off;
         try_files $uri =404;
     }
@@ -63,7 +76,7 @@ server {
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         fastcgi_param DOCUMENT_ROOT $realpath_root;
         fastcgi_pass unix:{{.PHPSocket}};
-        fastcgi_read_timeout 300s;
+        fastcgi_read_timeout {{.TimeoutSec}}s;
     }
 {{else}}
     # PHP is off for this site: never serve PHP source as plain text
@@ -75,14 +88,57 @@ server {
     location ~ /\.(?!well-known) {
         deny all;
     }
+{{- end}}` + managedMarker + ` (do not edit: changes are overwritten)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{.Domain}} www.{{.Domain}};
+{{- if .ACMEWebroot}}
+
+    # Let's Encrypt HTTP-01 challenges, served by the agent's webroot
+    location ^~ /.well-known/acme-challenge/ {
+        root {{.ACMEWebroot}};
+        default_type text/plain;
+        try_files $uri =404;
+    }
+{{- end}}
+{{- if .CertFile}}
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
 }
+
+server {
+    listen 443 ssl{{if not .HTTP2On}} http2{{end}};
+    listen [::]:443 ssl{{if not .HTTP2On}} http2{{end}};
+{{- if .HTTP2On}}
+    http2 on;
+{{- end}}
+    server_name {{.Domain}} www.{{.Domain}};
+
+    ssl_certificate {{.CertFile}};
+    ssl_certificate_key {{.KeyFile}};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers {{ciphers}};
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:mycpanel:10m;
+    ssl_session_tickets off;
+{{- if .HSTS}}
+    add_header Strict-Transport-Security "{{hsts}}" always;
+{{- end}}
+{{template "body" .}}
+}
+{{- else}}
+{{template "body" .}}
+}
+{{- end}}
 `))
 
-var apacheTmpl = template.Must(template.New("apache").Parse(managedMarker + ` (do not edit: changes are overwritten)
-<VirtualHost *:80>
-    ServerName {{.Domain}}
-    ServerAlias www.{{.Domain}}
+var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{define "body"}}
     DocumentRoot "{{.DocRoot}}"
+    LimitRequestBody {{.MaxBodyBytes}}
 
     <Directory "{{.DocRoot}}">
         Options -Indexes +SymLinksIfOwnerMatch
@@ -109,7 +165,7 @@ var apacheTmpl = template.Must(template.New("apache").Parse(managedMarker + ` (d
         </FilesMatch>
     </IfModule>
     <IfModule mod_proxy.c>
-        ProxyTimeout 300
+        ProxyTimeout {{.TimeoutSec}}
     </IfModule>
 {{else}}
     # PHP is off for this site: never serve PHP source as plain text
@@ -140,7 +196,51 @@ var apacheTmpl = template.Must(template.New("apache").Parse(managedMarker + ` (d
 
     ErrorLog "{{.LogDir}}/error.log"
     CustomLog "{{.LogDir}}/access.log" combined
+{{- end}}` + managedMarker + ` (do not edit: changes are overwritten)
+<VirtualHost *:80>
+    ServerName {{.Domain}}
+    ServerAlias www.{{.Domain}}
+{{- if .ACMEWebroot}}
+
+    # Let's Encrypt HTTP-01 challenges, served by the agent's webroot
+    Alias /.well-known/acme-challenge/ "{{.ACMEWebroot}}/.well-known/acme-challenge/"
+    <Directory "{{.ACMEWebroot}}/.well-known/acme-challenge">
+        Options None
+        AllowOverride None
+        ForceType text/plain
+        Require all granted
+    </Directory>
+{{- end}}
+{{- if .CertFile}}
+
+    RedirectMatch 301 "^/(?!\.well-known/acme-challenge/)(.*)$" "https://{{.Domain}}/$1"
+    ErrorLog "{{.LogDir}}/error.log"
+    CustomLog "{{.LogDir}}/access.log" combined
 </VirtualHost>
+
+<VirtualHost *:443>
+    ServerName {{.Domain}}
+    ServerAlias www.{{.Domain}}
+    <IfModule mod_http2.c>
+        Protocols h2 http/1.1
+    </IfModule>
+
+    SSLEngine on
+    SSLCertificateFile "{{.CertFile}}"
+    SSLCertificateKeyFile "{{.KeyFile}}"
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+    SSLCipherSuite {{ciphers}}
+    SSLHonorCipherOrder off
+    SSLSessionTickets off
+{{- if .HSTS}}
+    Header always set Strict-Transport-Security "{{hsts}}"
+{{- end}}
+{{template "body" .}}
+</VirtualHost>
+{{- else}}
+{{template "body" .}}
+</VirtualHost>
+{{- end}}
 `))
 
 // NewWebServer returns the definition for "nginx" or "apache" rooted at etc
@@ -149,7 +249,7 @@ func NewWebServer(kind, etc string) (*WebServer, error) {
 	switch kind {
 	case "nginx":
 		return &WebServer{Kind: kind, AvailableDir: etc + "/nginx/sites-available", EnabledDir: etc + "/nginx/sites-enabled",
-			Service: "nginx", TestCmd: []string{"nginx", "-t"}, tmpl: nginxTmpl}, nil
+			Service: "nginx", TestCmd: []string{"nginx", "-t"}, HTTP2On: true, tmpl: nginxTmpl}, nil
 	case "apache":
 		return &WebServer{Kind: kind, AvailableDir: etc + "/apache2/sites-available", EnabledDir: etc + "/apache2/sites-enabled",
 			Service: "apache2", TestCmd: []string{"apache2ctl", "configtest"}, tmpl: apacheTmpl}, nil
@@ -157,11 +257,28 @@ func NewWebServer(kind, etc string) (*WebServer, error) {
 	return nil, fmt.Errorf("unsupported web server %q (want nginx or apache)", kind)
 }
 
-type vhost struct{ Domain, DocRoot, LogDir, PHPSocket string }
+type vhost struct {
+	Domain, DocRoot, LogDir, PHPSocket string
+	ACMEWebroot                        string // "" when HTTPS is unavailable
+	CertFile, KeyFile                  string // "" = HTTP only
+	HSTS                               bool
+	HTTP2On                            bool
+	MaxBodyMB                          int // request body limit, in step with PHP's post_max_size
+	TimeoutSec                         int // proxy/FastCGI read timeout, in step with PHP's limits
+}
+
+func (v vhost) MaxBodyBytes() int64 { return int64(v.MaxBodyMB) << 20 }
 
 // Render is only ever called with validated values; the template has no
 // other inputs, so nothing user-controlled can add directives.
 func (w *WebServer) Render(v vhost) (string, error) {
+	v.HTTP2On = w.HTTP2On
+	if v.MaxBodyMB == 0 {
+		v.MaxBodyMB = 64
+	}
+	if v.TimeoutSec == 0 {
+		v.TimeoutSec = 300
+	}
 	var b bytes.Buffer
 	if err := w.tmpl.Execute(&b, v); err != nil {
 		return "", err
@@ -226,4 +343,44 @@ func (w *WebServer) CheckPHPSupport(run execx.Runner) error {
 			" (run: a2enmod proxy_fcgi && systemctl restart apache2)")
 	}
 	return nil
+}
+
+// CheckTLSSupport refuses HTTPS when the web server could not serve it (or
+// would silently drop HSTS).
+func (w *WebServer) CheckTLSSupport(run execx.Runner, hsts bool) error {
+	if w.Kind != "apache" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := run(ctx, "apache2ctl", "-M")
+	if err != nil && len(out) == 0 {
+		return fmt.Errorf("could not list Apache modules: %w", err)
+	}
+	need := []string{"ssl_module"}
+	if hsts {
+		need = append(need, "headers_module")
+	}
+	var missing []string
+	for _, mod := range need {
+		if !strings.Contains(string(out), mod) {
+			missing = append(missing, mod)
+		}
+	}
+	if len(missing) > 0 {
+		return invalid("Apache cannot serve HTTPS for this site until these modules are enabled: " + strings.Join(missing, ", ") +
+			" (run: a2enmod ssl headers http2 && systemctl restart apache2)")
+	}
+	return nil
+}
+
+// NginxHTTP2On reports whether `nginx -v` output is 1.25.1 or newer.
+func NginxHTTP2On(versionOutput string) bool {
+	i := strings.Index(versionOutput, "nginx/")
+	if i < 0 {
+		return true
+	}
+	var a, b, c int
+	fmt.Sscanf(versionOutput[i+len("nginx/"):], "%d.%d.%d", &a, &b, &c)
+	return a > 1 || (a == 1 && (b > 25 || (b == 25 && c >= 1)))
 }

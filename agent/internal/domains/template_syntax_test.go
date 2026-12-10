@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // These tests feed the rendered vhosts to the real web server's parser when
@@ -14,11 +15,13 @@ import (
 
 func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
 	for _, php := range []string{"", "/run/php/php8.3-fpm-mycpanel-shop.sock"} {
-		apacheSyntax(t, php)
+		for _, tls := range []bool{false, true} {
+			apacheSyntax(t, php, tls)
+		}
 	}
 }
 
-func apacheSyntax(t *testing.T, phpSocket string) {
+func apacheSyntax(t *testing.T, phpSocket string, tls bool) {
 	bin, err := exec.LookPath("apache2")
 	if err != nil {
 		if _, e := os.Stat("/usr/sbin/apache2"); e != nil {
@@ -32,7 +35,16 @@ func apacheSyntax(t *testing.T, phpSocket string) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("apache", d)
-	conf, err := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket})
+	v := vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket, ACMEWebroot: d + "/acme"}
+	os.MkdirAll(d+"/acme/.well-known/acme-challenge", 0o755)
+	if tls {
+		// mod_ssl checks the files exist at config-test time
+		v.CertFile, v.KeyFile, v.HSTS = d+"/fullchain.pem", d+"/privkey.pem", true
+		if err := writeSelfSigned(v.CertFile, v.KeyFile, []string{"example.com"}, time.Now(), time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf, err := web.Render(v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +59,13 @@ func apacheSyntax(t *testing.T, phpSocket string) {
 		`LoadModule dir_module ` + mods + `/mod_dir.so`,
 		`LoadModule proxy_module ` + mods + `/mod_proxy.so`,
 		`LoadModule proxy_fcgi_module ` + mods + `/mod_proxy_fcgi.so`,
+		`LoadModule alias_module ` + mods + `/mod_alias.so`,
+		`LoadModule mime_module ` + mods + `/mod_mime.so`,
+		`LoadModule socache_shmcb_module ` + mods + `/mod_socache_shmcb.so`,
+		`LoadModule ssl_module ` + mods + `/mod_ssl.so`,
+		`LoadModule headers_module ` + mods + `/mod_headers.so`,
+		`LoadModule http2_module ` + mods + `/mod_http2.so`,
+		`Listen 127.0.0.1:18443`,
 		`LogFormat "%h %l %u %t \"%r\" %>s %b" combined`,
 		`Include "` + d + `/vhost.conf"`, ``,
 	}, "\n")
@@ -65,7 +84,9 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("nginx", d)
-	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock"})
+	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock",
+		ACMEWebroot: d + "/acme", CertFile: d + "/fullchain.pem", KeyFile: d + "/privkey.pem", HSTS: true})
+	writeSelfSigned(d+"/fullchain.pem", d+"/privkey.pem", []string{"example.com"}, time.Now(), time.Now().Add(time.Hour))
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
 	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)

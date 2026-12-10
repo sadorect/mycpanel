@@ -13,6 +13,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $system_user
  * @property string|null $php_version
  * @property string $web_dir
+ * @property bool $https
+ * @property bool $hsts
+ * @property \Illuminate\Support\Carbon|null $cert_expires_at
+ * @property string|null $cert_error
  * @property DomainStatus $status
  * @property string|null $last_error
  */
@@ -27,13 +31,30 @@ class Domain extends Model
 
     protected function casts(): array
     {
-        return ['status' => DomainStatus::class];
+        return ['status' => DomainStatus::class, 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime'];
     }
 
     /** Where the site's files are served from, as the owner sees it. */
     public function docRoot(): string
     {
         return '/home/'.$this->system_user.'/domains/'.$this->domain.'/public_html'.($this->web_dir !== '' ? '/'.$this->web_dir : '');
+    }
+
+    /** Days until the certificate expires (null without HTTPS). */
+    public function certDaysLeft(): ?int
+    {
+        return $this->https && $this->cert_expires_at ? (int) floor(now()->diffInDays($this->cert_expires_at, false)) : null;
+    }
+
+    /** green / amber (renewal is overdue: under 14 days) / red (failing or expired). */
+    public function certColor(): string
+    {
+        $days = $this->certDaysLeft();
+        if ($this->cert_error || ($days !== null && $days < 7)) {
+            return 'red';
+        }
+
+        return $days !== null && $days < 14 ? 'amber' : 'green';
     }
 
     public function owner(): BelongsTo

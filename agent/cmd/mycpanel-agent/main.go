@@ -4,13 +4,19 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
+	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"log"
+	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
@@ -33,6 +39,9 @@ func main() {
 	stateDir := flag.String("state-dir", "/var/lib/mycpanel", "where the agent records what it created")
 	webGroup := flag.String("web-group", "www-data", "group the web server runs as; it is given access to each site's PHP-FPM socket")
 	phpChildren := flag.Int("php-max-children", 5, "per-owner cap on concurrent PHP workers (pm.max_children)")
+	acmeEmail := flag.String("acme-email", "", "enable HTTPS (Let's Encrypt) for sites; contact address for the CA's expiry notices")
+	acmeDir := flag.String("acme-directory", certs.LetsEncrypt, "ACME directory URL (use Let's Encrypt staging for trials)")
+	acmeRoots := flag.String("acme-ca-roots", "", "TESTING: PEM file of extra roots trusted for the ACME server (e.g. a local Pebble)")
 	dbEngines := flag.String("databases", "", "enable database management for these servers: mysql, postgresql or both comma-separated (needs --webserver)")
 	mysqlSocket := flag.String("mysql-socket", "", "MySQL/MariaDB socket (default: the client's built-in default); the agent connects as root via socket auth")
 	pgHost := flag.String("pg-host", "", "PostgreSQL socket directory (default: the client's built-in default)")
@@ -103,11 +112,60 @@ func main() {
 		} else {
 			log.Printf("PHP-FPM versions: %s", strings.Join(php.List(), ", "))
 		}
+		if *webKind == "nginx" && *sandbox == "" {
+			out, _ := exec.Command("nginx", "-v").CombinedOutput()
+			web.HTTP2On = domains.NginxHTTP2On(string(out))
+		}
 		s.Domains = &domains.Manager{
 			Web: web, PHP: php, HomeBase: home, Users: users, Run: run,
 			StateDir: filepath.Join(state, "domains"), BackupDir: filepath.Join(state, "backups"),
 			LogrotateDir: filepath.Join(etc, "logrotate.d"),
 		}
+	}
+
+	if *acmeEmail != "" {
+		if s.Domains == nil {
+			log.Fatal("--acme-email needs --webserver")
+		}
+		state := *stateDir
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			state = filepath.Join(root, "var/lib/mycpanel")
+		}
+		cm := &certs.Manager{
+			DirectoryURL: *acmeDir, Email: *acmeEmail, Timeout: 3 * time.Minute,
+			StateDir: filepath.Join(state, "certs"),
+			// /var/lib/mycpanel is 0711: the web server may traverse it to this
+			// world-readable webroot but cannot list anything else.
+			Webroot: filepath.Join(state, "acme-webroot"),
+		}
+		if *acmeRoots != "" {
+			pemBytes, err := os.ReadFile(*acmeRoots)
+			if err != nil {
+				log.Fatal(err)
+			}
+			pool, _ := x509.SystemCertPool()
+			if pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				log.Fatalf("%s: no certificates", *acmeRoots)
+			}
+			cm.HTTPClient = &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+		}
+		if err := os.MkdirAll(state, 0o711); err != nil {
+			log.Fatal(err)
+		}
+		os.Chmod(state, 0o711)
+		if err := cm.EnsureDirs(); err != nil {
+			log.Fatal(err)
+		}
+		s.Domains.Certs = cm
+		if *sandbox != "" {
+			// development: every domain "points here", so no DNS is needed
+			s.Domains.Resolve = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+		}
+		log.Printf("HTTPS enabled via %s", *acmeDir)
 	}
 
 	if *dbEngines != "" {
@@ -180,6 +238,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if s.Domains != nil && s.Domains.Certs != nil {
+		go s.RenewCertificates(ctx, time.Minute, 12*time.Hour)
+	}
 	log.Printf("mycpanel-agent %s listening on %s", server.Version, *sock)
 	if err := s.Serve(ctx, *sock, 0o660, *gid); err != nil {
 		log.Fatal(err)
@@ -194,7 +255,7 @@ func simulated(ctx context.Context, name string, args ...string) ([]byte, error)
 		return []byte("active\n"), nil
 	}
 	if name == "apache2ctl" && len(args) == 1 && args[0] == "-M" {
-		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n"), nil
+		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n ssl_module (shared)\n headers_module (shared)\n http2_module (shared)\n"), nil
 	}
 	return nil, nil
 }

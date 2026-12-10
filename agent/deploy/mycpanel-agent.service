@@ -10,7 +10,11 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --allowed-uids 0,WEB_USER_UID \
   --webserver nginx \
   --web-group www-data \
-  --databases mysql,postgresql
+  --databases mysql,postgresql \
+  --acme-email admin@example.com
+# --acme-email enables HTTPS (Let's Encrypt). Port 80 must be reachable from
+# the internet for HTTP-01 challenges. Trial runs: add
+#   --acme-directory https://acme-staging-v02.api.letsencrypt.org/directory
 # --databases: list only the servers installed. The agent connects as MySQL
 # root via socket auth and runs psql/pg_dump as "postgres" (runuser), so no
 # database credentials are stored. Dumps go to the StateDirectory.
@@ -18,7 +22,9 @@ RuntimeDirectory=mycpanel
 RuntimeDirectoryMode=0750
 LogsDirectory=mycpanel
 StateDirectory=mycpanel
-StateDirectoryMode=0700
+# 0711: the web server may traverse to acme-webroot/ (world-readable) to
+# answer Let's Encrypt challenges; everything else inside is 0700.
+StateDirectoryMode=0711
 Restart=on-failure
 
 # Hardening. The filesystem is read-only except where domain management must

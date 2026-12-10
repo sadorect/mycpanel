@@ -21,6 +21,7 @@ type fakeHost struct {
 	fpmFails   bool
 	fpmStopped bool
 	noFcgi     bool // apache without mod_proxy_fcgi
+	noSSL      bool // apache without mod_ssl
 }
 
 func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -31,7 +32,11 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 		if f.noFcgi {
 			return []byte("Loaded Modules:\n core_module (static)\n mpm_event_module (shared)\n"), nil
 		}
-		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n"), nil
+		mods := "Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n headers_module (shared)\n"
+		if !f.noSSL {
+			mods += " ssl_module (shared)\n"
+		}
+		return []byte(mods), nil
 	case strings.HasPrefix(name, "php-fpm") && f.fpmFails:
 		return nil, &execx.ExitError{Err: errors.New("exit 78"), Stderr: "ERROR: [pool shop] pm.max_children must be a positive value"}
 	case strings.HasPrefix(call, "systemctl is-active") && strings.Contains(call, "-fpm") && f.fpmStopped:

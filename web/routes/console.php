@@ -9,3 +9,6 @@ Artisan::command('inspire', function () {
 
 // Remove audit entries older than mycpanel.audit.retention_days.
 \Illuminate\Support\Facades\Schedule::command('model:prune', ['--model' => [\App\Models\AuditLog::class]])->daily();
+
+// Certificate expiry / renewal errors from the agent (it renews by itself).
+\Illuminate\Support\Facades\Schedule::command('mycpanel:sync-certificates')->hourly();

@@ -25,7 +25,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 type ctxKey struct{}
 
@@ -102,7 +102,7 @@ func (s *Server) Handler() http.Handler {
 			if s.Domains == nil {
 				return nil, nil, errNotConfigured
 			}
-			l, err := s.Domains.List()
+			l, err := s.Domains.ListWithCerts()
 			return nil, l, err
 		})(w, r)
 	})
@@ -166,6 +166,17 @@ func (s *Server) Handler() http.Handler {
 			return spec, nil, errNotConfigured
 		}
 		res, err := s.Databases.Delete(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/domains/https", s.opFor(http.MethodPost, "domains.https", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.HTTPSSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Domains == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Domains.SetHTTPS(spec)
 		return spec, res, err
 	}))
 	mux.HandleFunc("/v1/php", s.op("php.versions", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
@@ -426,4 +437,26 @@ func ParseUIDs(s string) (map[int]bool, error) {
 		out[n] = true
 	}
 	return out, nil
+}
+
+// RenewCertificates runs certificate renewal now and then every interval
+// until ctx ends, recording each outcome in the audit log.
+func (s *Server) RenewCertificates(ctx context.Context, first, interval time.Duration) {
+	t := time.NewTimer(first)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		renewed, failed := s.Domains.RenewDue(time.Now())
+		for _, d := range renewed {
+			s.Audit.Log(audit.Entry{Op: "certs.renew", Args: map[string]string{"domain": d}, UID: -1, Result: "ok"})
+		}
+		for d, err := range failed {
+			s.Audit.Log(audit.Entry{Op: "certs.renew", Args: map[string]string{"domain": d}, UID: -1, Result: "error", Error: err.Error()})
+		}
+		t.Reset(interval)
+	}
 }

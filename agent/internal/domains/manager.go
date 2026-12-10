@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 )
@@ -33,7 +34,12 @@ type Manager struct {
 	UserInUse func(user string) ([]string, error)
 	Users     Users
 	Run       execx.Runner
-	Now       func() time.Time
+	// Certs is nil when HTTPS is not configured.
+	Certs CertIssuer
+	// Resolve looks up a host name (net.LookupHost if nil); used to check
+	// DNS before asking the CA, which rate-limits failures.
+	Resolve func(host string) ([]string, error)
+	Now     func() time.Time
 
 	mu sync.Mutex // one mutation at a time
 }
@@ -48,6 +54,17 @@ type Record struct {
 	PHP         string    `json:"php,omitempty"`
 	WebDir      string    `json:"web_dir,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+	HTTPS       *HTTPS    `json:"https,omitempty"`
+	// Cert is filled in for API listings only, from the installed file.
+	Cert *certs.Info `json:"cert,omitempty"`
+}
+
+// HTTPS is a site's TLS state.
+type HTTPS struct {
+	Names       []string   `json:"names"`
+	HSTS        bool       `json:"hsts"`
+	RenewError  string     `json:"renew_error,omitempty"`
+	RenewFailed *time.Time `json:"renew_failed_at,omitempty"`
 }
 
 type CreateSpec struct {
@@ -194,11 +211,23 @@ func (m *Manager) poolInUse(user, version, except string) (bool, error) {
 }
 
 func (m *Manager) render(domain, user, webDir, php string) (string, error) {
-	sock := ""
-	if php != "" {
-		sock = m.PHP.socket(m.PHP.Versions[php], user)
+	return m.renderRecord(Record{Domain: domain, User: user, WebDir: webDir, PHP: php})
+}
+
+// renderRecord renders the vhost for a site's complete desired state.
+func (m *Manager) renderRecord(r Record) (string, error) {
+	v := vhost{Domain: r.Domain, DocRoot: m.docRoot(r.Domain, r.User, r.WebDir), LogDir: m.logDir(r.Domain, r.User)}
+	if r.PHP != "" {
+		v.PHPSocket = m.PHP.socket(m.PHP.Versions[r.PHP], r.User)
 	}
-	return m.Web.Render(vhost{Domain: domain, DocRoot: m.docRoot(domain, user, webDir), LogDir: m.logDir(domain, user), PHPSocket: sock})
+	if m.Certs != nil {
+		v.ACMEWebroot = m.Certs.WebrootDir()
+		if r.HTTPS != nil {
+			v.CertFile, v.KeyFile = m.Certs.Paths(r.Domain)
+			v.HSTS = r.HTTPS.HSTS
+		}
+	}
+	return m.Web.Render(v)
 }
 
 // validatePHP checks the version is installed and the web server can serve it.
@@ -592,13 +621,13 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading current config: %w", err)
 	}
-	config, err := m.render(rec.Domain, rec.User, spec.WebDir, spec.PHP)
+	updated := *rec
+	updated.PHP, updated.WebDir, updated.DocRoot = spec.PHP, spec.WebDir, res.DocRoot
+	config, err := m.renderRecord(updated)
 	if err != nil {
 		return nil, err
 	}
 	res.Config = config
-	updated := *rec
-	updated.PHP, updated.WebDir, updated.DocRoot = spec.PHP, spec.WebDir, res.DocRoot
 
 	var steps []mutate.Step
 	if spec.PHP != "" && spec.PHP != rec.PHP {
@@ -708,6 +737,13 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 		Do:   func() error { return removeIfExists(m.recordPath(rec.Domain)) },
 		Undo: func() error { return m.saveRecord(*rec) },
 	})
+	if rec.HTTPS != nil && m.Certs != nil {
+		// Otherwise the renewal loop would keep asking the CA for a dead site.
+		steps = append(steps, mutate.Step{
+			Desc: "remove the TLS certificate for " + rec.Domain,
+			Do:   func() error { return m.Certs.Remove(rec.Domain) },
+		})
+	}
 
 	if spec.RemoveUser {
 		switch {
@@ -761,6 +797,7 @@ func (m *Manager) saveRecord(r Record) error {
 	if err := os.MkdirAll(m.StateDir, 0o700); err != nil {
 		return err
 	}
+	r.Cert = nil
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err

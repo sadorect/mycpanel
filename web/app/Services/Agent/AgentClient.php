@@ -84,6 +84,12 @@ class AgentClient
         return $this->post('/v1/domains/update', ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]);
     }
 
+    /** Enable/disable HTTPS (Let's Encrypt) for a site; issuing can take a minute. */
+    public function setHttps(string $domain, bool $enable, bool $hsts = false, bool $www = true, bool $dryRun = false): array
+    {
+        return $this->post('/v1/domains/https', ['domain' => $domain, 'enable' => $enable, 'hsts' => $hsts, 'www' => $www, 'dry_run' => $dryRun], $dryRun ? 60 : 300);
+    }
+
     /** @return list<string> installed PHP-FPM versions, oldest first */
     public function phpVersions(): array
     {

@@ -54,6 +54,7 @@ new #[Title('My sites')] class extends Component {
                 <flux:badge size="sm" :color="$site->status->color()">{{ $site->status->value }}</flux:badge>
             </div>
             <flux:text size="sm" class="mt-1">{{ __('Files: :path', ['path' => $site->docRoot()]) }}</flux:text>
+            <div class="mt-1">@include('partials.cert-badge', ['site' => $site])</div>
             <flux:text size="sm">{{ $site->php_version ? __('PHP :v (runs as :user)', ['v' => $site->php_version, 'user' => $site->system_user]) : __('Static site (no PHP)') }}</flux:text>
         </div>
     @empty

@@ -5,6 +5,7 @@ use App\Enums\DomainStatus;
 use App\Jobs\CreateDomain;
 use App\Jobs\DeleteDomain;
 use App\Jobs\UpdateDomain;
+use App\Jobs\ConfigureHttps;
 use App\Models\Domain;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
@@ -40,6 +41,13 @@ new #[Title('Domains')] class extends Component {
     public bool $removeUser = false;
     public string $confirmText = '';
     public ?array $deletePreview = null;
+
+    public ?int $httpsId = null;
+    public bool $httpsEnable = true;
+    public bool $httpsHsts = false;
+    public bool $httpsWww = true;
+    public ?array $httpsPreview = null;
+    public ?string $httpsError = null;
 
     public ?int $editingId = null;
     public string $editPhp = '';
@@ -275,6 +283,58 @@ new #[Title('Domains')] class extends Component {
         Flux::toast(variant: 'success', text: __('Updating :domain…', ['domain' => $domain->domain]));
     }
 
+    public function editHttps(int $id): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($id);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+        $this->httpsId = $id;
+        $this->httpsEnable = true;
+        $this->httpsHsts = $domain->hsts;
+        $this->httpsWww = true;
+        $this->reset('httpsPreview', 'httpsError');
+        Flux::modal('https-domain')->show();
+    }
+
+    public function updated($property): void
+    {
+        if (in_array($property, ['httpsEnable', 'httpsHsts', 'httpsWww'], true)) {
+            $this->httpsPreview = null;
+        }
+    }
+
+    public function previewHttps(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->httpsId);
+        $this->reset('httpsPreview', 'httpsError');
+        try {
+            $this->httpsPreview = app(AgentClient::class)->setHttps($domain->domain, $this->httpsEnable, $this->httpsHsts, $this->httpsWww, dryRun: true);
+        } catch (AgentException $e) {
+            report($e);
+            $this->httpsError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
+        }
+    }
+
+    public function applyHttps(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->httpsId);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+        abort_unless($this->httpsPreview !== null, 422, __('Preview the change first.'));
+        if (($this->httpsPreview['status'] ?? '') === 'unchanged') {
+            Flux::modal('https-domain')->close();
+
+            return;
+        }
+        $domain->forceFill(['status' => DomainStatus::Updating, 'last_error' => null])->save();
+        AuditLogger::record('domain.https_requested', $domain->owner, ['domain' => $domain->domain, 'enable' => $this->httpsEnable, 'hsts' => $this->httpsHsts]);
+        ConfigureHttps::dispatch($domain->id, $this->httpsEnable, $this->httpsHsts, $this->httpsWww, Auth::id());
+        $this->reset('httpsId', 'httpsPreview', 'httpsError');
+        Flux::modal('https-domain')->close();
+        Flux::toast(variant: 'success', text: __('Configuring HTTPS for :domain…', ['domain' => $domain->domain]));
+    }
+
     public function confirmDelete(int $id): void
     {
         $this->authorizeAdmin();
@@ -342,6 +402,7 @@ new #[Title('Domains')] class extends Component {
             'busy' => $domains->getCollection()->contains(fn ($d) => $d->status->isBusy()),
             'deleting' => $this->deletingId ? Domain::find($this->deletingId) : null,
             'editing' => $this->editingId ? Domain::find($this->editingId) : null,
+            'httpsDomain' => $this->httpsId ? Domain::find($this->httpsId) : null,
             'phpVersions' => $this->phpVersions(),
         ];
     }
@@ -410,6 +471,7 @@ new #[Title('Domains')] class extends Component {
             <flux:table.column>{{ __('Owner') }}</flux:table.column>
             <flux:table.column>{{ __('System user') }}</flux:table.column>
             <flux:table.column>{{ __('PHP') }}</flux:table.column>
+            <flux:table.column>{{ __('HTTPS') }}</flux:table.column>
             <flux:table.column>{{ __('Status') }}</flux:table.column>
             <flux:table.column></flux:table.column>
         </flux:table.columns>
@@ -426,6 +488,9 @@ new #[Title('Domains')] class extends Component {
                         @endif
                     </flux:table.cell>
                     <flux:table.cell>
+                        @include('partials.cert-badge', ['site' => $d])
+                    </flux:table.cell>
+                    <flux:table.cell>
                         <flux:badge size="sm" :color="$d->status->color()">{{ $d->status->value }}</flux:badge>
                         @if ($d->last_error)
                             <details class="mt-1 max-w-md text-xs text-red-600">
@@ -437,6 +502,7 @@ new #[Title('Domains')] class extends Component {
                     <flux:table.cell>
                         @if ($d->status === \App\Enums\DomainStatus::Active)
                             <flux:button size="sm" wire:click="editSettings({{ $d->id }})">{{ __('Settings') }}</flux:button>
+                            <flux:button size="sm" wire:click="editHttps({{ $d->id }})">{{ __('HTTPS') }}</flux:button>
                             <flux:button size="sm" variant="danger" wire:click="confirmDelete({{ $d->id }})">{{ __('Delete') }}</flux:button>
                         @elseif ($d->status === \App\Enums\DomainStatus::Failed)
                             <flux:button size="sm" wire:click="retry({{ $d->id }})">{{ __('Retry') }}</flux:button>
@@ -446,7 +512,7 @@ new #[Title('Domains')] class extends Component {
                 </flux:table.row>
             @empty
                 <flux:table.row>
-                    <flux:table.cell colspan="6" class="text-center text-zinc-500">{{ __('No domains yet.') }}</flux:table.cell>
+                    <flux:table.cell colspan="7" class="text-center text-zinc-500">{{ __('No domains yet.') }}</flux:table.cell>
                 </flux:table.row>
             @endforelse
         </flux:table.rows>
@@ -490,6 +556,49 @@ new #[Title('Domains')] class extends Component {
                     <flux:button type="submit">{{ __('Preview') }}</flux:button>
                     @if ($editPreview)
                         <flux:button wire:click="applyUpdate" variant="primary">{{ __('Apply') }}</flux:button>
+                    @endif
+                </div>
+            </form>
+        @endif
+    </flux:modal>
+
+    <flux:modal name="https-domain" class="max-w-2xl">
+        @if ($httpsDomain)
+            <form wire:submit="previewHttps" class="space-y-4">
+                <flux:heading size="lg">{{ __('HTTPS for :domain', ['domain' => $httpsDomain->domain]) }}</flux:heading>
+                <flux:text>{{ __("A free Let's Encrypt certificate, renewed automatically. The domain must already point at this server and port 80 must be reachable.") }}</flux:text>
+                <flux:switch wire:model.live="httpsEnable" :label="__('HTTPS enabled (HTTP redirects to HTTPS)')" />
+                @if ($httpsEnable)
+                    <flux:checkbox wire:model.live="httpsWww" :label="__('Also cover www.:domain (if it resolves)', ['domain' => $httpsDomain->domain])" />
+                    <flux:checkbox wire:model.live="httpsHsts" :label="__('HSTS: tell browsers to use HTTPS only, for two years')"
+                        :description="__('Hard to undo: browsers will refuse plain HTTP for this domain until it expires. Enable once HTTPS works.')" />
+                @endif
+                @if ($httpsError)
+                    <flux:callout variant="danger" icon="exclamation-triangle" :heading="__('The agent refused this change')">
+                        <pre class="whitespace-pre-wrap text-xs">{{ $httpsError }}</pre>
+                    </flux:callout>
+                @endif
+                @if ($httpsPreview)
+                    <div class="space-y-2" data-test="https-preview">
+                        @if (($httpsPreview['status'] ?? '') === 'unchanged')
+                            <flux:text>{{ __('Nothing to change.') }}</flux:text>
+                        @else
+                            <ol class="list-decimal space-y-1 ps-6 text-sm">
+                                @foreach ($httpsPreview['steps'] ?? [] as $step)
+                                    <li>{{ $step }}</li>
+                                @endforeach
+                            </ol>
+                        @endif
+                        @foreach ($httpsPreview['notes'] ?? [] as $note)
+                            <flux:text class="text-amber-600">{{ $note }}</flux:text>
+                        @endforeach
+                    </div>
+                @endif
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                    <flux:button type="submit">{{ __('Preview') }}</flux:button>
+                    @if ($httpsPreview)
+                        <flux:button wire:click="applyHttps" variant="primary">{{ __('Apply') }}</flux:button>
                     @endif
                 </div>
             </form>

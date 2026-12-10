@@ -40,6 +40,10 @@ AGENT_SOCKET=/tmp/a.sock php8.5 artisan serve            # agent running separat
 
 Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in production). Agent 4xx answers (invalid, conflict, config rejected) fail the job immediately with the reason shown on the page; agent downtime is retried. One system account never holds two owners' sites.
 
+## HTTPS
+
+**HTTPS** on a live site (in `/admin/domains`) previews and then queues a `ConfigureHttps` job: the agent checks DNS, gets a Let's Encrypt certificate and switches the site to HTTPS with HTTP redirecting. HSTS is opt-in. The agent renews certificates itself; run the scheduler (`php8.5 artisan schedule:work`, or `schedule:run` from cron every minute) so the hourly `mycpanel:sync-certificates` shows expiry and renewal problems on the domains page and "My sites".
+
 ## Databases
 
 `/admin/databases`: pick a server (only configured and reachable ones are offered), a hosting account (the system user of an active site) and a name; the database and its login are both called `<account>_<name>`. **Preview**, then **Create**: the generated password is shown once and stored nowhere, not even in Laravel. **Reset password** (admins, and owners on `/sites` for their own databases) asks for the account password if it was not confirmed recently. **Delete** asks for the name to be typed; a `DeleteDatabase` job (needs the queue worker) dumps the database on the server first, then drops it.
