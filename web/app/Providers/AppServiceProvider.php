@@ -6,11 +6,12 @@ use App\Audit\AuthEventSubscriber;
 use App\Audit\UserObserver;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
-use Illuminate\Support\Facades\Event;
+use App\Support\UploadLimit;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
 
@@ -37,7 +38,7 @@ class AppServiceProvider extends ServiceProvider
 
         // file manager uploads: Livewire's temporary uploads follow our limit
         config([
-            'livewire.temporary_file_upload.rules' => ['required', 'file', 'max:'.(config('mycpanel.files.max_upload_mb') * 1024)],
+            'livewire.temporary_file_upload.rules' => ['required', 'file', 'max:'.UploadLimit::fileKb()],
             'livewire.temporary_file_upload.max_upload_time' => 30,
         ]);
 

@@ -290,10 +290,11 @@ new #[Title('Files')] class extends Component {
         $this->reset('pending', 'pendingLabel');
     }
 
-    public function upload(): void
+    // not upload(): $wire.upload is Livewire's own file-upload helper in the browser
+    public function uploadFiles(): void
     {
         $this->authorizeAccount();
-        $this->validate(['uploads' => ['required', 'array', 'max:50'], 'uploads.*' => ['file', 'max:'.(config('mycpanel.files.max_upload_mb') * 1024)]]);
+        $this->validate(['uploads' => ['required', 'array', 'max:50'], 'uploads.*' => ['file', 'max:'.\App\Support\UploadLimit::fileKb()]]);
         $this->error = null;
         $client = app(AgentClient::class);
         $done = 0;
@@ -356,7 +357,7 @@ new #[Title('Files')] class extends Component {
             'agentError' => $agentError,
             'crumbs' => $crumbs,
             'maxEdit' => config('mycpanel.files.max_edit_bytes'),
-            'maxUploadMb' => config('mycpanel.files.max_upload_mb'),
+            'maxUploadMb' => \App\Support\UploadLimit::fileMb(),
         ];
     }
 };
@@ -526,10 +527,14 @@ new #[Title('Files')] class extends Component {
     </flux:modal>
 
     <flux:modal name="file-upload" class="max-w-lg">
-        <form wire:submit="upload" class="space-y-4">
+        <form wire:submit="uploadFiles" class="space-y-4">
             <flux:heading size="lg">{{ __('Upload into :p', ['p' => $path]) }}</flux:heading>
-            <flux:input type="file" wire:model="uploads" multiple :label="__('Files (up to :n MB each)', ['n' => $maxUploadMb])" />
-            <div wire:loading wire:target="uploads" class="text-sm text-zinc-500">{{ __('Uploading…') }}</div>
+            <x-upload-guard>
+                <flux:input type="file" wire:model="uploads" multiple :label="__('Files (up to :n MB each)', ['n' => $maxUploadMb])" />
+            </x-upload-guard>
+            @if (auth()->user()->isAdmin() && \App\Support\UploadLimit::phpLimitsTooLow())
+                <flux:text size="sm" class="text-amber-700 dark:text-amber-400" data-test="php-limit">{{ \App\Support\UploadLimit::phpNote() }}</flux:text>
+            @endif
             <flux:error name="uploads" />
             <flux:error name="uploads.*" />
             <flux:checkbox wire:model="uploadOverwrite" :label="__('Replace files with the same name')" />

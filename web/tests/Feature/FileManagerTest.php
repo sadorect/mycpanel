@@ -166,7 +166,7 @@ class FileManagerTest extends TestCase
 
         Livewire::actingAs($owner)->test('pages::files')->call('open', '/domains')
             ->set('uploads', [UploadedFile::fake()->createWithContent('logo.png', 'PNGDATA')])
-            ->set('uploadOverwrite', true)->call('upload')->assertHasNoErrors();
+            ->set('uploadOverwrite', true)->call('uploadFiles')->assertHasNoErrors();
 
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/v1/files/write?') && str_contains($r->url(), 'path=%2Fdomains%2Flogo.png') && str_contains($r->url(), 'overwrite=1') && $r->body() === 'PNGDATA');
         $this->assertSame(1, AuditLog::where('event', 'files.uploaded')->count());

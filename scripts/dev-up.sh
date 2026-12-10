@@ -78,6 +78,12 @@ for _ in $(seq 20); do [ -S "$STATE/agent.sock" ] && break; sleep 0.5; done
 # --- Laravel: web server, queue worker (domain/HTTPS jobs), scheduler
 cd "$ROOT/web"
 export AGENT_SOCKET="$STATE/agent.sock" APP_URL="http://localhost:$PORT"
+# PHP's own upload limits (2 MB by default) must allow FILES_MAX_UPLOAD_MB;
+# artisan serve's child PHP inherits this extra ini directory
+UPLOAD_MB="$(grep -E '^FILES_MAX_UPLOAD_MB=' .env | cut -d= -f2 || true)"; UPLOAD_MB="${UPLOAD_MB:-512}"
+mkdir -p "$STATE/php"
+printf 'upload_max_filesize = %sM\npost_max_size = %sM\nmax_file_uploads = 50\n' "$UPLOAD_MB" "$((UPLOAD_MB + 16))" > "$STATE/php/99-mycpanel-dev.ini"
+export PHP_INI_SCAN_DIR=":$STATE/php"
 php8.5 artisan serve --host=127.0.0.1 --port="$PORT" > "$STATE/web.log" 2>&1 & pids+=($!)
 php8.5 artisan queue:work --tries=3 > "$STATE/queue.log" 2>&1 & pids+=($!)
 # backups and restores: their own worker, so a long backup never holds up site changes
