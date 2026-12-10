@@ -28,7 +28,14 @@ type Policy struct {
 	Note     string `json:"note,omitempty"`
 }
 
-var phpFPMRe = regexp.MustCompile(`^php([0-9]\.[0-9]{1,2})-fpm$`)
+var (
+	phpFPMRe     = regexp.MustCompile(`^php([0-9]\.[0-9]{1,2})-fpm$`)
+	accountFPMRe = regexp.MustCompile(`^mycpanel-php([0-9]\.[0-9]{1,2})@([a-z][a-z0-9]{2,15})$`)
+)
+
+// AccountFPMConfDir is where the accounts' PHP-FPM masters are configured
+// (each tested before a start, restart or reload).
+var AccountFPMConfDir = "/etc/mycpanel/php-fpm"
 
 // PolicyFor is the built-in policy. SSH may only be reloaded after sshd -t:
 // stopping or restarting it is how an administrator locks themselves out.
@@ -47,6 +54,9 @@ func PolicyFor(unit string) Policy {
 	case phpFPMRe.MatchString(unit):
 		v := phpFPMRe.FindStringSubmatch(unit)[1]
 		return Policy{Actions: all, Test: []string{"php-fpm" + v, "-t"}, Critical: true}
+	case accountFPMRe.MatchString(unit):
+		m := accountFPMRe.FindStringSubmatch(unit)
+		return Policy{Actions: all, Test: []string{"php-fpm" + m[1], "-t", "-y", AccountFPMConfDir + "/" + m[1] + "/" + m[2] + ".conf"}, Critical: true}
 	case unit == "mysql" || unit == "mariadb" || unit == "postgresql" || strings.HasPrefix(unit, "postgresql@"):
 		return Policy{Actions: all, Critical: true}
 	}
@@ -78,7 +88,7 @@ type Detail struct {
 
 // Show reads one unit's properties from systemctl show.
 func (m *Manager) Show(name string) (*Detail, error) {
-	if !m.Allowed[name] {
+	if !m.allowed(name) {
 		return nil, ErrNotAllowed
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -159,7 +169,7 @@ var actMu sync.Mutex
 // first, then systemctl, then a check that the unit reached the expected
 // state (a restart that leaves it failed is reported with its journal).
 func (m *Manager) Act(spec ActionSpec) (*ActionResult, error) {
-	if !m.Allowed[spec.Name] {
+	if !m.allowed(spec.Name) {
 		return nil, ErrNotAllowed
 	}
 	if !actions[spec.Action] {

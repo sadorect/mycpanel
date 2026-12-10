@@ -22,6 +22,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
+	"github.com/sadorect/mycpanel/agent/internal/limits"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
@@ -29,7 +30,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.10.0"
+const Version = "0.11.0"
 
 type ctxKey struct{}
 
@@ -46,6 +47,8 @@ type Server struct {
 	Cron *cron.Manager
 	// Backups is nil when backups are disabled.
 	Backups *backup.Manager
+	// Limits is nil when resource limits are disabled.
+	Limits *limits.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -245,6 +248,50 @@ func (s *Server) Handler() http.Handler {
 			return nil, map[string]any{"jobs": jobs}, err
 		})(w, r)
 	})
+	mux.HandleFunc("/v1/limits", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.opFor(http.MethodPost, "limits.set", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+				var spec limits.SetSpec
+				if err := decodeJSON(w, r, &spec); err != nil {
+					return nil, nil, err
+				}
+				if s.Limits == nil {
+					return spec, nil, errNotConfigured
+				}
+				res, err := s.Limits.Set(spec)
+				return spec, res, err
+			})(w, r)
+			return
+		}
+		s.op("limits.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			if s.Limits == nil {
+				return nil, nil, errNotConfigured
+			}
+			rep, err := s.Limits.Report(r.URL.Query().Get("user"))
+			return nil, rep, err
+		})(w, r)
+	})
+	mux.HandleFunc("/v1/limits/defaults", s.opFor(http.MethodPost, "limits.defaults", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec struct {
+			Limits limits.Limits `json:"limits"`
+			DryRun bool          `json:"dry_run"`
+		}
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Limits == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Limits.SetDefaults(spec.Limits, spec.DryRun)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/limits/scan", s.opFor(http.MethodPost, "limits.scan", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if s.Limits == nil {
+			return nil, nil, errNotConfigured
+		}
+		go s.Limits.Scan()
+		return nil, map[string]string{"status": "started"}, nil
+	}))
 	mux.HandleFunc("/v1/sftp", s.op("sftp.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		if s.SFTP == nil {
 			return nil, nil, errNotConfigured

@@ -38,6 +38,9 @@ type Manager struct {
 	BeforeUserRemove func(user string) error
 	// UserRemoved cleans up after an account is deleted (e.g. its SFTP keys).
 	UserRemoved func(user string) error
+	// UserCreated runs right after a new account is created (e.g. to give
+	// it the default resource limits); undone with UserRemoved.
+	UserCreated func(user string) error
 	Users       Users
 	Run         execx.Runner
 	// Certs is nil when HTTPS is not configured.
@@ -250,8 +253,29 @@ func (m *Manager) validatePHP(version string) (PHPVersion, error) {
 // poolSteps writes (or rewrites) the site's PHP-FPM pool for r.PHP, tests
 // FPM and reloads it. An existing file not written for this site is refused.
 func (m *Manager) poolSteps(r Record, res *Result) ([]mutate.Step, error) {
+	steps, err := m.poolFileSteps(r, res)
+	if err != nil || steps == nil {
+		return steps, err
+	}
 	v := m.PHP.Versions[r.PHP]
-	file := m.PHP.poolFile(v, r.Domain)
+	unit := FPMUnit(v.Version, r.User)
+	return append(steps,
+		mutate.Step{
+			Desc: "test " + r.User + "'s PHP " + v.Version + " FPM configuration (" + v.TestCmd[0] + " -t -y " + m.PHP.masterFile(v, r.User) + ")",
+			Do:   func() error { return m.testAccountFPM(v, r.User) },
+		},
+		mutate.Step{
+			Desc: "reload (or start) " + unit + " so the pool's socket exists",
+			Do:   func() error { return m.applyAccountFPM(v, r.User) },
+		},
+	), nil
+}
+
+// poolFileSteps writes the files of a site's pool (template unit, the
+// account's master, the pool) without testing or reloading anything.
+func (m *Manager) poolFileSteps(r Record, res *Result) ([]mutate.Step, error) {
+	v := m.PHP.Versions[r.PHP]
+	file := m.PHP.poolFile(v, r.User, r.Domain)
 	home := m.home(r.User)
 	cfg, err := m.PHP.renderPool(v, r.Domain, r.User, home, m.logDir(r.Domain, r.User), r.Settings())
 	if err != nil {
@@ -269,7 +293,8 @@ func (m *Manager) poolSteps(r Record, res *Result) ([]mutate.Step, error) {
 	if readErr == nil {
 		verb = "rewrite"
 	}
-	return []mutate.Step{
+	unit := FPMUnit(v.Version, r.User)
+	steps := []mutate.Step{
 		{
 			Desc: "create " + home + "/tmp (private) and " + home + "/logs for PHP",
 			Do: func() error {
@@ -287,39 +312,38 @@ func (m *Manager) poolSteps(r Record, res *Result) ([]mutate.Step, error) {
 				return nil
 			},
 		},
-		{
-			Desc: verb + " PHP " + v.Version + " FPM pool " + file + " (runs as " + r.User + "; " + describeSettings(r.Settings(), m.PHP.MaxChildren) + ")",
-			Do:   func() error { return writeAtomic(file, []byte(cfg), 0o644) },
-			// Removing the file is not enough: FPM keeps the pool until reloaded.
-			Undo: func() error {
-				var err error
-				if readErr == nil {
-					err = writeAtomic(file, old, 0o644)
-				} else {
-					err = removeIfExists(file)
-				}
-				if err != nil {
-					return err
-				}
-				_, err = reloadFPM(m.Run, v)
+	}
+	steps = append(steps, m.templateSteps(v)...)
+	steps = append(steps, m.masterSteps(v, r.User)...)
+	steps = append(steps, mutate.Step{
+		Desc: verb + " PHP " + v.Version + " FPM pool " + file + " (runs as " + r.User + "; " + describeSettings(r.Settings(), m.PHP.MaxChildren) + ")",
+		Do: func() error {
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 				return err
-			},
+			}
+			return writeAtomic(file, []byte(cfg), 0o644)
 		},
-		{
-			Desc: "test the PHP " + v.Version + " FPM configuration (" + joinCmd(v.TestCmd) + ")",
-			Do:   func() error { return testFPM(m.Run, v) },
-		},
-		{
-			Desc: "reload " + v.Service + " so the pool's socket exists",
-			Do: func() error {
-				running, err := reloadFPM(m.Run, v)
-				if err == nil && !running {
-					res.Notes = append(res.Notes, "WARNING: "+v.Service+" is not running, so PHP pages will fail until it is started (systemctl start "+v.Service+")")
-				}
+		// Removing the file is not enough: FPM keeps the pool until reloaded.
+		Undo: func() error {
+			var err error
+			if readErr == nil {
+				err = writeAtomic(file, old, 0o644)
+			} else {
+				err = removeIfExists(file)
+			}
+			if err != nil {
 				return err
-			},
+			}
+			if m.unitActive(unit) {
+				if readErr != nil && !m.otherPools(v, r.User, r.Domain) {
+					return m.systemctl("disable", "--now", "--", unit)
+				}
+				return m.systemctl("reload", "--", unit)
+			}
+			return nil
 		},
-	}, nil
+	})
+	return steps, nil
 }
 
 func describeSettings(s PHPSettings, defChildren int) string {
@@ -330,8 +354,9 @@ func describeSettings(s PHPSettings, defChildren int) string {
 	return fmt.Sprintf("memory %d MB, uploads %d MB, %d s, %d workers", s.MemoryMB, s.UploadMB, s.MaxExecSec, children)
 }
 
-// poolRemoveSteps removes the site's pool for version.
-func (m *Manager) poolRemoveSteps(domain, version string, res *Result) ([]mutate.Step, error) {
+// poolRemoveSteps removes the site's pool for version; the account's
+// master stops with its last pool.
+func (m *Manager) poolRemoveSteps(domain, user, version string, res *Result) ([]mutate.Step, error) {
 	if version == "" {
 		return nil, nil
 	}
@@ -344,7 +369,7 @@ func (m *Manager) poolRemoveSteps(domain, version string, res *Result) ([]mutate
 		res.Notes = append(res.Notes, "PHP "+version+" is no longer installed; nothing to clean up for it")
 		return nil, nil
 	}
-	file := m.PHP.poolFile(v, domain)
+	file := m.PHP.poolFile(v, user, domain)
 	old, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -352,17 +377,29 @@ func (m *Manager) poolRemoveSteps(domain, version string, res *Result) ([]mutate
 	if err != nil {
 		return nil, err
 	}
-	return []mutate.Step{
-		{
-			Desc: "remove PHP " + version + " FPM pool " + file,
-			Do:   func() error { return removeIfExists(file) },
-			Undo: func() error { return writeAtomic(file, old, 0o644) },
+	unit := FPMUnit(v.Version, user)
+	steps := []mutate.Step{{
+		Desc: "remove PHP " + version + " FPM pool " + file,
+		Do:   func() error { return removeIfExists(file) },
+		Undo: func() error {
+			if err := writeAtomic(file, old, 0o644); err != nil {
+				return err
+			}
+			return m.applyAccountFPM(v, user)
 		},
-		{
-			Desc: "reload " + v.Service + " to stop the pool's workers",
-			Do:   func() error { _, err := reloadFPM(m.Run, v); return err },
+	}}
+	if !m.otherPools(v, user, domain) {
+		return append(steps, m.stopMasterSteps(v, user)...), nil
+	}
+	return append(steps, mutate.Step{
+		Desc: "reload " + unit + " to stop the pool's workers",
+		Do: func() error {
+			if !m.unitActive(unit) {
+				return nil
+			}
+			return m.systemctl("reload", "--", unit)
 		},
-	}, nil
+	}), nil
 }
 
 // docRootSteps creates the web directory chain under public_html if missing,
@@ -497,6 +534,18 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 			Do:   func() error { return m.Users.Create(spec.User, home) },
 			Undo: func() error { return m.Users.Delete(spec.User, true) },
 		})
+		if m.UserCreated != nil {
+			steps = append(steps, mutate.Step{
+				Desc: "give " + spec.User + " the default resource limits",
+				Do:   func() error { return m.UserCreated(spec.User) },
+				Undo: func() error {
+					if m.UserRemoved != nil {
+						return m.UserRemoved(spec.User)
+					}
+					return nil
+				},
+			})
+		}
 	}
 	idxName, idxBody := placeholder(spec.Domain, spec.PHP)
 	steps = append(steps,
@@ -708,7 +757,7 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 		},
 	)
 	if rec.PHP != spec.PHP {
-		rs, err := m.poolRemoveSteps(rec.Domain, rec.PHP, res)
+		rs, err := m.poolRemoveSteps(rec.Domain, rec.User, rec.PHP, res)
 		if err != nil {
 			return nil, err
 		}
@@ -773,7 +822,7 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 		m.webReloadStep(nil),
 	}
 	// The pool goes before the account: userdel refuses while FPM workers run as the user.
-	rs, err := m.poolRemoveSteps(rec.Domain, rec.PHP, res)
+	rs, err := m.poolRemoveSteps(rec.Domain, rec.User, rec.PHP, res)
 	if err != nil {
 		return nil, err
 	}

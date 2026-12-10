@@ -21,7 +21,10 @@ var ExecRunner Runner = execx.Exec
 
 type Manager struct {
 	Allowed map[string]bool
-	Run     Runner
+	// Extra lists units allowed besides Allowed, looked up on each call
+	// (units that come and go while the agent runs).
+	Extra func() []string
+	Run   Runner
 	// JournalTimeout bounds one journalctl call; zero means DefaultJournalTimeout.
 	JournalTimeout time.Duration
 	// Impact describes what stopping/restarting a unit affects (sites,
@@ -44,6 +47,21 @@ func (m *Manager) Allow(name string) {
 	}
 }
 
+// allowed reports whether name may be queried or controlled.
+func (m *Manager) allowed(name string) bool {
+	if m.Allowed[name] {
+		return true
+	}
+	if m.Extra != nil && name != "mycpanel-agent" {
+		for _, e := range m.Extra() {
+			if e == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type Status struct {
 	Name   string `json:"name"`
 	Active string `json:"active"` // active, inactive, failed, unknown...
@@ -52,7 +70,7 @@ type Status struct {
 // Status returns systemctl is-active output. A non-zero exit from systemctl
 // is normal for inactive units, so only the text is used.
 func (m *Manager) Status(name string) (*Status, error) {
-	if !m.Allowed[name] {
+	if !m.allowed(name) {
 		return nil, ErrNotAllowed
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

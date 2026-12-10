@@ -27,7 +27,7 @@ func (m *Manager) MigrateLegacyPools() (*Result, error) {
 	legacy := map[string]bool{}
 	for _, r := range recs {
 		v, ok := m.PHP.Versions[r.PHP]
-		if r.PHP == "" || !ok || fileExists(m.PHP.poolFile(v, r.Domain)) {
+		if r.PHP == "" || !ok || fileExists(m.PHP.poolFile(v, r.User, r.Domain)) || fileExists(m.PHP.distroPoolFile(v, r.Domain)) {
 			continue
 		}
 		ps, err := m.poolSteps(r, res)

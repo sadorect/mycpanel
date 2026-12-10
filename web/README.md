@@ -54,6 +54,10 @@ Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in produc
 
 Backups and restores run on their own queue so they never hold up site changes. They need a dedicated worker, `php8.5 artisan queue:work backups --queue=backups --timeout=22000` (`web/deploy/mycpanel-queue-backups.service`), plus the scheduler. The agent needs `--backups`.
 
+## Resource limits
+
+`/admin/limits` sets CPU (100% = one core), memory, process and disk limits per hosting account, or the defaults that accounts follow unless given their own (0 = no limit). Each change shows the agent's plan first. They cover the account's PHP, cron jobs and SSH/SFTP sessions; disk limits are enforced only when the home filesystem has user quotas on (the page says so otherwise, with the fix). Owners see their usage against the limits on **My sites**. The agent needs `--limits`.
+
 ## HTTPS
 
 **HTTPS** on a live site (in `/admin/domains`) previews and then queues a `ConfigureHttps` job: the agent checks DNS, gets a Let's Encrypt certificate and switches the site to HTTPS with HTTP redirecting. HSTS is opt-in. The agent renews certificates itself; run the scheduler (`php8.5 artisan schedule:work`, or `schedule:run` from cron every minute) so the hourly `mycpanel:sync-certificates` shows expiry and renewal problems on the domains page and "My sites".

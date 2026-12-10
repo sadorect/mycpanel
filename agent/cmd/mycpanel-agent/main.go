@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"github.com/sadorect/mycpanel/agent/internal/backup"
 	"github.com/sadorect/mycpanel/agent/internal/certs"
+	"hash/crc32"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
+	"github.com/sadorect/mycpanel/agent/internal/limits"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/server"
 	"github.com/sadorect/mycpanel/agent/internal/services"
@@ -57,6 +61,7 @@ func main() {
 	sftpPasswords := flag.Bool("sftp-passwords", true, "allow password logins for SFTP users (keys always work)")
 	sshService := flag.String("ssh-service", "ssh", "systemd unit of the SSH server (ssh on Debian/Ubuntu, sshd elsewhere)")
 	cronOn := flag.Bool("cron", false, "enable per-owner cron jobs (needs --webserver)")
+	limitsOn := flag.Bool("limits", false, "enable per-account CPU, memory, process and disk limits (needs --webserver)")
 	backupsOn := flag.Bool("backups", false, "enable site backups and restores, locally and to S3 (needs --webserver)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
@@ -99,8 +104,9 @@ func main() {
 			run = simulated
 			log.Printf("SANDBOX MODE: nothing outside %s is changed; privileged commands are simulated", root)
 		}
-		if !filepath.IsAbs(home) || filepath.Clean(home) != home {
-			log.Fatalf("--home-base must be a clean absolute path, got %q", home)
+		if !filepath.IsAbs(home) || filepath.Clean(home) != home || strings.ContainsAny(home, "%'\" \t\n\\") {
+			// it appears in generated cron lines, where % means newline
+			log.Fatalf("--home-base must be a clean absolute path without spaces, quotes or %%, got %q", home)
 		}
 		web, err := domains.NewWebServer(*webKind, etc)
 		if err != nil {
@@ -116,7 +122,8 @@ func main() {
 		if *phpChildren < 1 || *phpChildren > 200 {
 			log.Fatalf("--php-max-children must be 1-200, got %d", *phpChildren)
 		}
-		php := &domains.PHP{Versions: domains.DetectPHP(etc), SocketDir: filepath.Join(run_, "php"), WebGroup: *webGroup, MaxChildren: *phpChildren}
+		php := &domains.PHP{Versions: domains.DetectPHP(etc), SocketDir: filepath.Join(run_, "php"), WebGroup: *webGroup, MaxChildren: *phpChildren,
+			ConfDir: filepath.Join(etc, "mycpanel", "php-fpm"), UnitDir: filepath.Join(etc, "systemd", "system"), BinDir: "/usr/sbin"}
 		if len(php.Versions) == 0 {
 			log.Printf("no PHP-FPM found under %s/php: PHP sites are unavailable until it is installed (and the agent restarted)", etc)
 		} else {
@@ -135,6 +142,11 @@ func main() {
 			log.Printf("moving sites to per-site PHP pools FAILED (old layout restored, sites keep working): %v", err)
 		} else if res != nil {
 			log.Printf("moved PHP sites to per-site pools: %s", strings.Join(res.Steps, "; "))
+		}
+		if res, err := s.Domains.MigrateToAccountMasters(); err != nil {
+			log.Printf("moving PHP pools to per-account masters FAILED (old layout restored, sites keep working): %v", err)
+		} else if res != nil {
+			log.Printf("moved PHP pools to per-account masters: %s", strings.Join(res.Steps, "; "))
 		}
 	}
 
@@ -299,7 +311,7 @@ func main() {
 				return out, err
 			},
 		}
-		dm.UserRemoved = s.SFTP.Forget
+		dm.UserRemoved = chain(dm.UserRemoved, s.SFTP.Forget)
 		log.Printf("SFTP enabled for members of %s", *sftpGroup)
 	}
 
@@ -307,21 +319,35 @@ func main() {
 		if s.Domains == nil {
 			log.Fatal("--cron needs --webserver: cron jobs belong to the system users of mycpanel sites")
 		}
-		state := *stateDir
+		state, etc, lib := *stateDir, "/etc", "/var/lib/mycpanel"
 		var run execx.Runner = execx.Exec
 		var runIn execx.RunnerIn = execx.ExecIn
+		chgrp := func(path, name string) error {
+			g, err := user.LookupGroup(name)
+			if err != nil {
+				return err
+			}
+			gid, _ := strconv.Atoi(g.Gid)
+			return os.Chown(path, 0, gid)
+		}
 		if *sandbox != "" {
 			root, _ := filepath.Abs(*sandbox)
-			state = filepath.Join(root, "var/lib/mycpanel")
+			state, etc, lib = filepath.Join(root, "var/lib/mycpanel"), filepath.Join(root, "etc"), filepath.Join(root, "var/lib/mycpanel")
 			run = simulated
 			runIn = func(ctx context.Context, _ string, name string, args ...string) ([]byte, error) {
 				return simulated(ctx, name, args...)
 			}
-		} else if _, err := exec.LookPath("crontab"); err != nil {
-			log.Fatal("--cron: crontab not found (install cron)")
+			chgrp = nil
+		} else {
+			for _, bin := range []string{"crontab", "systemd-run"} {
+				if _, err := exec.LookPath(bin); err != nil {
+					log.Fatalf("--cron: %s not found (install cron and systemd)", bin)
+				}
+			}
 		}
 		dm := s.Domains
 		s.Cron = &cron.Manager{StateDir: filepath.Join(state, "cron"), HomeBase: dm.HomeBase, Run: run, RunIn: runIn,
+			CronDir: filepath.Join(etc, "cron.d"), ScriptDir: filepath.Join(lib, "cron-jobs"), Chgrp: chgrp,
 			Accounts: func() ([]string, error) {
 				recs, err := dm.List()
 				var out []string
@@ -330,8 +356,56 @@ func main() {
 				}
 				return out, err
 			}}
-		dm.BeforeUserRemove = s.Cron.Forget
+		dm.BeforeUserRemove = chain(dm.BeforeUserRemove, s.Cron.Forget)
+		if moved, err := s.Cron.Migrate(); err != nil {
+			log.Printf("moving cron jobs to /etc/cron.d FAILED (will retry at the next start): %v", err)
+		} else if len(moved) > 0 {
+			log.Printf("moved the cron jobs of %s from crontabs to /etc/cron.d (they now run in the accounts' slices)", strings.Join(moved, ", "))
+		}
 		log.Printf("cron jobs enabled")
+	}
+
+	if *limitsOn {
+		if s.Domains == nil {
+			log.Fatal("--limits needs --webserver: limits are per account of mycpanel sites")
+		}
+		state, etc, cg := *stateDir, "/etc", "/sys/fs/cgroup"
+		var run execx.Runner = execx.Exec
+		uid := limits.SystemUID
+		var quota *limits.Quota
+		var note string
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			state, etc, cg = filepath.Join(root, "var/lib/mycpanel"), filepath.Join(root, "etc"), filepath.Join(root, "sys/fs/cgroup")
+			run = simulated
+			uid = func(name string) (int, error) { return 20000 + int(crc32.ChecksumIEEE([]byte(name))%10000), nil }
+			note = "sandbox: quotas are not used; usage is measured by scanning"
+		} else {
+			quota, note = limits.DetectQuota(run, "/proc/self/mountinfo", s.Domains.HomeBase)
+		}
+		dm := s.Domains
+		s.Limits = &limits.Manager{StateDir: filepath.Join(state, "limits"), UnitDir: filepath.Join(etc, "systemd", "system"),
+			CgroupRoot: cg, HomeBase: dm.HomeBase, Run: run, Quota: quota, QuotaNote: note, UID: uid,
+			Accounts: func() ([]string, error) {
+				recs, err := dm.List()
+				var out []string
+				for _, r := range recs {
+					out = append(out, r.User)
+				}
+				return out, err
+			}}
+		dm.UserCreated = s.Limits.Created
+		dm.BeforeUserRemove = chain(dm.BeforeUserRemove, s.Limits.Forget)
+		if done, err := s.Limits.Ensure(); err != nil {
+			log.Printf("writing account slices FAILED (will retry at the next start): %v", err)
+		} else if len(done) > 0 {
+			log.Printf("wrote the resource limits of %s", strings.Join(done, ", "))
+		}
+		if quota != nil {
+			log.Printf("resource limits enabled; disk quotas on %s", quota.Mount)
+		} else {
+			log.Printf("resource limits enabled; disk limits NOT enforced: %s", note)
+		}
 	}
 
 	if *backupsOn {
@@ -366,6 +440,21 @@ func main() {
 		for _, v := range s.Domains.PHP.List() {
 			s.Services.Allow("php" + v + "-fpm")
 		}
+		// each account's PHP-FPM master, for as long as it has PHP sites
+		services.AccountFPMConfDir = s.Domains.PHP.ConfDir
+		dm := s.Domains
+		s.Services.Extra = func() []string {
+			recs, _ := dm.List()
+			seen := map[string]bool{}
+			var out []string
+			for _, r := range recs {
+				if u := strings.TrimSuffix(domains.FPMUnit(r.PHP, r.User), ".service"); r.PHP != "" && !seen[u] {
+					seen[u] = true
+					out = append(out, u)
+				}
+			}
+			return out
+		}
 	}
 	// Debian/Ubuntu: "postgresql" is an umbrella unit with no process; each
 	// cluster runs as postgresql@VERSION-NAME, which has the real state and
@@ -384,6 +473,9 @@ func main() {
 	defer stop()
 	if s.Domains != nil && s.Domains.Certs != nil {
 		go s.RenewCertificates(ctx, time.Minute, 12*time.Hour)
+	}
+	if s.Limits != nil {
+		go s.Limits.RunScanner(ctx, 15*time.Minute)
 	}
 	log.Printf("mycpanel-agent %s listening on %s", server.Version, *sock)
 	if err := s.Serve(ctx, *sock, 0o660, *gid); err != nil {
@@ -416,7 +508,7 @@ func impact(s *server.Server, unit, action string) []string {
 		n, php := 0, 0
 		for _, r := range recs {
 			n++
-			if r.PHP != "" && unit == "php"+r.PHP+"-fpm" {
+			if r.PHP != "" && unit+".service" == domains.FPMUnit(r.PHP, r.User) {
 				php++
 			}
 		}
@@ -440,4 +532,17 @@ func impact(s *server.Server, unit, action string) []string {
 		}
 	}
 	return out
+}
+
+// chain runs a, then b (either may be nil).
+func chain(a, b func(string) error) func(string) error {
+	if a == nil {
+		return b
+	}
+	return func(user string) error {
+		if err := a(user); err != nil {
+			return err
+		}
+		return b(user)
+	}
 }

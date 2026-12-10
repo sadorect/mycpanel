@@ -10,7 +10,13 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 )
 
-func pool(m *Manager, domain, v string) string { return m.PHP.poolFile(m.PHP.Versions[v], domain) }
+// pool finds a site's pool file in whichever account it belongs to.
+func pool(m *Manager, domain, v string) string {
+	if found, _ := filepath.Glob(filepath.Join(m.PHP.ConfDir, v, "*.d", domain+".conf")); len(found) > 0 {
+		return found[0]
+	}
+	return m.PHP.poolFile(m.PHP.Versions[v], "shop", domain)
+}
 
 func callIndex(calls []string, prefix string) int {
 	for i, c := range calls {
@@ -61,7 +67,7 @@ func TestPHPSiteCreatesAnIsolatedPool(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(m.home("shop"), "tmp")); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Errorf("private tmp dir: %v %v", fi, err)
 	}
-	fpmTest, fpmReload, webReload := callIndex(host.calls, "php-fpm8.3 -t"), callIndex(host.calls, "systemctl reload -- php8.3-fpm"), callIndex(host.calls, "systemctl reload -- nginx")
+	fpmTest, fpmReload, webReload := callIndex(host.calls, "php-fpm8.3 -t"), callIndex(host.calls, "systemctl reload -- mycpanel-php8.3@"), callIndex(host.calls, "systemctl reload -- nginx")
 	if !(fpmTest >= 0 && fpmTest < fpmReload && fpmReload < webReload) {
 		t.Errorf("order must be: fpm test, fpm reload (socket exists), web reload:\n%s", strings.Join(host.calls, "\n"))
 	}
@@ -151,15 +157,14 @@ func TestFailedFPMTestRollsBackIncludingThePool(t *testing.T) {
 	}
 }
 
-func TestStoppedFPMIsAWarningNotSilence(t *testing.T) {
+func TestAccountMasterIsStartedWhenNotRunning(t *testing.T) {
 	m, host, _ := newManager(t, "nginx")
 	host.fpmStopped = true
-	res, err := m.Create(CreateSpec{Domain: "shop.com", User: "shop", PHP: "8.3"})
-	if err != nil {
+	if _, err := m.Create(CreateSpec{Domain: "shop.com", User: "shop", PHP: "8.3"}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(res.Notes, " "), "WARNING: php8.3-fpm is not running") {
-		t.Errorf("notes %v", res.Notes)
+	if callIndex(host.calls, "systemctl enable --now -- mycpanel-php8.3@shop.service") < 0 {
+		t.Errorf("the account's master must be started: %v", host.calls)
 	}
 }
 
@@ -215,7 +220,7 @@ func TestPHPSettingsFlowIntoPoolAndVhost(t *testing.T) {
 				t.Errorf("%s vhost missing %q (body limit and timeout must follow PHP)", kind, want)
 			}
 		}
-		if callIndex(host.calls, "php-fpm8.3 -t") < 0 || callIndex(host.calls, "systemctl reload -- php8.3-fpm") < 0 {
+		if callIndex(host.calls, "php-fpm8.3 -t") < 0 || callIndex(host.calls, "systemctl reload -- mycpanel-php8.3@") < 0 {
 			t.Errorf("FPM must be tested and reloaded: %v", host.calls)
 		}
 		recs, _ := m.List()
@@ -262,6 +267,7 @@ func TestPHPSettingsValidationAndRollback(t *testing.T) {
 
 func TestPoolFileNotOursIsAConflict(t *testing.T) {
 	m, _, _ := newManager(t, "nginx")
+	os.MkdirAll(filepath.Dir(pool(m, "shop.com", "8.3")), 0o755)
 	os.WriteFile(pool(m, "shop.com", "8.3"), []byte("; hand made"), 0o644)
 	if _, err := m.Create(CreateSpec{Domain: "shop.com", User: "shop", PHP: "8.3"}); KindOf(err) != KindConflict {
 		t.Fatalf("got %v", err)
@@ -373,7 +379,7 @@ func TestMigrateLegacyPerOwnerPools(t *testing.T) {
 	if exists(legacy) {
 		t.Error("old shared pool left behind")
 	}
-	if callIndex(host.calls, "systemctl reload -- php8.3-fpm") < 0 || callIndex(host.calls, "systemctl reload -- nginx") < 0 {
+	if callIndex(host.calls, "systemctl reload -- mycpanel-php8.3@") < 0 || callIndex(host.calls, "systemctl reload -- nginx") < 0 {
 		t.Errorf("calls %v", host.calls)
 	}
 	if again, err := m.MigrateLegacyPools(); again != nil || err != nil {

@@ -14,13 +14,23 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --acme-email admin@example.com \
   --sftp \
   --cron \
+  --limits \
   --backups
+# --limits: per-account CPU, memory and process limits (systemd slices
+# mycpanel-USER.slice for PHP and cron, user-UID.slice for SSH/SFTP) and
+# disk quotas. Disk limits are enforced only when the filesystem holding
+# /home has user quotas on (apt install quota; add usrquota to its mount
+# options; quotacheck -cum /home; quotaon -u /home): otherwise usage is
+# measured by scanning the homes every 15 minutes and limits are shown, not
+# enforced. Each account's PHP runs in its own php-fpm master
+# (mycpanel-phpX.Y@USER.service, config in /etc/mycpanel/php-fpm).
 # --backups: site backups and restores. Local ones go to
 # /var/lib/mycpanel/backups/sites (same disk as the sites: configure the S3
 # destination in the panel for off-site copies; its credentials are stored
 # in /var/lib/mycpanel/backup-s3.json, mode 0600). Site files are archived
 # and unpacked as the site's own user (runuser).
-# --cron: per-owner cron jobs (needs the cron package).
+# --cron: per-owner cron jobs (needs the cron package): /etc/cron.d/mycpanel-USER
+# starts each job with systemd-run as the owner, in the account's slice.
 # --sftp: jailed SFTP for site owners via /etc/ssh/sshd_config.d (OpenSSH
 # 8.2+, whose sshd_config must Include that directory, as Debian/Ubuntu do).
 # Add --sftp-passwords=false for key-only logins, --ssh-service sshd on

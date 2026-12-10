@@ -103,6 +103,20 @@ func TestPolicies(t *testing.T) {
 	if p := PolicyFor("php8.3-fpm"); strings.Join(p.Test, " ") != "php-fpm8.3 -t" || !p.Critical {
 		t.Errorf("php policy %+v", p)
 	}
+	if p := PolicyFor("mycpanel-php8.3@shop"); strings.Join(p.Test, " ") != "php-fpm8.3 -t -y /etc/mycpanel/php-fpm/8.3/shop.conf" || !p.Critical {
+		t.Errorf("account php policy %+v", p)
+	}
+	if p := PolicyFor("mycpanel-php8.3@../x"); p.Test != nil || p.Critical {
+		t.Errorf("bad name matched %+v", p)
+	}
+	// units that come and go are allowed through Extra
+	m.Extra = func() []string { return []string{"mycpanel-php8.3@shop", "mycpanel-agent"} }
+	if !m.allowed("mycpanel-php8.3@shop") || m.allowed("mycpanel-agent") || m.allowed("mycpanel-php8.3@blog") {
+		t.Error("Extra allowlist")
+	}
+	if names := strings.Join(m.Names(), " "); !strings.Contains(names, "mycpanel-php8.3@shop") || strings.Contains(names, "mycpanel-agent") {
+		t.Errorf("names %s", names)
+	}
 }
 
 func TestDryRunShowsStepsAndImpact(t *testing.T) {

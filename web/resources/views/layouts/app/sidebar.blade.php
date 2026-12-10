@@ -37,6 +37,9 @@
                         <flux:sidebar.item icon="folder-arrow-down" :href="route('admin.sftp')" :current="request()->routeIs('admin.sftp')" wire:navigate>
                             {{ __('SFTP access') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="scale" :href="route('admin.limits')" :current="request()->routeIs('admin.limits')" wire:navigate>
+                            {{ __('Resource limits') }}
+                        </flux:sidebar.item>
                         <flux:sidebar.item icon="archive-box-arrow-down" :href="route('admin.backups')" :current="request()->routeIs('admin.backups')" wire:navigate>
                             {{ __('Backup settings') }}
                         </flux:sidebar.item>

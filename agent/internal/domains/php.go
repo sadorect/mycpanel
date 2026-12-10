@@ -21,8 +21,8 @@ var phpVersionRe = regexp.MustCompile(`^[0-9]\.[0-9]{1,2}$`)
 // PHPVersion is one installed PHP-FPM (Debian/Ubuntu layout: /etc/php/X.Y/fpm).
 type PHPVersion struct {
 	Version string
-	PoolDir string
-	Service string   // php8.3-fpm
+	PoolDir string   // the distribution's pool.d (only for migrating old pools)
+	Service string   // php8.3-fpm (the distribution's master)
 	TestCmd []string // php-fpm8.3 -t
 }
 
@@ -32,6 +32,14 @@ type PHP struct {
 	SocketDir   string // /run/php
 	WebGroup    string // group the web server runs as (www-data): it must reach the socket
 	MaxChildren int
+	// ConfDir holds each account's own FPM master and pools:
+	// ConfDir/VERSION/USER.conf and ConfDir/VERSION/USER.d/DOMAIN.conf
+	// (normally /etc/mycpanel/php-fpm).
+	ConfDir string
+	// UnitDir is where the per-version template units go (/etc/systemd/system).
+	UnitDir string
+	// BinDir holds php-fpmX.Y (/usr/sbin).
+	BinDir string
 
 	extMu    sync.Mutex
 	extCache map[string]extEntry
@@ -183,7 +191,9 @@ func (s PHPSettings) TimeoutSec() int { return s.MaxExecSec + 30 }
 
 // Pool file names carry a prefix so mycpanel never touches www.conf or
 // hand-made pools. One pool per site, so each site has its own limits.
-func (p *PHP) poolFile(v PHPVersion, domain string) string {
+// distroPoolFile is where agents 0.8-0.10 put a site's pool, inside the
+// distribution's shared master.
+func (p *PHP) distroPoolFile(v PHPVersion, domain string) string {
 	return filepath.Join(v.PoolDir, "mycpanel-"+domain+".conf")
 }
 

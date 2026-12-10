@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.10.0: site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.11.0: per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -60,6 +60,10 @@ and will be retired once auth and files are ported.
 | `POST /v1/databases/logins` `{"engine","name","login","read_only","dry_run"}` | add a login to a database (full, or read-only); password returned once. `/v1/databases/logins/delete` removes one (objects it created go to the main login) |
 | `POST /v1/databases/hosts` `{"engine","name","login","hosts","dry_run"}` | remote addresses allowed for a login (empty = local only). MySQL: one account per address, so a new password is generated and returned once; PostgreSQL: `mycpanel_hba.conf`, password unchanged. `/v1/databases/password` takes `login` too |
 | `GET /v1/cron?user=` / `POST /v1/cron` `{"user","jobs","dry_run"}` | an account's cron jobs (`schedule`, `command`, `timeout_min`, `allow_overlap`, `enabled`); POST replaces the list, new jobs get an id |
+| `GET /v1/limits?user=` | defaults, whether disk quotas are enforced (and why not), and each account's limits (`custom` or following the defaults) with usage: disk bytes/files (from the quota system, or the last scan), memory, processes and total CPU time of its slices |
+| `POST /v1/limits` `{"user","custom","limits":{"cpu_percent","memory_mb","tasks","disk_mb"},"dry_run"}` | set an account's limits (0 = no limit); `custom:false` returns it to the defaults |
+| `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
+| `POST /v1/limits/scan` | measure disk use now (when quotas are off) |
 | `GET /v1/backups?domain=&destination=` | complete backups of a site at `local` or `s3`, newest first (manifests: files and database dumps with sizes and SHA-256) |
 | `POST /v1/backups` `{"domain","destination","databases","keep","dry_run"}` | back up a site: files archived as the site's user (logs excluded), the owner's databases dumped (`databases: null` = all, `[]` = none), stored, then the newest `keep` kept |
 | `POST /v1/backups/restore` `{"domain","id","destination","files","databases","dry_run"}` | verify checksums (downloading from S3 first), check the archive, then restore files and/or databases; the dry run returns the plan and numbers |
@@ -125,9 +129,10 @@ things that record says it owns. It never edits a config it did not write.
   PHP runs in a per-site PHP-FPM pool *as that user*, with `open_basedir`
   limited to the home directory and private `tmp` for uploads and sessions.
   One account never holds two panel users' sites.
-- **PHP-FPM pool** (`/etc/php/X.Y/fpm/pool.d/mycpanel-<domain>.conf`, one
-  per site since step 8 so each site has its own limits; older per-owner
-  pools are migrated at agent start, in one plan that restores the old
+- **PHP-FPM pool** (`/etc/mycpanel/php-fpm/X.Y/<user>.d/<domain>.conf`,
+  one per site since step 8 so each site has its own limits, inside the
+  account's own FPM master since step 11, see "Resource limits"; older
+  layouts are migrated at agent start, in plans that restore the old
   layout on failure): `pm = ondemand` (no idle workers, so hundreds of small
   sites cost almost no memory), `max_children` cap, workers recycled every
   500 requests, slow log after 5 s, errors to the site's `logs/`, OPcache
@@ -138,10 +143,10 @@ things that record says it owns. It never edits a config it did not write.
   it] with `request_terminate_timeout` and the proxy/FastCGI timeout 30 s
   above it (a slow script gets PHP's error rather than a 504), and
   `max_children` [`--php-max-children`]. Per-site pools do not add idle
-  cost (ondemand); capping an owner's total CPU/memory is step 11.
-  Checked with `php-fpm -t` before reload; the
-  pool is reloaded before the web server so the socket exists first. A
-  stopped PHP-FPM is reported as a warning on the result, not ignored.
+  cost (ondemand); the account's total CPU/memory is capped by its slice.
+  Checked with `php-fpm -t -y <account master>` before reload; the
+  master is reloaded (or started) before the web server so the socket
+  exists first.
 - **Vhost**: gzip/deflate for text including HTML, 30-day caching for static
   assets, dotfiles (`.env`, `.git`) refused, `try_files` / `FallbackResource`
   front-controller routing for PHP apps, `AllowOverride All` on Apache PHP
@@ -313,23 +318,77 @@ the private channel.
   listens locally only (`bind_address` / `listen_addresses`) and reminds
   that the firewall must allow the addresses: changing the listener needs
   a database restart, which is left to the administrator on purpose.
-- **Cron** (`--cron`): the agent's record is the truth and the account's
-  crontab is generated from it (`crontab -u USER -`, read back to confirm).
-  Each job runs from the home directory under `timeout` (default 60 min),
+- **Cron** (`--cron`): the agent's record is the truth. Since step 11 the
+  jobs are in `/etc/cron.d/mycpanel-USER`, each line starting
+  `systemd-run --uid=USER --gid=USER --slice=mycpanel-USER.slice
+  --property=RuntimeMaxSec=<timeout>` (default 60 min) on a script
+  `/var/lib/mycpanel/cron-jobs/USER/ID.sh` (root-owned, the account's
+  group, 0640): cron's root shell only sees validated text, the owner's
+  command lives in the script. The script runs from the home directory,
   under `flock -n` so a slow run is skipped rather than piling up (unless
   overlap is allowed), with output appended to `~/logs/cron.log` (rotated
-  with the other logs); `%` is escaped for cron. Schedules are validated
-  field by field (ranges, steps, names, macros). The crontab is removed
-  before the account is deleted.
+  with the other logs). Schedules are validated field by field (ranges,
+  steps, names, macros). Jobs from agents before 0.11 (the owners'
+  crontabs, recognised by their marker) move to cron.d at agent start. The
+  cron file and scripts are removed before the account is deleted.
 
 Verified against real servers (`scripts/test-db-servers.sh`, which now also
 opens loopback TCP ports): read-only logins can read, including later
 tables, and cannot write; remote logins connect over TCP only from allowed
 addresses and only to their database; password resets cover every host
 entry; deleting logins or the database leaves no accounts or rules behind.
-Real `php-fpm -t` accepts the per-site pool with limits; the generated cron
-line runs unchanged through the real `sh` after cron's `%` handling. Not
-exercised here: installing a crontab for another account (needs root).
+Real `php-fpm -t` accepts the per-site pool with limits; the generated job
+script runs the command unchanged through the real `sh`.
+
+### Resource limits (step 11)
+
+`--limits`. Every hosting account has CPU (100% = one core), memory,
+process-count and disk limits, its own or the defaults (0 = no limit;
+built-in defaults are unlimited, so upgrading changes nothing until an
+admin sets limits).
+
+- **Where they apply**: the systemd slice `mycpanel-USER.slice` (a child
+  of `mycpanel.slice`) holds the account's PHP and cron jobs; the same
+  values go in a drop-in for its login slice `user-UID.slice`
+  (`50-mycpanel.conf`), which holds SSH/SFTP sessions. Settings:
+  `CPUQuota`, `MemoryMax` with `MemoryHigh` at 90% (the kernel reclaims
+  and throttles before the hard limit kills anything), `TasksMax`. Files
+  are written, `daemon-reload` run, then `set-property --runtime` applies
+  them to slices already running; a failure restores the old files.
+  Accounts made before limits existed get their slice at agent start.
+- **PHP in the slice**: each account runs its own PHP-FPM master per
+  version, the template unit `mycpanel-phpX.Y@USER.service`
+  (`Slice=mycpanel-%i.slice`, the distribution unit's hardening), config
+  `/etc/mycpanel/php-fpm/X.Y/USER.conf` including `USER.d/*.conf`. One
+  account's PHP restarting or crashing does not touch another's. The
+  master starts with the account's first PHP site and stops with its last.
+  Sockets keep their paths, so vhosts do not change. Pools of agents
+  0.8-0.10 (in the distribution's `pool.d`) move at agent start: new pool
+  written, old one removed, the shared master reloaded to free the socket,
+  then the account's master tested and started; a failure puts the old
+  pool back. The account masters are listed and controllable on the
+  monitoring page (config test before every action), and the impact
+  preview counts their sites.
+- **Cron in the slice**: see step 8's cron (systemd-run).
+- **Disk**: when `/home`'s filesystem has user quotas on (`quotaon -p`),
+  `setquota` sets the hard limit and a soft limit at 95% (the grace period
+  warns the owner before writes fail); usage comes from one `repquota`.
+  Without quotas, limits are shown and NOT enforced: the admin page says
+  so with the commands to enable them, and usage comes from a scan of the
+  homes every 15 minutes (allocated blocks, hard links once, symlinks not
+  followed), or on demand.
+- **Usage**: memory, processes and CPU time are read from both slices'
+  cgroup files; the panel turns CPU time into a percentage between two
+  looks. Admins see every account on **Resource limits** (edit with a
+  preview); owners see their accounts' usage against their limits on "My
+  sites", with bars turning amber at 75% and red at 90%.
+
+Verified: the real `systemd-analyze verify` accepts the generated slices
+and the FPM template (and flags a broken one); the real `php-fpm -t -y`
+accepts an account master with its pools; the exact `systemd-run` options
+used by cron run a job script in a `mycpanel-*.slice` (under the user
+manager here); repquota parsing uses real `repquota -u -p` output. Not
+exercised here (needs root): `setquota`, slices of other users, `--uid`.
 
 ### SFTP for owners (step 7)
 
@@ -423,7 +482,7 @@ without root and without touching the real host.
 | 8 (done) | PHP limits and extensions list in the Settings dialog; "Logins & remote access" page per database (admins and owners: add/delete logins, remote addresses with preview, password resets shown once after password confirmation); "Cron jobs" page (owners for their accounts, admins for all); audit entries | per-site pools with limits (body limit and timeouts follow), legacy pool migration, extra logins, remote allowlists (MySQL accounts, PostgreSQL hba include validated before reload), cron with timeout/flock/logging |
 | 9 (done) | service table on the monitoring page with previewed actions (typed name for critical stops, test output or journal on failure), audit entries; live monitoring over Reverb with a publisher that works only while someone watches, polling fallback | per-unit policies (SSH reload-only, agent never), config test before start/restart/reload, state confirmation, impact preview, auto-allowlisted PHP-FPM and web server units, sandboxed systemd |
 | 10 (done) | Backups page for owners and admins: back up now, list, streamed downloads, restore after a verified check and typed confirmation; admin backup settings: S3 destination (tested on save), schedules, recent runs; separate backups queue | per-site archives (as the owner) plus database dumps, manifest with checksums, local and S3 (SigV4, multipart), retention, verified restore with safety copies and full rollback |
-| 11 | resource limits | disk quotas per owner, cgroup CPU/memory limits per user slice, usage on "My sites" |
+| 11 (done) | admin "Resource limits" page (defaults and per-account limits with preview, usage, quota status, rescan); usage on "My sites"; audit entries | per-account slices and login-slice drop-ins (CPU, memory, processes), disk quotas with a scan fallback, per-account PHP-FPM masters in the slice (with migration), cron through `systemd-run` in the slice (with migration), dynamic service allowlist |
 | 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
 | 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |
 | 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80, needs step 13's DNS), uploading an existing certificate |

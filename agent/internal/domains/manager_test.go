@@ -39,7 +39,7 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 		return []byte(mods), nil
 	case strings.HasPrefix(name, "php-fpm") && f.fpmFails:
 		return nil, &execx.ExitError{Err: errors.New("exit 78"), Stderr: "ERROR: [pool shop] pm.max_children must be a positive value"}
-	case strings.HasPrefix(call, "systemctl is-active") && strings.Contains(call, "-fpm") && f.fpmStopped:
+	case strings.HasPrefix(call, "systemctl is-active") && (strings.Contains(call, "-fpm") || strings.Contains(call, "mycpanel-php")) && f.fpmStopped:
 		return []byte("inactive\n"), errors.New("exit 3")
 	case strings.HasPrefix(call, "systemctl is-active"):
 		if f.stopped {
@@ -78,7 +78,8 @@ func newManager(t *testing.T, kind string) (*Manager, *fakeHost, string) {
 		Run:          host.run,
 		Now:          func() time.Time { return time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC) },
 		LogrotateDir: filepath.Join(root, "etc", "logrotate.d"),
-		PHP:          &PHP{Versions: DetectPHP(filepath.Join(root, "etc")), SocketDir: "/run/php", WebGroup: "www-data", MaxChildren: 5},
+		PHP: &PHP{Versions: DetectPHP(filepath.Join(root, "etc")), SocketDir: "/run/php", WebGroup: "www-data", MaxChildren: 5,
+			ConfDir: filepath.Join(root, "etc", "mycpanel", "php-fpm"), UnitDir: filepath.Join(root, "etc", "systemd", "system")},
 	}
 	return m, host, root
 }

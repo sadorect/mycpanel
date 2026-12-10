@@ -1,6 +1,9 @@
 // Package cron manages each site owner's scheduled jobs. The agent's record
-// is the truth; the owner's crontab is generated from it and installed with
-// `crontab -u USER -` (validated by crontab itself, read back to confirm).
+// is the truth; from it the agent writes /etc/cron.d/mycpanel-USER, whose
+// lines start each job with systemd-run as the owner inside the account's
+// slice (so jobs count against its CPU, memory and process limits). The
+// job's command is in a root-owned script readable by the owner's group
+// only; cron's root shell never sees anything the owner typed.
 package cron
 
 import (
@@ -39,9 +42,15 @@ type Job struct {
 
 type Manager struct {
 	StateDir string // /var/lib/mycpanel/cron
-	HomeBase string
-	Run      execx.Runner
-	RunIn    execx.RunnerIn
+	// CronDir is /etc/cron.d; ScriptDir holds the jobs' scripts
+	// (ScriptDir/USER/ID.sh, directory root:USER 0750).
+	CronDir   string
+	ScriptDir string
+	HomeBase  string
+	Run       execx.Runner
+	RunIn     execx.RunnerIn
+	// Chgrp gives the account's group read access to its scripts directory.
+	Chgrp    func(path, user string) error
 	Accounts func() ([]string, error)
 	mu       sync.Mutex
 }
@@ -56,7 +65,7 @@ type Result struct {
 	User    string   `json:"user"`
 	Status  string   `json:"status"`
 	Jobs    []Job    `json:"jobs"`
-	Crontab string   `json:"crontab,omitempty"`
+	Crontab string   `json:"crontab,omitempty"` // the cron.d file
 	Notes   []string `json:"notes,omitempty"`
 }
 
@@ -144,29 +153,41 @@ func normalize(jobs []Job) ([]Job, error) {
 // shQuote wraps s in single quotes for sh.
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Render builds the crontab. Each command runs from the home directory,
-// under timeout, optionally under flock, with output appended to
-// ~/logs/cron.log (rotated with the other logs). '%' is escaped because
-// cron turns it into a newline.
-func (m *Manager) Render(user string, jobs []Job) string {
+func (m *Manager) cronFile(user string) string  { return filepath.Join(m.CronDir, "mycpanel-"+user) }
+func (m *Manager) scriptDir(user string) string { return filepath.Join(m.ScriptDir, user) }
+
+// Render builds the cron.d file and each job's script. Cron only sees
+// fixed text: the validated schedule, the account name and paths.
+func (m *Manager) Render(user string, jobs []Job) (string, map[string]string) {
 	home := filepath.Join(m.HomeBase, user)
 	var b strings.Builder
 	b.WriteString(marker + " (do not edit: changes are overwritten; manage jobs in the panel)\n")
-	b.WriteString("SHELL=/bin/sh\nPATH=/usr/local/bin:/usr/bin:/bin\nMAILTO=\"\"\nHOME=" + home + "\n")
+	b.WriteString("SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n")
+	scripts := map[string]string{}
 	for _, j := range jobs {
-		cmd := "timeout " + fmt.Sprint(j.TimeoutMin*60) + " sh -c " + shQuote(j.Command)
-		if !j.AllowOverlap {
-			cmd = "flock -n " + shQuote(filepath.Join(home, "tmp", "cron-"+j.ID+".lock")) + " " + cmd
-		}
-		line := j.Schedule + " cd " + shQuote(home) + " && " + cmd + " >> " + shQuote(filepath.Join(home, "logs", "cron.log")) + " 2>&1"
-		line = strings.ReplaceAll(line, "%", `\%`)
+		script := filepath.Join(m.scriptDir(user), j.ID+".sh")
+		line := j.Schedule + " root systemd-run --quiet --collect --no-ask-password" +
+			" --uid=" + user + " --gid=" + user + " --slice=" + domains.Slice(user) +
+			" --working-directory=" + home + " --property=RuntimeMaxSec=" + fmt.Sprint(j.TimeoutMin*60) +
+			" --description=" + shQuote("mycpanel cron job "+j.ID+" of "+user) +
+			" -- /bin/sh " + script
 		b.WriteString("# job " + j.ID + "\n")
 		if !j.Enabled {
 			line = "#disabled# " + line
 		}
 		b.WriteString(line + "\n")
+
+		run := "sh -c " + shQuote(j.Command)
+		if !j.AllowOverlap {
+			run = "flock -n " + shQuote(filepath.Join(home, "tmp", "cron-"+j.ID+".lock")) + " " + run
+		}
+		scripts[j.ID+".sh"] = "#!/bin/sh\n" + marker + ": job " + j.ID + " of " + user + " (do not edit)\n" +
+			"export HOME=" + shQuote(home) + " USER=" + user + " LOGNAME=" + user + " SHELL=/bin/sh PATH=/usr/local/bin:/usr/bin:/bin\n" +
+			"cd \"$HOME\" || exit 1\n" +
+			"exec >> \"$HOME/logs/cron.log\" 2>&1\n" +
+			"exec " + run + "\n"
 	}
-	return b.String()
+	return b.String(), scripts
 }
 
 // Set replaces the user's jobs with spec.Jobs (new jobs get an id).
@@ -184,40 +205,119 @@ func (m *Manager) Set(spec SetSpec) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	tab := m.Render(spec.User, jobs)
+	tab, scripts := m.Render(spec.User, jobs)
 	res := &Result{User: spec.User, Status: "planned", Jobs: jobs, Crontab: tab}
-	if b, err := os.ReadFile("/etc/cron.allow"); err == nil && !strings.Contains("\n"+string(b)+"\n", "\n"+spec.User+"\n") {
-		res.Notes = append(res.Notes, "/etc/cron.allow exists and does not list "+spec.User+": crontab will refuse; add the user there")
-	}
 	if spec.DryRun {
 		return res, nil
 	}
-	if err := m.install(spec.User, tab); err != nil {
+	if err := m.install(spec.User, tab, scripts); err != nil {
 		return nil, err
 	}
 	if err := m.save(spec.User, jobs); err != nil {
-		// keep the crontab and the record in step
-		m.install(spec.User, m.Render(spec.User, old))
+		// keep the cron file and the record in step
+		otab, oscripts := m.Render(spec.User, old)
+		m.install(spec.User, otab, oscripts)
 		return nil, err
 	}
 	res.Status = "updated"
 	return res, nil
 }
 
-func (m *Manager) install(user, tab string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := m.RunIn(ctx, tab, "crontab", "-u", user, "-"); err != nil {
-		return fmt.Errorf("crontab rejected the jobs: %w", err)
+// install writes the scripts first, then the cron file, then removes
+// scripts of jobs that are gone: cron never points at a missing script.
+func (m *Manager) install(user, tab string, scripts map[string]string) error {
+	// ScriptDir is traversable (0711); USER/ and its scripts are root-owned
+	// with the account's group, readable by it only.
+	if err := os.MkdirAll(m.ScriptDir, 0o711); err != nil {
+		return err
 	}
-	out, err := m.Run(ctx, "crontab", "-u", user, "-l")
-	if err != nil {
-		return fmt.Errorf("reading the crontab back: %w", err)
+	os.Chmod(m.ScriptDir, 0o711)
+	dir := m.scriptDir(user)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
 	}
-	if out != nil && strings.TrimSpace(string(out)) != strings.TrimSpace(tab) {
-		return errors.New("the installed crontab does not match what was written")
+	os.Chmod(dir, 0o750)
+	if m.Chgrp != nil {
+		if err := m.Chgrp(dir, user); err != nil {
+			return err
+		}
+	}
+	for name, body := range scripts {
+		f := filepath.Join(dir, name)
+		if err := writeFile(f, body, 0o640); err != nil {
+			return err
+		}
+		if m.Chgrp != nil {
+			if err := m.Chgrp(f, user); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.MkdirAll(m.CronDir, 0o755); err != nil {
+		return err
+	}
+	if len(scripts) == 0 {
+		if err := os.Remove(m.cronFile(user)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else if err := writeFile(m.cronFile(user), tab, 0o644); err != nil {
+		return err
+	}
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if _, ok := scripts[e.Name()]; !ok {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 	return nil
+}
+
+func writeFile(path, body string, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(body), mode); err != nil {
+		return err
+	}
+	os.Chmod(tmp, mode)
+	return os.Rename(tmp, path)
+}
+
+// Migrate moves jobs of agents before 0.11 from the owners' crontabs to
+// cron.d (so they run in the accounts' slices). Safe to repeat.
+func (m *Manager) Migrate() ([]string, error) {
+	accounts, err := m.Accounts()
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var moved []string
+	for _, user := range accounts {
+		jobs, err := m.load(user)
+		if err != nil {
+			return moved, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		out, lerr := m.Run(ctx, "crontab", "-u", user, "-l")
+		cancel()
+		legacy := lerr == nil && strings.HasPrefix(strings.TrimSpace(string(out)), marker)
+		if len(jobs) == 0 && !legacy {
+			continue
+		}
+		tab, scripts := m.Render(user, jobs)
+		if err := m.install(user, tab, scripts); err != nil {
+			return moved, err
+		}
+		if legacy {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_, err := m.Run(ctx, "crontab", "-u", user, "-r")
+			cancel()
+			if err != nil {
+				return moved, fmt.Errorf("removing %s's old crontab: %w", user, err)
+			}
+			moved = append(moved, user)
+		}
+	}
+	return moved, nil
 }
 
 func (m *Manager) save(user string, jobs []Job) error {
@@ -232,20 +332,19 @@ func (m *Manager) save(user string, jobs []Job) error {
 	return os.Rename(tmp, m.recordPath(user))
 }
 
-// Forget removes the user's crontab and record; called before the account
-// is deleted (crontab -u needs the account to exist).
+// Forget removes the user's cron file, scripts and record (before the
+// account is deleted).
 func (m *Manager) Forget(user string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	jobs, err := m.load(user)
-	if err != nil || len(jobs) == 0 {
-		os.Remove(m.recordPath(user))
+	if err := os.Remove(m.cronFile(user)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := m.Run(ctx, "crontab", "-u", user, "-r"); err != nil {
-		return fmt.Errorf("removing %s's crontab: %w", user, err)
+	if err := os.RemoveAll(m.scriptDir(user)); err != nil {
+		return err
 	}
-	return os.Remove(m.recordPath(user))
+	if err := os.Remove(m.recordPath(user)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

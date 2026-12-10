@@ -133,8 +133,21 @@ new #[Title('My sites')] class extends Component {
             }
         }
 
+        $usage = [];
+        if ($sites->isNotEmpty()) {
+            try {
+                $mine = $sites->pluck('system_user')->unique()->all();
+                $usage = collect(app(AgentClient::class)->limits()['accounts'] ?? [])->filter(fn ($a) => in_array($a['user'], $mine, true))->values()->all();
+            } catch (AgentException $e) {
+                if ($e->getCode() !== 503) {
+                    report($e);
+                }
+            }
+        }
+
         return [
             'sites' => $sites,
+            'usage' => $usage,
             'sftp' => $sftp,
             'sftpPasswords' => $sftpPasswords,
             'databases' => $databases,
@@ -159,6 +172,20 @@ new #[Title('My sites')] class extends Component {
     @empty
         <flux:text>{{ __('You have no sites yet. An administrator can create one for you.') }}</flux:text>
     @endforelse
+
+    @if ($usage)
+        <div wire:poll.30s class="flex flex-col gap-4">
+            <flux:heading size="lg" class="mt-4">{{ __('Resource usage') }}</flux:heading>
+            @foreach ($usage as $acct)
+                <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="usage">
+                    @if (count($usage) > 1)
+                        <div class="mb-2 font-mono text-sm">{{ $acct['user'] }}</div>
+                    @endif
+                    @include('partials.resource-usage', ['account' => $acct])
+                </div>
+            @endforeach
+        </div>
+    @endif
 
     @if ($databases->isNotEmpty())
         <flux:heading size="lg" class="mt-4">{{ __('Databases') }}</flux:heading>

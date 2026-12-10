@@ -194,6 +194,38 @@ class AgentClient
         return $this->get('/v1/cron', ['user' => $user])['jobs'] ?? [];
     }
 
+    /** Every account's limits and usage (or one account's). */
+    public function limits(?string $user = null): array
+    {
+        return $this->get('/v1/limits'.($user !== null ? '?user='.rawurlencode($user) : ''));
+    }
+
+    /** custom=false returns the account to the defaults. */
+    public function setLimits(string $user, bool $custom, array $limits, bool $dryRun = false): array
+    {
+        return $this->post('/v1/limits', ['user' => $user, 'custom' => $custom, 'limits' => self::limitFields($limits), 'dry_run' => $dryRun], 120);
+    }
+
+    public function setDefaultLimits(array $limits, bool $dryRun = false): array
+    {
+        return $this->post('/v1/limits/defaults', ['limits' => self::limitFields($limits), 'dry_run' => $dryRun], 300);
+    }
+
+    public function scanDiskUsage(): array
+    {
+        return $this->post('/v1/limits/scan', []);
+    }
+
+    private static function limitFields(array $l): array
+    {
+        return [
+            'cpu_percent' => (int) ($l['cpu_percent'] ?? 0),
+            'memory_mb' => (int) ($l['memory_mb'] ?? 0),
+            'tasks' => (int) ($l['tasks'] ?? 0),
+            'disk_mb' => (int) ($l['disk_mb'] ?? 0),
+        ];
+    }
+
     public function setCronJobs(string $user, array $jobs, bool $dryRun = false): array
     {
         return $this->post('/v1/cron', ['user' => $user, 'jobs' => array_values($jobs), 'dry_run' => $dryRun], 60);

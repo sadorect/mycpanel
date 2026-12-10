@@ -29,6 +29,13 @@ func (m *Manager) Names() []string {
 	for n := range m.Allowed {
 		out = append(out, n)
 	}
+	if m.Extra != nil {
+		for _, n := range m.Extra() {
+			if !m.Allowed[n] && n != "mycpanel-agent" {
+				out = append(out, n)
+			}
+		}
+	}
 	sort.Strings(out)
 	return out
 }
@@ -51,7 +58,7 @@ func (m *Manager) List() ([]Status, error) {
 // grep is a case-insensitive substring filter applied here, never passed to
 // journalctl, so it cannot influence the command line.
 func (m *Manager) Logs(name string, lines, priority int, grep string) ([]string, error) {
-	if !m.Allowed[name] {
+	if !m.allowed(name) {
 		return nil, ErrNotAllowed
 	}
 	if lines < 1 || lines > MaxLogLines || priority > 7 || len(grep) > maxGrepLen {
