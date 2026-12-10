@@ -76,3 +76,9 @@ func lines(out string) [][]string {
 	}
 	return rows
 }
+
+// RunDB is Run connected to database db (psql: a later -d wins).
+func (c CLI) RunDB(ctx context.Context, db, sql string, secrets ...string) (string, error) {
+	c.Cmd = append(append([]string{}, c.Cmd...), "-d", db)
+	return c.Run(ctx, sql, secrets...)
+}

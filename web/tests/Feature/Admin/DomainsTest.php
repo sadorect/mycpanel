@@ -402,7 +402,7 @@ class DomainsTest extends TestCase
         UpdateDomain::dispatchSync($ok->id, '8.3', 'public');
         $ok->refresh();
         $this->assertSame([DomainStatus::Active, '8.3', 'public', null], [$ok->status, $ok->php_version, $ok->web_dir, $ok->last_error]);
-        $this->assertSame(['php' => null, 'web_dir' => ''], AuditLog::where('event', 'domain.updated')->sole()->metadata['from']);
+        $this->assertSame(['php' => null, 'web_dir' => '', 'php_settings' => null], AuditLog::where('event', 'domain.updated')->sole()->metadata['from']);
 
         $bad = $this->active('bad.com', '8.2');
         $bad->forceFill(['status' => DomainStatus::Updating])->save();

@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
@@ -26,7 +28,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.7.0"
+const Version = "0.8.0"
 
 type ctxKey struct{}
 
@@ -39,6 +41,8 @@ type Server struct {
 	Databases *databases.Manager
 	// SFTP is nil when SFTP management is disabled.
 	SFTP *sftp.Manager
+	// Cron is nil when cron management is disabled.
+	Cron *cron.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -182,6 +186,62 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.Domains.SetHTTPS(spec)
 		return spec, res, err
 	}))
+	mux.HandleFunc("/v1/databases/logins", s.opFor(http.MethodPost, "databases.login_create", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec databases.LoginSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Databases == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Databases.CreateLogin(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/databases/logins/delete", s.opFor(http.MethodPost, "databases.login_delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec databases.LoginDeleteSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Databases == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Databases.DeleteLogin(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/databases/hosts", s.opFor(http.MethodPost, "databases.hosts", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec databases.HostsSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Databases == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Databases.SetHosts(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/cron", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.opFor(http.MethodPost, "cron.set", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+				var spec cron.SetSpec
+				if err := decodeJSON(w, r, &spec); err != nil {
+					return nil, nil, err
+				}
+				if s.Cron == nil {
+					return spec, nil, errNotConfigured
+				}
+				res, err := s.Cron.Set(spec)
+				return spec, res, err
+			})(w, r)
+			return
+		}
+		s.op("cron.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			if s.Cron == nil {
+				return nil, nil, errNotConfigured
+			}
+			jobs, err := s.Cron.List(r.URL.Query().Get("user"))
+			return nil, map[string]any{"jobs": jobs}, err
+		})(w, r)
+	})
 	mux.HandleFunc("/v1/sftp", s.op("sftp.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		if s.SFTP == nil {
 			return nil, nil, errNotConfigured
@@ -232,7 +292,8 @@ func (s *Server) Handler() http.Handler {
 		if s.Domains == nil {
 			return nil, nil, errNotConfigured
 		}
-		return nil, map[string]any{"versions": s.Domains.PHPVersions()}, nil
+		return nil, map[string]any{"versions": s.Domains.PHPVersions(), "extensions": s.Domains.PHP.Extensions(execx.Exec),
+			"defaults": domains.DefaultPHPSettings, "default_max_children": s.Domains.PHP.MaxChildren}, nil
 	}))
 	mux.HandleFunc("/v1/domains/delete", s.opFor(http.MethodPost, "domains.delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec domains.DeleteSpec

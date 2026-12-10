@@ -180,6 +180,7 @@ new #[Title('My sites')] class extends Component {
                 </flux:text>
                 @if ($db->status === \App\Enums\DatabaseStatus::Active)
                     <flux:button size="sm" class="mt-2" wire:click="resetPassword({{ $db->id }})">{{ __('Reset password') }}</flux:button>
+                    <flux:button size="sm" class="mt-2" :href="route('databases.access', $db)" wire:navigate>{{ __('Logins & remote access') }}</flux:button>
                 @endif
             </div>
         @endforeach

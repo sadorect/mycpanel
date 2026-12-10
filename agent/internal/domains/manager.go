@@ -33,6 +33,9 @@ type Manager struct {
 	// UserInUse lists other resources (e.g. databases) still owned by a
 	// system user; the account is kept while it returns anything.
 	UserInUse func(user string) ([]string, error)
+	// BeforeUserRemove runs just before an account is deleted (e.g. to
+	// remove its crontab, which needs the account to exist).
+	BeforeUserRemove func(user string) error
 	// UserRemoved cleans up after an account is deleted (e.g. its SFTP keys).
 	UserRemoved func(user string) error
 	Users       Users
@@ -49,15 +52,17 @@ type Manager struct {
 
 // Record is the agent's proof of ownership: it only touches what records list.
 type Record struct {
-	Domain      string    `json:"domain"`
-	User        string    `json:"user"`
-	CreatedUser bool      `json:"created_user"`
-	WebServer   string    `json:"web_server"`
-	DocRoot     string    `json:"doc_root"`
-	PHP         string    `json:"php,omitempty"`
-	WebDir      string    `json:"web_dir,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	HTTPS       *HTTPS    `json:"https,omitempty"`
+	Domain      string `json:"domain"`
+	User        string `json:"user"`
+	CreatedUser bool   `json:"created_user"`
+	WebServer   string `json:"web_server"`
+	DocRoot     string `json:"doc_root"`
+	PHP         string `json:"php,omitempty"`
+	WebDir      string `json:"web_dir,omitempty"`
+	// PHPSettings: nil means the defaults.
+	PHPSettings *PHPSettings `json:"php_settings,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	HTTPS       *HTTPS       `json:"https,omitempty"`
 	// Cert is filled in for API listings only, from the installed file.
 	Cert *certs.Info `json:"cert,omitempty"`
 }
@@ -75,7 +80,9 @@ type CreateSpec struct {
 	User   string `json:"user"`
 	PHP    string `json:"php"`     // "" = static site, else an installed version like "8.3"
 	WebDir string `json:"web_dir"` // "" = public_html, else e.g. "public" (Laravel)
-	DryRun bool   `json:"dry_run"`
+	// PHPSettings: nil = defaults
+	PHPSettings *PHPSettings `json:"php_settings,omitempty"`
+	DryRun      bool         `json:"dry_run"`
 }
 
 // UpdateSpec is the complete desired state for the changeable settings.
@@ -83,7 +90,9 @@ type UpdateSpec struct {
 	Domain string `json:"domain"`
 	PHP    string `json:"php"`
 	WebDir string `json:"web_dir"`
-	DryRun bool   `json:"dry_run"`
+	// PHPSettings: nil keeps the current settings.
+	PHPSettings *PHPSettings `json:"php_settings,omitempty"`
+	DryRun      bool         `json:"dry_run"`
 }
 
 type DeleteSpec struct {
@@ -199,18 +208,12 @@ func (m *Manager) otherSiteOf(user, except string) (*Record, error) {
 	return nil, nil
 }
 
-// poolInUse reports whether a site other than `except` uses user's pool for version.
-func (m *Manager) poolInUse(user, version, except string) (bool, error) {
-	recs, err := m.List()
-	if err != nil {
-		return false, err
+// Settings returns the site's effective PHP limits.
+func (r Record) Settings() PHPSettings {
+	if r.PHPSettings == nil {
+		return DefaultPHPSettings
 	}
-	for _, r := range recs {
-		if r.User == user && r.PHP == version && r.Domain != except {
-			return true, nil
-		}
-	}
-	return false, nil
+	return r.PHPSettings.WithDefaults()
 }
 
 func (m *Manager) render(domain, user, webDir, php string) (string, error) {
@@ -221,7 +224,9 @@ func (m *Manager) render(domain, user, webDir, php string) (string, error) {
 func (m *Manager) renderRecord(r Record) (string, error) {
 	v := vhost{Domain: r.Domain, DocRoot: m.docRoot(r.Domain, r.User, r.WebDir), LogDir: m.logDir(r.Domain, r.User)}
 	if r.PHP != "" {
-		v.PHPSocket = m.PHP.socket(m.PHP.Versions[r.PHP], r.User)
+		v.PHPSocket = m.PHP.socket(m.PHP.Versions[r.PHP], r.Domain)
+		s := r.Settings()
+		v.MaxBodyMB, v.TimeoutSec = s.PostMB(), s.TimeoutSec()
 	}
 	if m.Certs != nil {
 		v.ACMEWebroot = m.Certs.WebrootDir()
@@ -242,22 +247,28 @@ func (m *Manager) validatePHP(version string) (PHPVersion, error) {
 	return v, m.Web.CheckPHPSupport(m.Run)
 }
 
-// poolSteps adds user's PHP-FPM pool for v, unless another site already has it.
-func (m *Manager) poolSteps(user string, v PHPVersion, res *Result, exceptDomain string) ([]mutate.Step, error) {
-	inUse, err := m.poolInUse(user, v.Version, exceptDomain)
-	if err != nil || inUse {
-		return nil, err
-	}
-	file := m.PHP.poolFile(v, user)
-	if fileExists(file) {
-		return nil, conflict(file + " already exists and was not created for a mycpanel site; refusing to overwrite it")
-	}
-	home := m.home(user)
-	cfg, err := m.PHP.renderPool(v, user, home)
+// poolSteps writes (or rewrites) the site's PHP-FPM pool for r.PHP, tests
+// FPM and reloads it. An existing file not written for this site is refused.
+func (m *Manager) poolSteps(r Record, res *Result) ([]mutate.Step, error) {
+	v := m.PHP.Versions[r.PHP]
+	file := m.PHP.poolFile(v, r.Domain)
+	home := m.home(r.User)
+	cfg, err := m.PHP.renderPool(v, r.Domain, r.User, home, m.logDir(r.Domain, r.User), r.Settings())
 	if err != nil {
 		return nil, err
 	}
+	old, readErr := os.ReadFile(file)
+	if readErr == nil && !strings.HasPrefix(string(old), poolMarker) {
+		return nil, conflict(file + " already exists and was not created for a mycpanel site; refusing to overwrite it")
+	}
+	if readErr == nil && string(old) == cfg {
+		return nil, nil
+	}
 	res.Pool = cfg
+	verb := "write"
+	if readErr == nil {
+		verb = "rewrite"
+	}
 	return []mutate.Step{
 		{
 			Desc: "create " + home + "/tmp (private) and " + home + "/logs for PHP",
@@ -269,7 +280,7 @@ func (m *Manager) poolSteps(user string, v PHPVersion, res *Result, exceptDomain
 					if err := os.Mkdir(d, mode); err != nil {
 						return err
 					}
-					if err := m.Users.Chown(d, user); err != nil {
+					if err := m.Users.Chown(d, r.User); err != nil {
 						return err
 					}
 				}
@@ -277,14 +288,20 @@ func (m *Manager) poolSteps(user string, v PHPVersion, res *Result, exceptDomain
 			},
 		},
 		{
-			Desc: "write PHP " + v.Version + " FPM pool " + file + " (runs as " + user + ")",
+			Desc: verb + " PHP " + v.Version + " FPM pool " + file + " (runs as " + r.User + "; " + describeSettings(r.Settings(), m.PHP.MaxChildren) + ")",
 			Do:   func() error { return writeAtomic(file, []byte(cfg), 0o644) },
 			// Removing the file is not enough: FPM keeps the pool until reloaded.
 			Undo: func() error {
-				if err := removeIfExists(file); err != nil {
+				var err error
+				if readErr == nil {
+					err = writeAtomic(file, old, 0o644)
+				} else {
+					err = removeIfExists(file)
+				}
+				if err != nil {
 					return err
 				}
-				_, err := reloadFPM(m.Run, v)
+				_, err = reloadFPM(m.Run, v)
 				return err
 			},
 		},
@@ -305,14 +322,18 @@ func (m *Manager) poolSteps(user string, v PHPVersion, res *Result, exceptDomain
 	}, nil
 }
 
-// poolRemoveSteps removes user's pool for version if no other site needs it.
-func (m *Manager) poolRemoveSteps(user, version, exceptDomain string, res *Result) ([]mutate.Step, error) {
+func describeSettings(s PHPSettings, defChildren int) string {
+	children := defChildren
+	if s.MaxChildren > 0 {
+		children = s.MaxChildren
+	}
+	return fmt.Sprintf("memory %d MB, uploads %d MB, %d s, %d workers", s.MemoryMB, s.UploadMB, s.MaxExecSec, children)
+}
+
+// poolRemoveSteps removes the site's pool for version.
+func (m *Manager) poolRemoveSteps(domain, version string, res *Result) ([]mutate.Step, error) {
 	if version == "" {
 		return nil, nil
-	}
-	inUse, err := m.poolInUse(user, version, exceptDomain)
-	if err != nil || inUse {
-		return nil, err
 	}
 	var v PHPVersion
 	ok := false
@@ -323,7 +344,7 @@ func (m *Manager) poolRemoveSteps(user, version, exceptDomain string, res *Resul
 		res.Notes = append(res.Notes, "PHP "+version+" is no longer installed; nothing to clean up for it")
 		return nil, nil
 	}
-	file := m.PHP.poolFile(v, user)
+	file := m.PHP.poolFile(v, domain)
 	old, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -333,7 +354,7 @@ func (m *Manager) poolRemoveSteps(user, version, exceptDomain string, res *Resul
 	}
 	return []mutate.Step{
 		{
-			Desc: "remove PHP " + version + " FPM pool " + file + " (no other site of " + user + " uses it)",
+			Desc: "remove PHP " + version + " FPM pool " + file,
 			Do:   func() error { return removeIfExists(file) },
 			Undo: func() error { return writeAtomic(file, old, 0o644) },
 		},
@@ -399,10 +420,13 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 	if err := ValidateWebDir(spec.WebDir); err != nil {
 		return nil, err
 	}
-	var phpv PHPVersion
+	if spec.PHPSettings != nil {
+		if err := spec.PHPSettings.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	if spec.PHP != "" {
-		var err error
-		if phpv, err = m.validatePHP(spec.PHP); err != nil {
+		if _, err := m.validatePHP(spec.PHP); err != nil {
 			return nil, err
 		}
 	}
@@ -458,13 +482,13 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 		res.Notes = append(res.Notes, fmt.Sprintf("reusing system user %q (already owns %s)", spec.User, other.Domain))
 	}
 
-	config, err := m.render(spec.Domain, spec.User, spec.WebDir, spec.PHP)
+	rec := Record{Domain: spec.Domain, User: spec.User, CreatedUser: userIsOurs, WebServer: m.Web.Kind, DocRoot: docRoot,
+		PHP: spec.PHP, WebDir: spec.WebDir, PHPSettings: spec.PHPSettings, CreatedAt: m.now().UTC()}
+	config, err := m.renderRecord(rec)
 	if err != nil {
 		return nil, err
 	}
 	res.Config = config
-	rec := Record{Domain: spec.Domain, User: spec.User, CreatedUser: userIsOurs, WebServer: m.Web.Kind, DocRoot: docRoot,
-		PHP: spec.PHP, WebDir: spec.WebDir, CreatedAt: m.now().UTC()}
 
 	var steps []mutate.Step
 	if createUser {
@@ -530,7 +554,7 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 		},
 	)
 	if spec.PHP != "" {
-		ps, err := m.poolSteps(spec.User, phpv, res, spec.Domain)
+		ps, err := m.poolSteps(rec, res)
 		if err != nil {
 			return nil, err
 		}
@@ -606,10 +630,13 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 	if err := ValidateWebDir(spec.WebDir); err != nil {
 		return nil, err
 	}
-	var phpv PHPVersion
+	if spec.PHPSettings != nil {
+		if err := spec.PHPSettings.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	if spec.PHP != "" {
-		var err error
-		if phpv, err = m.validatePHP(spec.PHP); err != nil {
+		if _, err := m.validatePHP(spec.PHP); err != nil {
 			return nil, err
 		}
 	}
@@ -624,7 +651,18 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 		return nil, notFound(spec.Domain + " is not managed by mycpanel")
 	}
 	res := &Result{Domain: rec.Domain, User: rec.User, PHP: spec.PHP, DocRoot: m.docRoot(rec.Domain, rec.User, spec.WebDir), Status: "planned"}
-	if rec.PHP == spec.PHP && rec.WebDir == spec.WebDir {
+	updated := *rec
+	updated.PHP, updated.WebDir, updated.DocRoot = spec.PHP, spec.WebDir, res.DocRoot
+	if spec.PHPSettings != nil {
+		s := *spec.PHPSettings
+		if s == (PHPSettings{}) {
+			updated.PHPSettings = nil
+		} else {
+			updated.PHPSettings = &s
+		}
+	}
+	settingsChanged := rec.Settings() != updated.Settings()
+	if rec.PHP == spec.PHP && rec.WebDir == spec.WebDir && !settingsChanged {
 		res.Status = "unchanged"
 		res.Steps = []string{}
 		return res, nil
@@ -634,8 +672,6 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading current config: %w", err)
 	}
-	updated := *rec
-	updated.PHP, updated.WebDir, updated.DocRoot = spec.PHP, spec.WebDir, res.DocRoot
 	config, err := m.renderRecord(updated)
 	if err != nil {
 		return nil, err
@@ -643,8 +679,8 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 	res.Config = config
 
 	var steps []mutate.Step
-	if spec.PHP != "" && spec.PHP != rec.PHP {
-		ps, err := m.poolSteps(rec.User, phpv, res, rec.Domain)
+	if spec.PHP != "" {
+		ps, err := m.poolSteps(updated, res) // nothing when the pool is already as wanted
 		if err != nil {
 			return nil, err
 		}
@@ -653,14 +689,18 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 	if spec.WebDir != rec.WebDir {
 		steps = append(steps, m.docRootSteps(rec.Domain, rec.User, spec.WebDir)...)
 	}
+	if string(oldConfig) != config {
+		steps = append(steps,
+			mutate.Step{
+				Desc: "rewrite " + m.Web.Kind + " config " + conf,
+				Do:   func() error { return writeAtomic(conf, []byte(config), 0o644) },
+				Undo: func() error { return writeAtomic(conf, oldConfig, 0o644) },
+			},
+			m.webTestStep(),
+			m.webReloadStep(res),
+		)
+	}
 	steps = append(steps,
-		mutate.Step{
-			Desc: "rewrite " + m.Web.Kind + " config " + conf,
-			Do:   func() error { return writeAtomic(conf, []byte(config), 0o644) },
-			Undo: func() error { return writeAtomic(conf, oldConfig, 0o644) },
-		},
-		m.webTestStep(),
-		m.webReloadStep(res),
 		mutate.Step{
 			Desc: "update ownership record",
 			Do:   func() error { return m.saveRecord(updated) },
@@ -668,7 +708,7 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 		},
 	)
 	if rec.PHP != spec.PHP {
-		rs, err := m.poolRemoveSteps(rec.User, rec.PHP, rec.Domain, res)
+		rs, err := m.poolRemoveSteps(rec.Domain, rec.PHP, res)
 		if err != nil {
 			return nil, err
 		}
@@ -733,7 +773,7 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 		m.webReloadStep(nil),
 	}
 	// The pool goes before the account: userdel refuses while FPM workers run as the user.
-	rs, err := m.poolRemoveSteps(rec.User, rec.PHP, rec.Domain, res)
+	rs, err := m.poolRemoveSteps(rec.Domain, rec.PHP, res)
 	if err != nil {
 		return nil, err
 	}
@@ -770,6 +810,11 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 			steps = append(steps, mutate.Step{
 				Desc: fmt.Sprintf("delete system user %s and its home directory (irreversible)", rec.User),
 				Do: func() error {
+					if m.BeforeUserRemove != nil {
+						if err := m.BeforeUserRemove(rec.User); err != nil {
+							return err
+						}
+					}
 					if err := m.Users.Delete(rec.User, true); err != nil {
 						return err
 					}

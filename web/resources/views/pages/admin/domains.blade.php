@@ -53,6 +53,12 @@ new #[Title('Domains')] class extends Component {
     public string $editPhp = '';
     public string $editWebDir = '';
     public ?array $editPreview = null;
+
+    /** Per-site PHP limits (0 = server default). */
+    public int $memoryMb = 0;
+    public int $uploadMb = 0;
+    public int $maxExecSec = 0;
+    public int $maxChildren = 0;
     public ?string $editError = null;
 
     public function mount(): void
@@ -64,15 +70,41 @@ new #[Title('Domains')] class extends Component {
     /** Installed PHP-FPM versions (cached briefly; empty if the agent is down). */
     public function phpVersions(): array
     {
-        return Cache::remember('agent.php_versions', 60, function () {
+        return $this->phpInfo()['versions'] ?? [];
+    }
+
+    /** Versions, loaded extensions per version and default limits. */
+    public function phpInfo(): array
+    {
+        return Cache::remember('agent.php_info', 60, function () {
             try {
-                return app(AgentClient::class)->phpVersions();
+                return app(AgentClient::class)->phpInfo();
             } catch (AgentException $e) {
                 report($e);
 
                 return [];
             }
         });
+    }
+
+    private function editedSettings(): ?array
+    {
+        if ($this->editPhp === '') {
+            return null;
+        }
+
+        return ['memory_mb' => $this->memoryMb, 'upload_mb' => $this->uploadMb, 'max_execution_sec' => $this->maxExecSec, 'max_children' => $this->maxChildren];
+    }
+
+    private function validateEdit(): void
+    {
+        $this->validate([
+            'editPhp' => $this->phpRule(), 'editWebDir' => $this->webDirRule(),
+            'memoryMb' => ['integer', function ($a, $v, $fail) { if ($v !== 0 && ($v < 32 || $v > 4096)) { $fail(__('32-4096 MB, or 0 for the default.')); } }],
+            'uploadMb' => ['integer', function ($a, $v, $fail) { if ($v !== 0 && ($v < 1 || $v > 2048)) { $fail(__('1-2048 MB, or 0 for the default.')); } }],
+            'maxExecSec' => ['integer', function ($a, $v, $fail) { if ($v !== 0 && ($v < 5 || $v > 3600)) { $fail(__('5-3600 seconds, or 0 for the default.')); } }],
+            'maxChildren' => ['integer', 'min:0', 'max:200'],
+        ]);
     }
 
     private function phpRule(): array
@@ -229,6 +261,11 @@ new #[Title('Domains')] class extends Component {
         $this->editingId = $id;
         $this->editPhp = (string) $domain->php_version;
         $this->editWebDir = $domain->web_dir;
+        $s = $domain->php_settings ?? [];
+        $this->memoryMb = (int) ($s['memory_mb'] ?? 0);
+        $this->uploadMb = (int) ($s['upload_mb'] ?? 0);
+        $this->maxExecSec = (int) ($s['max_execution_sec'] ?? 0);
+        $this->maxChildren = (int) ($s['max_children'] ?? 0);
         $this->reset('editPreview', 'editError');
         $this->resetErrorBag();
         Flux::modal('edit-domain')->show();
@@ -250,11 +287,11 @@ new #[Title('Domains')] class extends Component {
         $this->authorizeAdmin();
         $domain = Domain::findOrFail($this->editingId);
         $this->updatedEditWebDir();
-        $this->validate(['editPhp' => $this->phpRule(), 'editWebDir' => $this->webDirRule()]);
+        $this->validateEdit();
 
         $this->reset('editPreview', 'editError');
         try {
-            $this->editPreview = app(AgentClient::class)->updateDomain($domain->domain, $this->editPhp ?: null, $this->editWebDir, dryRun: true);
+            $this->editPreview = app(AgentClient::class)->updateDomain($domain->domain, $this->editPhp ?: null, $this->editWebDir, dryRun: true, phpSettings: $this->editedSettings());
         } catch (AgentException $e) {
             report($e);
             $this->editError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
@@ -267,7 +304,7 @@ new #[Title('Domains')] class extends Component {
         $domain = Domain::findOrFail($this->editingId);
         abort_unless($domain->status === DomainStatus::Active, 422);
         abort_unless($this->editPreview !== null, 422, __('Preview the change first.'));
-        $this->validate(['editPhp' => $this->phpRule(), 'editWebDir' => $this->webDirRule()]);
+        $this->validateEdit();
 
         if (($this->editPreview['status'] ?? '') === 'unchanged') {
             Flux::modal('edit-domain')->close();
@@ -275,8 +312,8 @@ new #[Title('Domains')] class extends Component {
             return;
         }
         $domain->forceFill(['status' => DomainStatus::Updating, 'last_error' => null])->save();
-        AuditLogger::record('domain.update_requested', $domain->owner, ['domain' => $domain->domain, 'php' => $this->editPhp ?: null, 'web_dir' => $this->editWebDir]);
-        UpdateDomain::dispatch($domain->id, $this->editPhp ?: null, $this->editWebDir, Auth::id());
+        AuditLogger::record('domain.update_requested', $domain->owner, ['domain' => $domain->domain, 'php' => $this->editPhp ?: null, 'web_dir' => $this->editWebDir, 'php_settings' => $this->editedSettings()]);
+        UpdateDomain::dispatch($domain->id, $this->editPhp ?: null, $this->editWebDir, Auth::id(), $this->editedSettings());
 
         $this->reset('editingId', 'editPhp', 'editWebDir', 'editPreview', 'editError');
         Flux::modal('edit-domain')->close();
@@ -298,6 +335,9 @@ new #[Title('Domains')] class extends Component {
 
     public function updated($property): void
     {
+        if (in_array($property, ['memoryMb', 'uploadMb', 'maxExecSec', 'maxChildren'], true)) {
+            $this->editPreview = null;
+        }
         if (in_array($property, ['httpsEnable', 'httpsHsts', 'httpsWww'], true)) {
             $this->httpsPreview = null;
         }
@@ -404,6 +444,7 @@ new #[Title('Domains')] class extends Component {
             'editing' => $this->editingId ? Domain::find($this->editingId) : null,
             'httpsDomain' => $this->httpsId ? Domain::find($this->httpsId) : null,
             'phpVersions' => $this->phpVersions(),
+            'phpInfo' => $this->phpInfo(),
         ];
     }
 };
@@ -529,6 +570,22 @@ new #[Title('Domains')] class extends Component {
                     @endforeach
                 </flux:select>
                 <flux:input wire:model.blur="editWebDir" :label="__('Web directory')" :description="__('Inside public_html. Created if missing; existing files are not moved.')" placeholder="public" autocomplete="off" />
+                @if ($editPhp !== '')
+                    @php($def = $phpInfo['defaults'] ?? [])
+                    <div class="grid grid-cols-2 gap-3" data-test="php-limits">
+                        <flux:input type="number" wire:model.live.debounce.500ms="memoryMb" :label="__('Memory limit (MB)')" :description="__('0 = default (:n)', ['n' => $def['memory_mb'] ?? 256])" min="0" />
+                        <flux:input type="number" wire:model.live.debounce.500ms="uploadMb" :label="__('Max upload (MB)')" :description="__('0 = default (:n). Request size limit follows.', ['n' => $def['upload_mb'] ?? 64])" min="0" />
+                        <flux:input type="number" wire:model.live.debounce.500ms="maxExecSec" :label="__('Max execution time (s)')" :description="__('0 = default (:n). Timeouts follow.', ['n' => $def['max_execution_sec'] ?? 60])" min="0" />
+                        <flux:input type="number" wire:model.live.debounce.500ms="maxChildren" :label="__('Max PHP workers')" :description="__('0 = server default (:n)', ['n' => $phpInfo['default_max_children'] ?? 5])" min="0" />
+                    </div>
+                    @if ($ext = ($phpInfo['extensions'][$editPhp] ?? []))
+                        <details class="text-sm">
+                            <summary class="cursor-pointer text-zinc-500">{{ __('PHP :v extensions (:n loaded)', ['v' => $editPhp, 'n' => count($ext)]) }}</summary>
+                            <p class="mt-1 font-mono text-xs" data-test="php-extensions">{{ implode(', ', $ext) }}</p>
+                            <flux:text size="sm">{{ __('Others are installed by an administrator with the system package manager (e.g. php:v-intl).', ['v' => $editPhp]) }}</flux:text>
+                        </details>
+                    @endif
+                @endif
                 @if ($editError)
                     <flux:callout variant="danger" icon="exclamation-triangle" :heading="__('The agent refused this change')">
                         <pre class="whitespace-pre-wrap text-xs">{{ $editError }}</pre>

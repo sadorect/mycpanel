@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.7.0: monitoring, processes, logs, domain management, per-owner PHP-FPM, MySQL/MariaDB + PostgreSQL databases, HTTPS with automatic renewal and jailed SFTP for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.8.0: monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -56,6 +56,10 @@ and will be retired once auth and files are ported.
 | `POST /v1/sftp/enable` / `disable` `{"user","dry_run"}` | grant (group membership, sshd drop-in tested before reload, chroot-ready home) or revoke (and end open sessions) |
 | `POST /v1/sftp/password` `{"user"}` | generate and set a login password (via `chpasswd` stdin), returned once; never audited |
 | `POST /v1/sftp/keys` `{"user","add":[lines],"remove":[fingerprints]}` | validated public keys; options such as `command=` refused |
+| `POST /v1/domains/update` `php_settings` | `{"memory_mb","upload_mb","max_execution_sec","max_children"}`; omitted keeps the current limits, all zero restores the defaults |
+| `POST /v1/databases/logins` `{"engine","name","login","read_only","dry_run"}` | add a login to a database (full, or read-only); password returned once. `/v1/databases/logins/delete` removes one (objects it created go to the main login) |
+| `POST /v1/databases/hosts` `{"engine","name","login","hosts","dry_run"}` | remote addresses allowed for a login (empty = local only). MySQL: one account per address, so a new password is generated and returned once; PostgreSQL: `mycpanel_hba.conf`, password unchanged. `/v1/databases/password` takes `login` too |
+| `GET /v1/cron?user=` / `POST /v1/cron` `{"user","jobs","dry_run"}` | an account's cron jobs (`schedule`, `command`, `timeout_min`, `allow_overlap`, `enabled`); POST replaces the list, new jobs get an id |
 | `GET /v1/php` | installed PHP-FPM versions (`/etc/php/X.Y/fpm`), oldest first |
 | `GET /v1/databases/engines` | configured database servers, their versions, or why they do not answer |
 | `GET /v1/databases` | managed databases with owner and current size (approximate for InnoDB) |
@@ -66,7 +70,7 @@ and will be retired once auth and files are ported.
 Errors from the database server itself (down, refused) are 502 with its message in `detail` (passwords scrubbed).
 | `POST /v1/domains/delete` `{"domain","remove_user","dry_run"}` | back up and remove the vhost, test, reload; files kept unless `remove_user` and no other site uses that account (then the account and home go, as the last, irreversible step) |
 
-Domain management is enabled with `--webserver nginx|apache` (`--home-base`, `--state-dir` adjust paths; `--web-group` (default `www-data`) is given access to PHP sockets; `--php-max-children` caps PHP workers per owner; `--sandbox DIR` for development). Write requests must be `application/json`, at most 64 KiB, with no unknown fields; 409 means a conflict with something mycpanel did not create, 422 means the web server rejected the config (its own output is returned and the change was rolled back).
+Domain management is enabled with `--webserver nginx|apache` (`--home-base`, `--state-dir` adjust paths; `--web-group` (default `www-data`) is given access to PHP sockets; `--php-max-children` is the default cap on PHP workers per site (sites can override it); `--sandbox DIR` for development). Write requests must be `application/json`, at most 64 KiB, with no unknown fields; 409 means a conflict with something mycpanel did not create, 422 means the web server rejected the config (its own output is returned and the change was rolled back).
 
 Errors are `{"error": "..."}`: 400 (bad or malformed parameters; unparseable query strings are rejected, not ignored), 403 (peer or unit not allowed), 504 (journal read timed out; the limit is 20 s because cold reads of a multi-GB journal are slow), 500 (internal, detail only in the audit log, including the tool's stderr).
 
@@ -110,15 +114,24 @@ things that record says it owns. It never edits a config it did not write.
 ### What a site gets (step 4 + 4b)
 
 - **Isolation**: one system user per owner, no login shell, home `0711`.
-  PHP runs in a per-owner PHP-FPM pool *as that user*, with `open_basedir`
+  PHP runs in a per-site PHP-FPM pool *as that user*, with `open_basedir`
   limited to the home directory and private `tmp` for uploads and sessions.
   One account never holds two panel users' sites.
-- **PHP-FPM pool** (`/etc/php/X.Y/fpm/pool.d/mycpanel-<user>.conf`):
-  `pm = ondemand` (no idle workers, so hundreds of small sites cost almost no
-  memory), `max_children` cap, workers recycled every 500 requests, 300 s
-  request limit, slow log after 5 s, errors to `~/logs`, OPcache on, larger
-  realpath cache. Shared by all sites of the same owner on the same version,
-  removed with the last one. Checked with `php-fpm -t` before reload; the
+- **PHP-FPM pool** (`/etc/php/X.Y/fpm/pool.d/mycpanel-<domain>.conf`, one
+  per site since step 8 so each site has its own limits; older per-owner
+  pools are migrated at agent start, in one plan that restores the old
+  layout on failure): `pm = ondemand` (no idle workers, so hundreds of small
+  sites cost almost no memory), `max_children` cap, workers recycled every
+  500 requests, slow log after 5 s, errors to the site's `logs/`, OPcache
+  on, larger realpath cache. Per-site limits (defaults in brackets):
+  `memory_limit` [256 MB, hard: `php_admin_value`], `upload_max_filesize`
+  [64 MB] with `post_max_size` 8 MB above it and the web server's request
+  body limit equal to that, `max_execution_time` [60 s; the app may change
+  it] with `request_terminate_timeout` and the proxy/FastCGI timeout 30 s
+  above it (a slow script gets PHP's error rather than a 504), and
+  `max_children` [`--php-max-children`]. Per-site pools do not add idle
+  cost (ondemand); capping an owner's total CPU/memory is step 11.
+  Checked with `php-fpm -t` before reload; the
   pool is reloaded before the web server so the socket exists first. A
   stopped PHP-FPM is reported as a warning on the result, not ignored.
 - **Vhost**: gzip/deflate for text including HTML, 30-day caching for static
@@ -175,6 +188,46 @@ challenge path still reachable, TLS 1.2 with an ECDHE-GCM cipher → the
 renewal loop replaced the certificate on its own → deletion removed it.
 Not yet exercised against Let's Encrypt itself: do a first run with
 `--acme-directory` set to Let's Encrypt staging.
+
+### Per-site PHP limits, database access and cron (step 8)
+
+- **PHP limits**: see "What a site gets". Shown with the installed versions
+  and the extensions each PHP-FPM loads (`php-fpmX.Y -m`, i.e. FPM's own
+  ini). Installing extensions stays a package-manager action for the admin.
+- **Extra database logins**: names carry the owner prefix like databases.
+  Read-only on MySQL is `SELECT, SHOW VIEW`; on PostgreSQL `SELECT` on the
+  `public` schema plus default privileges, so tables the main login creates
+  later are readable too. Full-access logins on PostgreSQL are members of
+  the main login. Deleting a login hands anything it created to the main
+  login (`REASSIGN OWNED`); deleting the database drops its logins.
+- **Remote access** is an allowlist of IP addresses or IPv4 networks (/8 or
+  narrower; never "anywhere"; no host names, which depend on DNS). MySQL:
+  an account per address (`ip/netmask` form, understood by MySQL and
+  MariaDB), all sharing one password, so changing the list sets a new one.
+  PostgreSQL 16+: rules in `mycpanel_hba.conf`, included once from the top
+  of `pg_hba.conf`; each line matches only its own database, login and
+  address. The server parses the files (`pg_hba_file_rules`) before the
+  reload; an error restores both files. The result notes when the server
+  listens locally only (`bind_address` / `listen_addresses`) and reminds
+  that the firewall must allow the addresses: changing the listener needs
+  a database restart, which is left to the administrator on purpose.
+- **Cron** (`--cron`): the agent's record is the truth and the account's
+  crontab is generated from it (`crontab -u USER -`, read back to confirm).
+  Each job runs from the home directory under `timeout` (default 60 min),
+  under `flock -n` so a slow run is skipped rather than piling up (unless
+  overlap is allowed), with output appended to `~/logs/cron.log` (rotated
+  with the other logs); `%` is escaped for cron. Schedules are validated
+  field by field (ranges, steps, names, macros). The crontab is removed
+  before the account is deleted.
+
+Verified against real servers (`scripts/test-db-servers.sh`, which now also
+opens loopback TCP ports): read-only logins can read, including later
+tables, and cannot write; remote logins connect over TCP only from allowed
+addresses and only to their database; password resets cover every host
+entry; deleting logins or the database leaves no accounts or rules behind.
+Real `php-fpm -t` accepts the per-site pool with limits; the generated cron
+line runs unchanged through the real `sh` after cron's `%` handling. Not
+exercised here: installing a crontab for another account (needs root).
 
 ### SFTP for owners (step 7)
 
@@ -265,7 +318,7 @@ without root and without touching the real host.
 | 5 (done) | databases page: preview then create, password shown once, reset (with password confirmation), delete with typed confirmation (queued dump + drop), sizes; "My sites" lists own databases with connection details and self-service password reset | MySQL/MariaDB and PostgreSQL engines, scoped grants, connection caps, SCRAM verifiers, dump before drop, ownership records, account-deletion guard. **One login per database**: extra logins or read-only users per database are part of step 8 |
 | 6 (done) | HTTPS dialog with preview (redirect, www, HSTS with a warning), queued `ConfigureHttps` job, certificate badge (days left, renewal errors) on domains and "My sites", hourly sync + attention audit | ACME client, challenge webroot alias in every vhost, DNS preflight, TLS/HTTP2/HSTS vhosts, rollback, renewal loop, certificate cleanup on delete, `mycpanel-devca` for local HTTPS. **Not covered**: DNS-01 (wildcards), uploading your own certificate: see step 14 |
 | 7 (done) | admin "SFTP access" page (enable/disable with preview); "My sites": connection command, add/remove keys, set password shown once (with password confirmation); audit entries | `Match Group` drop-in tested before reload, chroot-ready homes, root-owned key files with validation, `chpasswd` via stdin, session termination on disable, key cleanup on account deletion |
-| 8 | per-site PHP settings and extra database logins | additional/read-only logins per database, remote access by IP allowlist; `memory_limit`, `upload_max_filesize`/`post_max_size` (kept in step with `client_max_body_size`), `max_execution_time`, per-pool `max_children` override; installed extensions list; per-owner cron jobs |
+| 8 (done) | PHP limits and extensions list in the Settings dialog; "Logins & remote access" page per database (admins and owners: add/delete logins, remote addresses with preview, password resets shown once after password confirmation); "Cron jobs" page (owners for their accounts, admins for all); audit entries | per-site pools with limits (body limit and timeouts follow), legacy pool migration, extra logins, remote allowlists (MySQL accounts, PostgreSQL hba include validated before reload), cron with timeout/flock/logging |
 | 9 | service control and live updates | start/stop/restart with a per-unit allowlist (never `ssh` or the agent) and dry run; Reverb/SSE push instead of polling |
 | 10 | backups and restore | per-site files + databases to local/S3, schedules, retention, restore with dry run |
 | 11 | resource limits | disk quotas per owner, cgroup CPU/memory limits per user slice, usage on "My sites" |

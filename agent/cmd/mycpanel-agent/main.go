@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
@@ -53,6 +54,7 @@ func main() {
 	sftpGroup := flag.String("sftp-group", "mycpanel-sftp", "system group whose members get jailed SFTP access")
 	sftpPasswords := flag.Bool("sftp-passwords", true, "allow password logins for SFTP users (keys always work)")
 	sshService := flag.String("ssh-service", "ssh", "systemd unit of the SSH server (ssh on Debian/Ubuntu, sshd elsewhere)")
+	cronOn := flag.Bool("cron", false, "enable per-owner cron jobs (needs --webserver)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -125,6 +127,11 @@ func main() {
 			Web: web, PHP: php, HomeBase: home, Users: users, Run: run,
 			StateDir: filepath.Join(state, "domains"), BackupDir: filepath.Join(state, "backups"),
 			LogrotateDir: filepath.Join(etc, "logrotate.d"),
+		}
+		if res, err := s.Domains.MigrateLegacyPools(); err != nil {
+			log.Printf("moving sites to per-site PHP pools FAILED (old layout restored, sites keep working): %v", err)
+		} else if res != nil {
+			log.Printf("moved PHP sites to per-site pools: %s", strings.Join(res.Steps, "; "))
 		}
 	}
 
@@ -289,6 +296,37 @@ func main() {
 		}
 		dm.UserRemoved = s.SFTP.Forget
 		log.Printf("SFTP enabled for members of %s", *sftpGroup)
+	}
+
+	if *cronOn {
+		if s.Domains == nil {
+			log.Fatal("--cron needs --webserver: cron jobs belong to the system users of mycpanel sites")
+		}
+		state := *stateDir
+		var run execx.Runner = execx.Exec
+		var runIn execx.RunnerIn = execx.ExecIn
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			state = filepath.Join(root, "var/lib/mycpanel")
+			run = simulated
+			runIn = func(ctx context.Context, _ string, name string, args ...string) ([]byte, error) {
+				return simulated(ctx, name, args...)
+			}
+		} else if _, err := exec.LookPath("crontab"); err != nil {
+			log.Fatal("--cron: crontab not found (install cron)")
+		}
+		dm := s.Domains
+		s.Cron = &cron.Manager{StateDir: filepath.Join(state, "cron"), HomeBase: dm.HomeBase, Run: run, RunIn: runIn,
+			Accounts: func() ([]string, error) {
+				recs, err := dm.List()
+				var out []string
+				for _, r := range recs {
+					out = append(out, r.User)
+				}
+				return out, err
+			}}
+		dm.BeforeUserRemove = s.Cron.Forget
+		log.Printf("cron jobs enabled")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -18,6 +18,7 @@ type fakeEngine struct {
 	dbs, users map[string]bool
 	passwords  map[string]string
 	failOn     string // method name that fails
+	remote     map[string][]string
 	calls      []string
 }
 
@@ -79,6 +80,30 @@ func (f *fakeEngine) Sizes(context.Context) (map[string]int64, error) {
 	}
 	return s, nil
 }
+func (f *fakeEngine) CreateLogin(_ context.Context, db, l, p string, ro bool, _ int) error {
+	if err := f.call("CreateLogin"); err != nil {
+		return err
+	}
+	f.users[l], f.passwords[l] = true, p
+	return nil
+}
+func (f *fakeEngine) DropLogin(_ context.Context, db, l string) error {
+	if err := f.call("DropLogin"); err != nil {
+		return err
+	}
+	delete(f.users, l)
+	return nil
+}
+func (f *fakeEngine) SetRemote(_ context.Context, db, l string, ro bool, p string, hosts []string, _ int) error {
+	if err := f.call("SetRemote"); err != nil {
+		return err
+	}
+	f.passwords[l] = p
+	f.remote = map[string][]string{l: hosts}
+	return nil
+}
+func (f *fakeEngine) RemoteNeedsPassword() bool                { return true }
+func (f *fakeEngine) Listening(context.Context) (bool, string) { return true, "bind_address 127.0.0.1" }
 func (f *fakeEngine) Dump(_ context.Context, n string, w io.Writer) error {
 	if err := f.call("Dump"); err != nil {
 		return err
@@ -288,5 +313,91 @@ func TestSCRAMVerifierMatchesRFC7677(t *testing.T) {
 	want := "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU="
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestExtraLoginsAndRemoteHosts(t *testing.T) {
+	m, f := newManager(t)
+	m.Create(CreateSpec{Engine: "mysql", Owner: "shop", Name: "shop_wp"})
+
+	if _, err := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "shop_wp", Login: "alice_ro"}); domains.KindOf(err) != domains.KindInvalid {
+		t.Errorf("login must carry the owner prefix: %v", err)
+	}
+	if _, err := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_wp"}); err == nil {
+		t.Error("main login name accepted")
+	}
+	dry, _ := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro", ReadOnly: true, DryRun: true})
+	if f.users["shop_ro"] || !strings.Contains(strings.Join(dry.Steps, " "), "read-only") {
+		t.Fatalf("dry run: %+v", dry)
+	}
+	res, err := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro", ReadOnly: true})
+	if err != nil || len(res.Password) != 24 || !f.users["shop_ro"] {
+		t.Fatalf("%+v %v", res, err)
+	}
+	recs, _ := m.List()
+	if len(recs[0].Logins) != 1 || !recs[0].Logins[0].ReadOnly {
+		t.Errorf("record %+v", recs[0])
+	}
+	if again, _ := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro", ReadOnly: true}); again.Status != "unchanged" || again.Password != "" {
+		t.Errorf("repeat must not change the password: %+v", again)
+	}
+	if _, err := m.SetPassword(PasswordSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro"}); err != nil {
+		t.Error(err)
+	}
+
+	for _, bad := range [][]string{{"0.0.0.0/0"}, {"10.0.0.0/4"}, {"db.example.com"}, {"::"}, {"2001:db8::/32"}} {
+		if _, err := m.SetHosts(HostsSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro", Hosts: bad}); domains.KindOf(err) != domains.KindInvalid {
+			t.Errorf("%v: %v", bad, err)
+		}
+	}
+	h, err := m.SetHosts(HostsSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro", Hosts: []string{"203.0.113.7", " 198.51.100.0/24", "203.0.113.7", "2001:db8::1"}})
+	if err != nil || h.Password == "" || len(f.remote["shop_ro"]) != 3 {
+		t.Fatalf("%+v %v %v", h, err, f.remote)
+	}
+	if !strings.Contains(strings.Join(h.Notes, " "), "local connections only") {
+		t.Errorf("must warn that the server is not listening remotely: %v", h.Notes)
+	}
+	recs, _ = m.List()
+	if strings.Join(recs[0].Logins[0].RemoteHosts, ",") != "198.51.100.0/24,2001:db8::1,203.0.113.7" {
+		t.Errorf("hosts %v", recs[0].Logins[0].RemoteHosts)
+	}
+
+	f.failOn = "SetRemote"
+	if _, err := m.SetHosts(HostsSpec{Engine: "mysql", Name: "shop_wp", Hosts: []string{"192.0.2.1"}}); err == nil {
+		t.Fatal("expected failure")
+	}
+	if recs, _ = m.List(); len(recs[0].RemoteHosts) != 0 {
+		t.Error("record must be restored after a failed change")
+	}
+	f.failOn = ""
+
+	del, err := m.DeleteLogin(LoginDeleteSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_ro"})
+	if err != nil || f.users["shop_ro"] || del.Status != "deleted" {
+		t.Fatalf("%+v %v", del, err)
+	}
+	m.CreateLogin(LoginSpec{Engine: "mysql", Name: "shop_wp", Login: "shop_app"})
+	f.calls = nil
+	m.Delete(DeleteSpec{Engine: "mysql", Name: "shop_wp"})
+	if f.users["shop_app"] || f.users["shop_wp"] || callIdx(f.calls, "DropLogin") < 0 {
+		t.Errorf("deleting the database must drop its extra logins: %v", f.calls)
+	}
+}
+
+func callIdx(calls []string, name string) int {
+	for i, c := range calls {
+		if c == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestNormalizeHosts(t *testing.T) {
+	got, err := NormalizeHosts([]string{"10.1.2.3/8", "192.0.2.5/32", "2001:DB8::1"})
+	if err != nil || strings.Join(got, ",") != "10.0.0.0/8,192.0.2.5,2001:db8::1" {
+		t.Errorf("%v %v", got, err)
+	}
+	if mysqlHost("198.51.100.0/24") != "198.51.100.0/255.255.255.0" || pgCIDR("192.0.2.5") != "192.0.2.5/32" || pgCIDR("2001:db8::1") != "2001:db8::1/128" {
+		t.Error("host forms")
 	}
 }

@@ -12,7 +12,9 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --web-group www-data \
   --databases mysql,postgresql \
   --acme-email admin@example.com \
-  --sftp
+  --sftp \
+  --cron
+# --cron: per-owner cron jobs (needs the cron package).
 # --sftp: jailed SFTP for site owners via /etc/ssh/sshd_config.d (OpenSSH
 # 8.2+, whose sshd_config must Include that directory, as Debian/Ubuntu do).
 # Add --sftp-passwords=false for key-only logins, --ssh-service sshd on

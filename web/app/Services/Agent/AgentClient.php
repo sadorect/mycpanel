@@ -79,9 +79,21 @@ class AgentClient
     }
 
     /** Sets the complete desired PHP version (null = static) and web directory of a site. */
-    public function updateDomain(string $domain, ?string $php, string $webDir = '', bool $dryRun = false): array
+    /** @param array{memory_mb?: int, upload_mb?: int, max_execution_sec?: int, max_children?: int}|null $phpSettings null keeps the current ones */
+    public function updateDomain(string $domain, ?string $php, string $webDir = '', bool $dryRun = false, ?array $phpSettings = null): array
     {
-        return $this->post('/v1/domains/update', ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]);
+        $body = ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun];
+        if ($phpSettings !== null) {
+            $body['php_settings'] = array_map('intval', $phpSettings);
+        }
+
+        return $this->post('/v1/domains/update', $body);
+    }
+
+    /** @return array{versions: list<string>, extensions: array<string, list<string>>, defaults: array, default_max_children: int} */
+    public function phpInfo(): array
+    {
+        return $this->get('/v1/php');
     }
 
     /** @return array{passwords_allowed: bool, accounts: list<array{user: string, enabled: bool, password_set: bool, keys: list<array>}>} */
@@ -142,9 +154,37 @@ class AgentClient
         return $this->post('/v1/databases', ['engine' => $engine, 'owner' => $owner, 'name' => $name, 'dry_run' => $dryRun]);
     }
 
-    public function resetDatabasePassword(string $engine, string $name): array
+    /** @param string $login empty = the database's main login */
+    public function resetDatabasePassword(string $engine, string $name, string $login = ''): array
     {
-        return $this->post('/v1/databases/password', ['engine' => $engine, 'name' => $name]);
+        return $this->post('/v1/databases/password', ['engine' => $engine, 'name' => $name, 'login' => $login]);
+    }
+
+    public function createDatabaseLogin(string $engine, string $name, string $login, bool $readOnly, bool $dryRun = false): array
+    {
+        return $this->post('/v1/databases/logins', ['engine' => $engine, 'name' => $name, 'login' => $login, 'read_only' => $readOnly, 'dry_run' => $dryRun]);
+    }
+
+    public function deleteDatabaseLogin(string $engine, string $name, string $login): array
+    {
+        return $this->post('/v1/databases/logins/delete', ['engine' => $engine, 'name' => $name, 'login' => $login]);
+    }
+
+    /** @param list<string> $hosts IP addresses / IPv4 networks; [] = local only */
+    public function setDatabaseHosts(string $engine, string $name, string $login, array $hosts, bool $dryRun = false): array
+    {
+        return $this->post('/v1/databases/hosts', ['engine' => $engine, 'name' => $name, 'login' => $login, 'hosts' => array_values($hosts), 'dry_run' => $dryRun]);
+    }
+
+    /** @return list<array{id: string, schedule: string, command: string, timeout_min: int, allow_overlap: bool, enabled: bool}> */
+    public function cronJobs(string $user): array
+    {
+        return $this->get('/v1/cron', ['user' => $user])['jobs'] ?? [];
+    }
+
+    public function setCronJobs(string $user, array $jobs, bool $dryRun = false): array
+    {
+        return $this->post('/v1/cron', ['user' => $user, 'jobs' => array_values($jobs), 'dry_run' => $dryRun], 60);
     }
 
     /** A real delete dumps the database first, which can take long for big ones. */

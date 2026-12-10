@@ -56,14 +56,96 @@ func (m *MySQL) DropDatabase(ctx context.Context, name string) error {
 	return err
 }
 
+// hosts lists every Host entry of a login (localhost plus remote ones).
+func (m *MySQL) hosts(ctx context.Context, name string) ([]string, error) {
+	out, err := m.CLI.Run(ctx, fmt.Sprintf("SELECT Host FROM mysql.user WHERE User = '%s';", name))
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
+}
+
 func (m *MySQL) DropUser(ctx context.Context, name string) error {
-	_, err := m.CLI.Run(ctx, fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';", name))
+	hosts, err := m.hosts(ctx, name)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, h := range append(hosts, "localhost") {
+		fmt.Fprintf(&b, "DROP USER IF EXISTS '%s'@'%s';\n", name, h)
+	}
+	_, err = m.CLI.Run(ctx, b.String())
 	return err
 }
 
 func (m *MySQL) SetPassword(ctx context.Context, name, password string) error {
-	_, err := m.CLI.Run(ctx, fmt.Sprintf("ALTER USER '%s'@'localhost' IDENTIFIED BY '%s';", name, password), password)
+	hosts, err := m.hosts(ctx, name)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, h := range hosts {
+		fmt.Fprintf(&b, "ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n", name, h, password)
+	}
+	_, err = m.CLI.Run(ctx, b.String(), password)
 	return err
+}
+
+func mysqlPrivs(readOnly bool) string {
+	if readOnly {
+		return "SELECT, SHOW VIEW"
+	}
+	return "ALL PRIVILEGES"
+}
+
+func (m *MySQL) CreateLogin(ctx context.Context, db, login, password string, readOnly bool, maxConn int) error {
+	_, err := m.CLI.Run(ctx, fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s' WITH MAX_USER_CONNECTIONS %d;\nGRANT %s ON %s.* TO '%s'@'localhost';",
+		login, password, maxConn, mysqlPrivs(readOnly), grantDB(db), login), password)
+	return err
+}
+
+func (m *MySQL) DropLogin(ctx context.Context, _ string, login string) error {
+	return m.DropUser(ctx, login)
+}
+
+func (m *MySQL) RemoteNeedsPassword() bool { return true }
+
+// SetRemote replaces the remote host entries; all entries, local included,
+// get the new password so the login has one password everywhere.
+func (m *MySQL) SetRemote(ctx context.Context, db, login string, readOnly bool, password string, hosts []string, maxConn int) error {
+	cur, err := m.hosts(ctx, login)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, h := range cur {
+		if h != "localhost" {
+			fmt.Fprintf(&b, "DROP USER IF EXISTS '%s'@'%s';\n", login, h)
+		}
+	}
+	fmt.Fprintf(&b, "ALTER USER '%s'@'localhost' IDENTIFIED BY '%s';\n", login, password)
+	for _, h := range hosts {
+		mh := mysqlHost(h)
+		fmt.Fprintf(&b, "CREATE USER '%s'@'%s' IDENTIFIED BY '%s' WITH MAX_USER_CONNECTIONS %d;\nGRANT %s ON %s.* TO '%s'@'%s';\n",
+			login, mh, password, maxConn, mysqlPrivs(readOnly), grantDB(db), login, mh)
+	}
+	_, err = m.CLI.Run(ctx, b.String(), password)
+	return err
+}
+
+func (m *MySQL) Listening(ctx context.Context) (bool, string) {
+	out, err := m.one(ctx, "SELECT CONCAT(@@skip_networking, ' ', IFNULL(@@bind_address, ''), ' ', @@port);")
+	if err != nil {
+		return true, ""
+	}
+	f := strings.Fields(out)
+	if len(f) < 3 || f[0] == "1" {
+		return true, "networking is off (skip_networking)"
+	}
+	if f[1] == "127.0.0.1" || f[1] == "::1" || f[1] == "localhost" {
+		return true, "listening on " + f[1] + " only (bind_address)"
+	}
+	return false, "listening on " + f[1] + " port " + f[2]
 }
 
 func (m *MySQL) Sizes(ctx context.Context) (map[string]int64, error) {

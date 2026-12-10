@@ -27,7 +27,7 @@ class UpdateDomain implements ShouldBeUnique, ShouldQueue
 
     public array $backoff = [15, 60];
 
-    public function __construct(public int $domainId, public ?string $php, public string $webDir = '', public ?int $actorId = null)
+    public function __construct(public int $domainId, public ?string $php, public string $webDir = '', public ?int $actorId = null, public ?array $phpSettings = null)
     {
     }
 
@@ -42,10 +42,10 @@ class UpdateDomain implements ShouldBeUnique, ShouldQueue
         if (! $domain || $domain->status !== DomainStatus::Updating) {
             return;
         }
-        $before = ['php' => $domain->php_version, 'web_dir' => $domain->web_dir];
+        $before = ['php' => $domain->php_version, 'web_dir' => $domain->web_dir, 'php_settings' => $domain->php_settings];
 
         try {
-            $result = $agent->updateDomain($domain->domain, $this->php, $this->webDir);
+            $result = $agent->updateDomain($domain->domain, $this->php, $this->webDir, phpSettings: $this->phpSettings);
         } catch (AgentException $e) {
             if (! $e->isPermanent()) {
                 throw $e;
@@ -55,9 +55,13 @@ class UpdateDomain implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        $domain->forceFill(['php_version' => $this->php, 'web_dir' => $this->webDir, 'status' => DomainStatus::Active, 'last_error' => null])->save();
+        $fill = ['php_version' => $this->php, 'web_dir' => $this->webDir, 'status' => DomainStatus::Active, 'last_error' => null];
+        if ($this->phpSettings !== null) {
+            $fill['php_settings'] = array_filter($this->phpSettings) ?: null;
+        }
+        $domain->forceFill($fill)->save();
         AuditLogger::record('domain.updated', $domain->owner, [
-            'domain' => $domain->domain, 'from' => $before, 'to' => ['php' => $this->php, 'web_dir' => $this->webDir],
+            'domain' => $domain->domain, 'from' => $before, 'to' => ['php' => $this->php, 'web_dir' => $this->webDir, 'php_settings' => $this->phpSettings],
             'agent_status' => $result['status'] ?? null, 'notes' => $result['notes'] ?? [],
         ], actor: $this->actor());
     }

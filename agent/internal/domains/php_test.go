@@ -6,9 +6,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sadorect/mycpanel/agent/internal/execx"
 )
 
-func pool(m *Manager, user, v string) string { return m.PHP.poolFile(m.PHP.Versions[v], user) }
+func pool(m *Manager, domain, v string) string { return m.PHP.poolFile(m.PHP.Versions[v], domain) }
 
 func callIndex(calls []string, prefix string) int {
 	for i, c := range calls {
@@ -36,19 +38,19 @@ func TestPHPSiteCreatesAnIsolatedPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(pool(m, "shop", "8.3"))
+	b, err := os.ReadFile(pool(m, "shop.com", "8.3"))
 	if err != nil {
 		t.Fatal("pool file missing")
 	}
 	cfg := string(b)
-	for _, want := range []string{"[shop]", "user = shop", "group = shop", "listen.group = www-data", "listen.mode = 0660",
+	for _, want := range []string{"[shop.com]", "user = shop", "group = shop", "listen.group = www-data", "listen.mode = 0660",
 		"pm = ondemand", "pm.max_children = 5", "open_basedir] = " + m.home("shop") + ":/usr/share/php", "opcache.enable] = on",
-		"/run/php/php8.3-fpm-mycpanel-shop.sock"} {
+		"/run/php/php8.3-fpm-mycpanel-shop.com.sock", "memory_limit] = 256M", "upload_max_filesize] = 64M", "post_max_size] = 72M", "max_execution_time] = 60", "request_terminate_timeout = 90s", "slowlog = " + m.logDir("shop.com", "shop") + "/php-slow.log"} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("pool config missing %q", want)
 		}
 	}
-	if !strings.Contains(res.Config, "fastcgi_pass unix:/run/php/php8.3-fpm-mycpanel-shop.sock;") ||
+	if !strings.Contains(res.Config, "fastcgi_pass unix:/run/php/php8.3-fpm-mycpanel-shop.com.sock;") ||
 		!strings.Contains(res.Config, "root "+m.home("shop")+"/domains/shop.com/public_html/public;") ||
 		!strings.Contains(res.Config, "/index.php?$query_string") {
 		t.Errorf("vhost not wired to PHP / web dir:\n%s", res.Config)
@@ -124,7 +126,7 @@ func TestApacheRefusesPHPWithoutTheFastCGIModule(t *testing.T) {
 	if !strings.Contains(res.Config, "DEFLATE text/html") {
 		t.Error("HTML (PHP output) must be compressed")
 	}
-	if !strings.Contains(res.Config, `SetHandler "proxy:unix:/run/php/php8.3-fpm-mycpanel-aaa.sock|fcgi://localhost"`) ||
+	if !strings.Contains(res.Config, `SetHandler "proxy:unix:/run/php/php8.3-fpm-mycpanel-a.com.sock|fcgi://localhost"`) ||
 		!strings.Contains(res.Config, "<IfModule !mod_proxy_fcgi.c>") {
 		t.Errorf("apache PHP config:\n%s", res.Config)
 	}
@@ -138,7 +140,7 @@ func TestFailedFPMTestRollsBackIncludingThePool(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "pm.max_children") {
 		t.Fatalf("got %v", err)
 	}
-	if exists(pool(m, "shop", "8.3")) || exists(m.recordPath("shop.com")) {
+	if exists(pool(m, "shop.com", "8.3")) || exists(m.recordPath("shop.com")) {
 		t.Error("pool and record must be rolled back")
 	}
 	if ok, _ := m.Users.Exists("shop"); ok {
@@ -161,43 +163,110 @@ func TestStoppedFPMIsAWarningNotSilence(t *testing.T) {
 	}
 }
 
-func TestPoolIsSharedPerUserAndVersionAndCleanedUpWithTheLastSite(t *testing.T) {
+func TestEachSiteHasItsOwnPoolRemovedWithIt(t *testing.T) {
 	m, host, _ := newManager(t, "nginx")
 	m.Create(CreateSpec{Domain: "one.com", User: "shop", PHP: "8.3"})
-	res, err := m.Create(CreateSpec{Domain: "two.com", User: "shop", PHP: "8.3"})
-	if err != nil {
+	if _, err := m.Create(CreateSpec{Domain: "two.com", User: "shop", PHP: "8.3", PHPSettings: &PHPSettings{MemoryMB: 512}}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(res.Steps, "\n"), "FPM pool") {
-		t.Errorf("second site must reuse the pool:\n%s", strings.Join(res.Steps, "\n"))
+	one, _ := os.ReadFile(pool(m, "one.com", "8.3"))
+	two, _ := os.ReadFile(pool(m, "two.com", "8.3"))
+	if !strings.Contains(string(one), "memory_limit] = 256M") || !strings.Contains(string(two), "memory_limit] = 512M") || !strings.Contains(string(two), "user = shop") {
+		t.Fatalf("sites of one owner need separate pools with their own limits:\n%s\n%s", one, two)
 	}
 
 	m.Delete(DeleteSpec{Domain: "one.com"})
-	if !exists(pool(m, "shop", "8.3")) {
-		t.Fatal("pool still needed by two.com")
+	if exists(pool(m, "one.com", "8.3")) || !exists(pool(m, "two.com", "8.3")) {
+		t.Fatal("deleting one.com must remove only its pool")
 	}
 
 	host.calls = nil
-	res, err = m.Delete(DeleteSpec{Domain: "two.com", RemoveUser: true})
+	res, err := m.Delete(DeleteSpec{Domain: "two.com", RemoveUser: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exists(pool(m, "shop", "8.3")) {
-		t.Error("pool must go with the last site")
-	}
 	steps := strings.Join(res.Steps, "\n")
-	if strings.Index(steps, "remove PHP 8.3 FPM pool") > strings.Index(steps, "delete system user") {
+	if exists(pool(m, "two.com", "8.3")) || strings.Index(steps, "remove PHP 8.3 FPM pool") > strings.Index(steps, "delete system user") {
 		t.Errorf("pool must be removed before the account (userdel refuses while workers run):\n%s", steps)
+	}
+}
+
+func TestPHPSettingsFlowIntoPoolAndVhost(t *testing.T) {
+	for _, kind := range []string{"nginx", "apache"} {
+		m, host, _ := newManager(t, kind)
+		m.Create(CreateSpec{Domain: "shop.com", User: "shop", PHP: "8.3"})
+		host.calls = nil
+		set := &PHPSettings{MemoryMB: 1024, UploadMB: 512, MaxExecSec: 600, MaxChildren: 12}
+		_, err := m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.3", PHPSettings: set})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := os.ReadFile(pool(m, "shop.com", "8.3"))
+		for _, want := range []string{"memory_limit] = 1024M", "upload_max_filesize] = 512M", "post_max_size] = 520M", "max_execution_time] = 600", "request_terminate_timeout = 630s", "pm.max_children = 12"} {
+			if !strings.Contains(string(p), want) {
+				t.Errorf("%s pool missing %q", kind, want)
+			}
+		}
+		conf, _ := m.confPaths("shop.com")
+		v, _ := os.ReadFile(conf)
+		wants := map[string][]string{"nginx": {"client_max_body_size 520m;", "fastcgi_read_timeout 630s;"}, "apache": {"LimitRequestBody 545259520", "ProxyTimeout 630"}}[kind]
+		for _, want := range wants {
+			if !strings.Contains(string(v), want) {
+				t.Errorf("%s vhost missing %q (body limit and timeout must follow PHP)", kind, want)
+			}
+		}
+		if callIndex(host.calls, "php-fpm8.3 -t") < 0 || callIndex(host.calls, "systemctl reload -- php8.3-fpm") < 0 {
+			t.Errorf("FPM must be tested and reloaded: %v", host.calls)
+		}
+		recs, _ := m.List()
+		if recs[0].PHPSettings == nil || *recs[0].PHPSettings != *set {
+			t.Errorf("record %+v", recs[0].PHPSettings)
+		}
+		if again, _ := m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.3", PHPSettings: set}); again.Status != "unchanged" {
+			t.Errorf("repeat: %s %v", again.Status, again.Steps)
+		}
+		// nil keeps the settings (e.g. a PHP version switch from an older client)
+		m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.2"})
+		p, _ = os.ReadFile(pool(m, "shop.com", "8.2"))
+		if !strings.Contains(string(p), "memory_limit] = 1024M") || exists(pool(m, "shop.com", "8.3")) {
+			t.Errorf("version switch must carry the settings and drop the old pool")
+		}
+		// all zero = back to defaults
+		m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.2", PHPSettings: &PHPSettings{}})
+		if recs, _ := m.List(); recs[0].PHPSettings != nil {
+			t.Errorf("reset to defaults: %+v", recs[0].PHPSettings)
+		}
+	}
+}
+
+func TestPHPSettingsValidationAndRollback(t *testing.T) {
+	m, host, _ := newManager(t, "nginx")
+	m.Create(CreateSpec{Domain: "shop.com", User: "shop", PHP: "8.3"})
+	for _, bad := range []PHPSettings{{MemoryMB: 8}, {UploadMB: 5000}, {MaxExecSec: 2}, {MaxChildren: 500}, {MaxChildren: -1}} {
+		if _, err := m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.3", PHPSettings: &bad}); KindOf(err) != KindInvalid {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	before, _ := os.ReadFile(pool(m, "shop.com", "8.3"))
+	host.fpmFails = true
+	if _, err := m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.3", PHPSettings: &PHPSettings{MemoryMB: 512}}); err == nil {
+		t.Fatal("expected the FPM test failure")
+	}
+	if after, _ := os.ReadFile(pool(m, "shop.com", "8.3")); string(after) != string(before) {
+		t.Error("a failed FPM test must restore the previous pool")
+	}
+	if recs, _ := m.List(); recs[0].PHPSettings != nil {
+		t.Error("record must keep the old settings")
 	}
 }
 
 func TestPoolFileNotOursIsAConflict(t *testing.T) {
 	m, _, _ := newManager(t, "nginx")
-	os.WriteFile(pool(m, "shop", "8.3"), []byte("; hand made"), 0o644)
+	os.WriteFile(pool(m, "shop.com", "8.3"), []byte("; hand made"), 0o644)
 	if _, err := m.Create(CreateSpec{Domain: "shop.com", User: "shop", PHP: "8.3"}); KindOf(err) != KindConflict {
 		t.Fatalf("got %v", err)
 	}
-	if b, _ := os.ReadFile(pool(m, "shop", "8.3")); string(b) != "; hand made" {
+	if b, _ := os.ReadFile(pool(m, "shop.com", "8.3")); string(b) != "; hand made" {
 		t.Error("hand-made pool modified")
 	}
 }
@@ -215,7 +284,7 @@ func TestUpdateSwitchesPHPAndWebDir(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	b, _ := os.ReadFile(conf)
-	if !strings.Contains(string(b), "fastcgi_pass") || !exists(pool(m, "shop", "8.3")) || !exists(m.docRoot("shop.com", "shop", "public")) {
+	if !strings.Contains(string(b), "fastcgi_pass") || !exists(pool(m, "shop.com", "8.3")) || !exists(m.docRoot("shop.com", "shop", "public")) {
 		t.Fatal("PHP not enabled / web dir not created")
 	}
 
@@ -228,7 +297,7 @@ func TestUpdateSwitchesPHPAndWebDir(t *testing.T) {
 	if _, err := m.Update(UpdateSpec{Domain: "shop.com", PHP: "8.2", WebDir: "public"}); err != nil {
 		t.Fatal(err)
 	}
-	if !exists(pool(m, "shop", "8.2")) || exists(pool(m, "shop", "8.3")) {
+	if !exists(pool(m, "shop.com", "8.2")) || exists(pool(m, "shop.com", "8.3")) {
 		t.Error("pools not switched")
 	}
 
@@ -237,7 +306,7 @@ func TestUpdateSwitchesPHPAndWebDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(conf)
-	if strings.Contains(string(b), "fastcgi_pass") || exists(pool(m, "shop", "8.2")) {
+	if strings.Contains(string(b), "fastcgi_pass") || exists(pool(m, "shop.com", "8.2")) {
 		t.Error("PHP not turned off cleanly")
 	}
 	if recs, _ := m.List(); recs[0].PHP != "" || recs[0].WebDir != "" {
@@ -262,7 +331,7 @@ func TestFailedUpdateRestoresEverything(t *testing.T) {
 	if string(b) != string(orig) {
 		t.Error("config not restored")
 	}
-	if exists(pool(m, "shop", "8.2")) || !exists(pool(m, "shop", "8.3")) {
+	if exists(pool(m, "shop.com", "8.2")) || !exists(pool(m, "shop.com", "8.3")) {
 		t.Error("new pool must be removed and the old one kept")
 	}
 	if exists(m.docRoot("shop.com", "shop", "public")) {
@@ -270,5 +339,60 @@ func TestFailedUpdateRestoresEverything(t *testing.T) {
 	}
 	if recs, _ := m.List(); recs[0].PHP != "8.3" {
 		t.Errorf("record must be restored: %+v", recs[0])
+	}
+}
+
+func TestMigrateLegacyPerOwnerPools(t *testing.T) {
+	m, host, _ := newManager(t, "nginx")
+	m.Create(CreateSpec{Domain: "one.com", User: "shop", PHP: "8.3"})
+	m.Create(CreateSpec{Domain: "two.com", User: "shop", PHP: "8.3"})
+	m.Create(CreateSpec{Domain: "static.com", User: "shop"})
+	// simulate a pre-0.8 layout: one shared pool, vhosts on its socket
+	v := m.PHP.Versions["8.3"]
+	legacy := m.PHP.legacyPoolFile(v, "shop")
+	os.WriteFile(legacy, []byte(poolMarker+" - old shared pool\n[shop]\n"), 0o644)
+	for _, d := range []string{"one.com", "two.com"} {
+		os.Remove(pool(m, d, "8.3"))
+		conf, _ := m.confPaths(d)
+		b, _ := os.ReadFile(conf)
+		os.WriteFile(conf, []byte(strings.ReplaceAll(string(b), "mycpanel-"+d+".sock", "mycpanel-shop.sock")), 0o644)
+	}
+
+	host.calls = nil
+	res, err := m.MigrateLegacyPools()
+	if err != nil || res == nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, d := range []string{"one.com", "two.com"} {
+		conf, _ := m.confPaths(d)
+		b, _ := os.ReadFile(conf)
+		if !exists(pool(m, d, "8.3")) || !strings.Contains(string(b), "mycpanel-"+d+".sock") {
+			t.Errorf("%s not migrated", d)
+		}
+	}
+	if exists(legacy) {
+		t.Error("old shared pool left behind")
+	}
+	if callIndex(host.calls, "systemctl reload -- php8.3-fpm") < 0 || callIndex(host.calls, "systemctl reload -- nginx") < 0 {
+		t.Errorf("calls %v", host.calls)
+	}
+	if again, err := m.MigrateLegacyPools(); again != nil || err != nil {
+		t.Errorf("second run must be a no-op: %+v %v", again, err)
+	}
+}
+
+func TestParseModulesFromRealPHPFPM(t *testing.T) {
+	got := ParseModules("[PHP Modules]\nCore\ndate\nPDO\nZend OPcache\n\n[Zend Modules]\nZend OPcache\n")
+	if !reflect.DeepEqual(got, []string{"core", "date", "pdo", "zend opcache"}) {
+		t.Errorf("%v", got)
+	}
+	bins, _ := filepath.Glob("/usr/sbin/php-fpm*")
+	if len(bins) == 0 {
+		t.Skip("php-fpm not installed")
+	}
+	p := &PHP{Versions: map[string]PHPVersion{"x": {TestCmd: []string{bins[0], "-t"}}}}
+	ext := p.Extensions(execx.Exec)["x"]
+	if len(ext) < 5 || !contains(ext, "core") {
+		t.Errorf("%s -m gave %v", bins[0], ext)
 	}
 }

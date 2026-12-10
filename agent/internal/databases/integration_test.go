@@ -35,8 +35,8 @@ func pgEngine(t *testing.T) (*Postgres, string) {
 		t.Skip("MYCPANEL_TEST_PG_HOST not set")
 	}
 	return &Postgres{CLI: CLI{
-		Cmd:     []string{"psql", "-X", "-q", "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-h", host, "-U", "postgres", "-d", "postgres"},
-		DumpCmd: []string{"pg_dump", "-Fc", "-h", host, "-U", "postgres"},
+		Cmd:     []string{"psql", "-X", "-q", "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", "postgres", "-d", "postgres"},
+		DumpCmd: []string{"pg_dump", "-Fc", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", "postgres"},
 	}}, host
 }
 
@@ -60,7 +60,7 @@ func mysqlAs(sock, user, pw, db, sql string) (string, error) {
 }
 
 func pgAs(host, user, pw, db, sql string) (string, error) {
-	cmd := exec.Command("psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-h", host, "-U", user, "-d", db, "-c", sql)
+	cmd := exec.Command("psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", user, "-d", db, "-c", sql)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+pw)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -177,7 +177,7 @@ func TestPostgresForReal(t *testing.T) {
 	}
 
 	// An open connection from the site must not block deletion.
-	hold := exec.Command("psql", "-X", "-h", host, "-U", "itest_app", "-d", "itest_app", "-c", "SELECT pg_sleep(60)")
+	hold := exec.Command("psql", "-X", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", "itest_app", "-d", "itest_app", "-c", "SELECT pg_sleep(60)")
 	hold.Env = append(os.Environ(), "PGPASSWORD="+r2.Password)
 	hold.Start()
 	defer hold.Process.Kill()
@@ -197,4 +197,169 @@ func TestPostgresForReal(t *testing.T) {
 		t.Error("login not dropped")
 	}
 	m.Delete(DeleteSpec{Engine: "postgresql", Name: "other_db"})
+}
+
+// mysqlTCP connects over TCP from 127.0.0.1, like a remote client would.
+func mysqlTCP(user, pw, db, sql string) (string, error) {
+	cmd := exec.Command("mysql", "--no-defaults", "--protocol=TCP", "-h", "127.0.0.1", "-P", os.Getenv("MYCPANEL_TEST_MYSQL_PORT"), "-u", user, "-N", "-B", db)
+	cmd.Env = append(os.Environ(), "MYSQL_PWD="+pw)
+	cmd.Stdin = strings.NewReader(sql)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func pgTCP(user, pw, db, sql string) (string, error) {
+	cmd := exec.Command("psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", user, "-d", db, "-c", sql)
+	cmd.Env = append(os.Environ(), "PGPASSWORD="+pw)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func TestMySQLLoginsAndRemoteForReal(t *testing.T) {
+	e, sock := mysqlEngine(t)
+	if os.Getenv("MYCPANEL_TEST_MYSQL_PORT") == "" {
+		t.Skip("MYCPANEL_TEST_MYSQL_PORT not set")
+	}
+	m := realManager(t, "mysql", e)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		e.DropDatabase(ctx, "itest_shop")
+		for _, u := range []string{"itest_shop", "itest_ro", "itest_rw"} {
+			e.DropUser(ctx, u)
+		}
+	})
+	main, err := m.Create(CreateSpec{Engine: "mysql", Owner: "itest", Name: "itest_shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mysqlAs(sock, "itest_shop", main.Password, "itest_shop", "CREATE TABLE t (n INT); INSERT INTO t VALUES (1);")
+
+	ro, err := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "itest_shop", Login: "itest_ro", ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := mysqlAs(sock, "itest_ro", ro.Password, "itest_shop", "SELECT n FROM t;"); err != nil || out != "1" {
+		t.Fatalf("read-only login cannot read: %v %s", err, out)
+	}
+	if _, err := mysqlAs(sock, "itest_ro", ro.Password, "itest_shop", "INSERT INTO t VALUES (2);"); err == nil {
+		t.Fatal("read-only login could write")
+	}
+	rw, _ := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "itest_shop", Login: "itest_rw"})
+	if _, err := mysqlAs(sock, "itest_rw", rw.Password, "itest_shop", "INSERT INTO t VALUES (3); CREATE TABLE u (x INT);"); err != nil {
+		t.Fatalf("read-write login: %v", err)
+	}
+
+	// remote: TCP from 127.0.0.1 is "remote" (localhost entries are socket only)
+	if _, err := mysqlTCP("itest_ro", ro.Password, "itest_shop", "SELECT 1"); err == nil {
+		t.Fatal("TCP login allowed before any remote host was added")
+	}
+	h, err := m.SetHosts(HostsSpec{Engine: "mysql", Name: "itest_shop", Login: "itest_ro", Hosts: []string{"127.0.0.0/8"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := mysqlTCP("itest_ro", h.Password, "itest_shop", "SELECT COUNT(*) FROM t;"); err != nil || out != "2" {
+		t.Fatalf("allowed network rejected: %v %s", err, out)
+	}
+	if _, err := mysqlTCP("itest_ro", h.Password, "itest_shop", "DELETE FROM t;"); err == nil {
+		t.Fatal("remote read-only entry could write")
+	}
+	if _, err := mysqlAs(sock, "itest_ro", h.Password, "itest_shop", "SELECT 1"); err != nil {
+		t.Errorf("local entry must share the new password: %v", err)
+	}
+	if _, err := m.SetPassword(PasswordSpec{Engine: "mysql", Name: "itest_shop", Login: "itest_ro", Password: "Fresh-Pass-2026!x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mysqlTCP("itest_ro", "Fresh-Pass-2026!x", "itest_shop", "SELECT 1"); err != nil {
+		t.Errorf("password reset must cover remote entries: %v", err)
+	}
+	m.SetHosts(HostsSpec{Engine: "mysql", Name: "itest_shop", Login: "itest_ro", Hosts: nil})
+	if _, err := mysqlTCP("itest_ro", "Fresh-Pass-2026!x", "itest_shop", "SELECT 1"); err == nil {
+		t.Error("remote access not removed")
+	}
+	if n, _ := e.one(ctx, "SELECT COUNT(*) FROM mysql.user WHERE User='itest_ro';"); n != "1" {
+		t.Errorf("stale host entries: %s", n)
+	}
+
+	m.SetHosts(HostsSpec{Engine: "mysql", Name: "itest_shop", Login: "itest_rw", Hosts: []string{"127.0.0.1"}})
+	if _, err := m.Delete(DeleteSpec{Engine: "mysql", Name: "itest_shop"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := e.one(ctx, "SELECT COUNT(*) FROM mysql.user WHERE User LIKE 'itest\\_%';"); n != "0" {
+		t.Errorf("logins left after deleting the database: %s", n)
+	}
+}
+
+func TestPostgresLoginsAndRemoteForReal(t *testing.T) {
+	e, host := pgEngine(t)
+	if os.Getenv("MYCPANEL_TEST_PG_PORT") == "" {
+		t.Skip("MYCPANEL_TEST_PG_PORT not set")
+	}
+	m := realManager(t, "postgresql", e)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		e.DropDatabase(ctx, "itest_pg")
+		for _, u := range []string{"itest_pg", "itest_pro", "itest_prw"} {
+			e.DropUser(ctx, u)
+		}
+		m.syncHBA(ctx, e, "postgresql")
+	})
+	main, err := m.Create(CreateSpec{Engine: "postgresql", Owner: "itest", Name: "itest_pg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgAs(host, "itest_pg", main.Password, "itest_pg", "CREATE TABLE t (n int); INSERT INTO t VALUES (1);")
+	ro, err := m.CreateLogin(LoginSpec{Engine: "postgresql", Name: "itest_pg", Login: "itest_pro", ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a table created after the grant must be readable too (default privileges)
+	pgAs(host, "itest_pg", main.Password, "itest_pg", "CREATE TABLE later (s text); INSERT INTO later VALUES ('x');")
+	if out, err := pgAs(host, "itest_pro", ro.Password, "itest_pg", "SELECT (SELECT n FROM t) || (SELECT s FROM later);"); err != nil || out != "1x" {
+		t.Fatalf("read-only login: %v %s", err, out)
+	}
+	if _, err := pgAs(host, "itest_pro", ro.Password, "itest_pg", "INSERT INTO t VALUES (2);"); err == nil {
+		t.Fatal("read-only login could write")
+	}
+	rw, _ := m.CreateLogin(LoginSpec{Engine: "postgresql", Name: "itest_pg", Login: "itest_prw"})
+	if _, err := pgAs(host, "itest_prw", rw.Password, "itest_pg", "INSERT INTO t VALUES (3); CREATE TABLE mine (x int);"); err != nil {
+		t.Fatalf("read-write login: %v", err)
+	}
+
+	if _, err := pgTCP("itest_pro", ro.Password, "itest_pg", "SELECT 1"); err == nil {
+		t.Fatal("TCP allowed before any rule")
+	}
+	h, err := m.SetHosts(HostsSpec{Engine: "postgresql", Name: "itest_pg", Login: "itest_pro", Hosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Password != "" {
+		t.Error("PostgreSQL keeps the password when hosts change")
+	}
+	if out, err := pgTCP("itest_pro", ro.Password, "itest_pg", "SELECT count(*) FROM t;"); err != nil || out != "2" {
+		t.Fatalf("allowed address rejected: %v %s", err, out)
+	}
+	if _, err := pgTCP("itest_prw", rw.Password, "itest_pg", "SELECT 1"); err == nil {
+		t.Fatal("rule leaked to another login")
+	}
+	if _, err := pgTCP("itest_pro", ro.Password, "postgres", "SELECT 1"); err == nil {
+		t.Fatal("rule leaked to another database")
+	}
+
+	// deleting the read-write login keeps the table it created (now the main login's)
+	if _, err := m.DeleteLogin(LoginDeleteSpec{Engine: "postgresql", Name: "itest_pg", Login: "itest_prw"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := pgAs(host, "itest_pg", main.Password, "itest_pg", "SELECT tableowner FROM pg_tables WHERE tablename='mine';"); out != "itest_pg" {
+		t.Errorf("table of the deleted login: owner %q", out)
+	}
+	if _, err := m.Delete(DeleteSpec{Engine: "postgresql", Name: "itest_pg"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := e.UserExists(ctx, "itest_pro"); ok {
+		t.Error("extra login left after deleting the database")
+	}
+	hba, _ := e.one(ctx, "SHOW hba_file;")
+	if b, _ := os.ReadFile(filepath.Join(filepath.Dir(hba), hbaFile)); strings.Contains(string(b), "itest_pg") {
+		t.Errorf("remote rule left behind:\n%s", b)
+	}
 }

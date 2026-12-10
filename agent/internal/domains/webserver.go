@@ -14,6 +14,9 @@ import (
 
 const managedMarker = "# managed-by: mycpanel"
 
+// poolMarker starts PHP-FPM pool files (ini syntax: ";" comments).
+const poolMarker = "; managed-by: mycpanel"
+
 // WebServer describes one supported server on the Debian/Ubuntu
 // sites-available / sites-enabled layout.
 type WebServer struct {

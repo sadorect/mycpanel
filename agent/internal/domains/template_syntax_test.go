@@ -116,7 +116,7 @@ func TestPoolTemplateIsValidFPMSyntax(t *testing.T) {
 	d := t.TempDir()
 	os.Mkdir(d+"/logs", 0o750) // created by the plan before the pool is written
 	p := &PHP{SocketDir: d, WebGroup: me.Username, MaxChildren: 5}
-	cfg, err := p.renderPool(PHPVersion{Version: "8.3"}, me.Username, d)
+	cfg, err := p.renderPool(PHPVersion{Version: "8.3"}, "shop.example.com", me.Username, d, d+"/logs", PHPSettings{MemoryMB: 512, UploadMB: 100, MaxExecSec: 120, MaxChildren: 3})
 	if err != nil {
 		t.Fatal(err)
 	}

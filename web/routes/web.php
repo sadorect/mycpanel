@@ -14,6 +14,9 @@ Route::get('auth/username-available', UsernameAvailabilityController::class)
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', DashboardController::class)->name('dashboard');
     Route::livewire('sites', 'pages::sites')->name('sites');
+    // admins, or the database's / account's owner (checked in the pages)
+    Route::livewire('databases/{database}/access', 'pages::database-access')->name('databases.access');
+    Route::livewire('cron', 'pages::cron')->name('cron');
 
     Route::middleware('admin')->group(function () {
         Route::livewire('admin/users', 'pages::admin.users')->name('admin.users');

@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $system_user
  * @property string|null $php_version
  * @property string $web_dir
+ * @property array|null $php_settings
  * @property bool $https
  * @property bool $hsts
  * @property \Illuminate\Support\Carbon|null $cert_expires_at
@@ -31,7 +32,7 @@ class Domain extends Model
 
     protected function casts(): array
     {
-        return ['status' => DomainStatus::class, 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime'];
+        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime'];
     }
 
     /** Where the site's files are served from, as the owner sees it. */

@@ -63,3 +63,11 @@ func TestDatabaseRoutesRedactPasswords(t *testing.T) {
 		t.Errorf("delete: %d %v", code, res)
 	}
 }
+
+func (e *memEngine) CreateLogin(context.Context, string, string, string, bool, int) error { return nil }
+func (e *memEngine) DropLogin(context.Context, string, string) error                      { return nil }
+func (e *memEngine) SetRemote(context.Context, string, string, bool, string, []string, int) error {
+	return nil
+}
+func (e *memEngine) RemoteNeedsPassword() bool                { return true }
+func (e *memEngine) Listening(context.Context) (bool, string) { return false, "" }
