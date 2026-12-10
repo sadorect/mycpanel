@@ -17,18 +17,22 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 type ctxKey struct{}
 
 type Server struct {
 	Sys   *sysinfo.Collector
 	Procs *processes.Lister
+	// Domains is nil when domain management is disabled.
+	Domains *domains.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -75,6 +79,40 @@ func (s *Server) Handler() http.Handler {
 			err = badRequest(err.Error())
 		}
 		return args, res, err
+	}))
+	mux.HandleFunc("/v1/domains", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.opFor(http.MethodPost, "domains.create", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+				var spec domains.CreateSpec
+				if err := decodeJSON(w, r, &spec); err != nil {
+					return nil, nil, err
+				}
+				if s.Domains == nil {
+					return spec, nil, errNotConfigured
+				}
+				res, err := s.Domains.Create(spec)
+				return spec, res, err
+			})(w, r)
+			return
+		}
+		s.op("domains.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			if s.Domains == nil {
+				return nil, nil, errNotConfigured
+			}
+			l, err := s.Domains.List()
+			return nil, l, err
+		})(w, r)
+	})
+	mux.HandleFunc("/v1/domains/delete", s.opFor(http.MethodPost, "domains.delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.DeleteSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Domains == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Domains.Delete(spec)
+		return spec, res, err
 	}))
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
@@ -126,6 +164,24 @@ func (s *Server) servicesRoute(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var errNotConfigured = errors.New("domain management is not configured on this agent")
+
+// decodeJSON reads exactly one JSON object: 64 KiB max, unknown fields rejected.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		return badRequest("Content-Type must be application/json")
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return badRequest("invalid JSON body: " + err.Error())
+	}
+	if dec.More() {
+		return badRequest("body must contain a single JSON object")
+	}
+	return nil
+}
+
 type badRequestError string
 
 func (e badRequestError) Error() string { return string(e) }
@@ -146,10 +202,13 @@ func intParam(r *http.Request, key string, def, min, max int) (int, error) {
 
 type opFn func(http.ResponseWriter, *http.Request) (args any, result any, err error)
 
-// op wraps every operation with authz, audit and uniform JSON errors.
-func (s *Server) op(name string, fn opFn) http.HandlerFunc {
+// op wraps a read-only (GET) operation.
+func (s *Server) op(name string, fn opFn) http.HandlerFunc { return s.opFor(http.MethodGet, name, fn) }
+
+// opFor wraps every operation with authz, audit and uniform JSON errors.
+func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		if r.Method != method {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 			return
 		}
@@ -166,22 +225,46 @@ func (s *Server) op(name string, fn opFn) http.HandlerFunc {
 		}
 		args, res, err := fn(w, r)
 		var bad badRequestError
+		var cte *domains.ConfigTestError
+		var me *mutate.Error
+		entry := audit.Entry{Op: name, Args: args, UID: uid}
+		fail := func(result string, code int, body any) {
+			entry.Result, entry.Error = result, err.Error()
+			s.Audit.Log(entry)
+			writeJSON(w, code, body)
+		}
 		switch {
-		case errors.As(err, &bad):
-			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "denied", Error: err.Error()})
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		case errors.Is(err, services.ErrTimeout):
-			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "error", Error: err.Error()})
-			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "timed out reading logs; try fewer lines or a narrower filter"})
-		case errors.Is(err, services.ErrNotAllowed):
-			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "denied", Error: err.Error()})
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
-		case err != nil:
-			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "error", Error: err.Error()})
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-		default:
-			s.Audit.Log(audit.Entry{Op: name, Args: args, UID: uid, Result: "ok"})
+		case err == nil:
+			entry.Result = "ok"
+			s.Audit.Log(entry)
 			writeJSON(w, http.StatusOK, res)
+		case errors.As(err, &bad):
+			fail("denied", http.StatusBadRequest, map[string]string{"error": err.Error()})
+		case errors.Is(err, services.ErrTimeout):
+			fail("error", http.StatusGatewayTimeout, map[string]string{"error": "timed out reading logs; try fewer lines or a narrower filter"})
+		case errors.Is(err, services.ErrNotAllowed):
+			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
+		case errors.Is(err, errNotConfigured):
+			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		case domains.KindOf(err) != 0:
+			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]
+			fail("denied", code, map[string]string{"error": err.Error()})
+		case errors.As(err, &cte):
+			// The admin needs the web server's own explanation; the change was rolled back.
+			fail("error", http.StatusUnprocessableEntity, map[string]any{
+				"error":               "the web server rejected the generated configuration; the change was rolled back",
+				"output":              cte.Output,
+				"rollback_incomplete": mutate.IsIncomplete(err),
+			})
+		case errors.As(err, &me):
+			// A step failed and was rolled back; which step is admin-facing detail.
+			fail("error", http.StatusInternalServerError, map[string]any{
+				"error":               "the change failed and was rolled back",
+				"detail":              me.Error(),
+				"rollback_incomplete": mutate.IsIncomplete(err),
+			})
+		default:
+			fail("error", http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		}
 	}
 }

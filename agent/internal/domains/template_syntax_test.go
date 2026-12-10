@@ -1,0 +1,69 @@
+package domains
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// These tests feed the rendered vhosts to the real web server's parser when
+// it is installed, so a template typo fails here instead of on a server.
+
+func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
+	bin, err := exec.LookPath("apache2")
+	if err != nil {
+		if _, e := os.Stat("/usr/sbin/apache2"); e != nil {
+			t.Skip("apache2 not installed")
+		}
+		bin = "/usr/sbin/apache2"
+	}
+	mods := "/usr/lib/apache2/modules"
+	if _, err := os.Stat(filepath.Join(mods, "mod_mpm_event.so")); err != nil {
+		t.Skip("apache2 modules not found")
+	}
+	d := t.TempDir()
+	web, _ := NewWebServer("apache", d)
+	conf, err := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(d+"/site/public_html", 0o755)
+	os.MkdirAll(d+"/site/logs", 0o755)
+	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
+	main := strings.Join([]string{
+		`ServerRoot "` + d + `"`, `PidFile "` + d + `/httpd.pid"`, `ServerName localhost`,
+		`Listen 127.0.0.1:18080`, `ErrorLog "` + d + `/error.log"`,
+		`LoadModule mpm_event_module ` + mods + `/mod_mpm_event.so`,
+		`LoadModule authz_core_module ` + mods + `/mod_authz_core.so`,
+		`LogFormat "%h %l %u %t \"%r\" %>s %b" combined`,
+		`Include "` + d + `/vhost.conf"`, ``,
+	}, "\n")
+	os.WriteFile(d+"/main.conf", []byte(main), 0o644)
+
+	out, err := exec.Command(bin, "-t", "-f", d+"/main.conf").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "Syntax OK") {
+		t.Fatalf("apache rejected the generated vhost:\n%s\n---\n%s", out, conf)
+	}
+}
+
+func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
+	bin, err := exec.LookPath("nginx")
+	if err != nil {
+		t.Skip("nginx not installed")
+	}
+	d := t.TempDir()
+	web, _ := NewWebServer("nginx", d)
+	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs"})
+	os.MkdirAll(d+"/site/logs", 0o755)
+	os.MkdirAll(d+"/logs", 0o755)
+	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
+	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n  include " + d + "/vhost.conf;\n}\n"
+	os.WriteFile(d+"/nginx.conf", []byte(main), 0o644)
+
+	out, err := exec.Command(bin, "-t", "-p", d, "-c", d+"/nginx.conf").CombinedOutput()
+	if err != nil {
+		t.Fatalf("nginx rejected the generated vhost:\n%s\n---\n%s", out, conf)
+	}
+}

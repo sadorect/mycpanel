@@ -66,6 +66,39 @@ class AgentClient
         return $this->get('/v1/services/'.rawurlencode($name).'/logs', $query, timeout: 25)['lines'] ?? [];
     }
 
+    /** @return list<array<string, mixed>> sites the agent manages */
+    public function domains(): array
+    {
+        return $this->get('/v1/domains');
+    }
+
+    /** Plans (dryRun) or creates a site. Creation runs a config test and reload: allow time. */
+    public function createDomain(string $domain, string $systemUser, bool $dryRun = false): array
+    {
+        return $this->post('/v1/domains', ['domain' => $domain, 'user' => $systemUser, 'dry_run' => $dryRun]);
+    }
+
+    public function deleteDomain(string $domain, bool $removeUser = false, bool $dryRun = false): array
+    {
+        return $this->post('/v1/domains/delete', ['domain' => $domain, 'remove_user' => $removeUser, 'dry_run' => $dryRun]);
+    }
+
+    private function post(string $path, array $body): array
+    {
+        try {
+            $response = $this->request()->timeout(120)->asJson()->post('http://agent'.$path, $body);
+        } catch (ConnectionException $e) {
+            throw new AgentException('Host agent unreachable: '.$e->getMessage(), 0, $e);
+        }
+
+        if ($response->failed()) {
+            $json = $response->json() ?? [];
+            throw new AgentException("Agent error on {$path}: ".($json['error'] ?? 'HTTP '.$response->status()), $response->status(), body: is_array($json) ? $json : []);
+        }
+
+        return $response->json() ?? [];
+    }
+
     private function get(string $path, array $query = [], ?int $timeout = null): array
     {
         try {
@@ -76,7 +109,7 @@ class AgentClient
 
         if ($response->failed()) {
             $msg = $response->json('error') ?? 'HTTP '.$response->status();
-            throw new AgentException("Agent error on {$path}: {$msg}", $response->status());
+            throw new AgentException("Agent error on {$path}: {$msg}", $response->status(), body: (array) ($response->json() ?? []));
         }
 
         return $response->json() ?? [];

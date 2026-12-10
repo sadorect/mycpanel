@@ -1,0 +1,325 @@
+<?php
+
+use App\Audit\AuditLogger;
+use App\Enums\DomainStatus;
+use App\Jobs\CreateDomain;
+use App\Jobs\DeleteDomain;
+use App\Models\Domain;
+use App\Models\User;
+use App\Services\Agent\AgentClient;
+use App\Services\Agent\AgentException;
+use Flux\Flux;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Livewire\Attributes\Title;
+use Livewire\Component;
+use Livewire\WithPagination;
+
+new #[Title('Domains')] class extends Component {
+    use WithPagination;
+
+    // Mirrors the agent's rules for fast feedback; the agent remains the authority.
+    public const DOMAIN_RE = '/^(?=.{4,253}$)(?!www\.)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/';
+    public const USER_RE = '/^[a-z][a-z0-9]{2,15}$/';
+
+    public string $domain = '';
+    public string $ownerId = '';
+    public string $systemUser = '';
+    public bool $userEdited = false;
+
+    public ?array $preview = null;
+    public ?string $previewError = null;
+
+    public ?int $deletingId = null;
+    public bool $removeUser = false;
+    public string $confirmText = '';
+    public ?array $deletePreview = null;
+
+    public function updatedDomain(): void
+    {
+        $this->domain = Str::lower(trim($this->domain));
+        $this->preview = null;
+        if (! $this->userEdited) {
+            $this->systemUser = self::suggestUser($this->domain);
+        }
+    }
+
+    public function updatedSystemUser(): void
+    {
+        $this->userEdited = $this->systemUser !== '';
+        $this->preview = null;
+    }
+
+    public function updatedOwnerId(): void
+    {
+        $this->preview = null;
+    }
+
+    /** "shop.example.com" -> "shop"; "123.io" -> "s123"; "ab.com" -> "absite". */
+    public static function suggestUser(string $domain): string
+    {
+        $u = preg_replace('/[^a-z0-9]/', '', Str::before($domain, '.'));
+        if ($u === '') {
+            return '';
+        }
+        if (! ctype_alpha($u[0])) {
+            $u = 's'.$u;
+        }
+        if (strlen($u) < 3) {
+            $u .= 'site';
+        }
+
+        return substr($u, 0, 16);
+    }
+
+    protected function rules(): array
+    {
+        return [
+            'domain' => ['required', 'string', 'max:253', 'regex:'.self::DOMAIN_RE, Rule::unique('domains', 'domain')],
+            'ownerId' => ['required', 'integer', Rule::exists('users', 'id')],
+            'systemUser' => ['required', 'string', 'regex:'.self::USER_RE, function ($attr, $value, $fail) {
+                // One system account must never hold two panel users' files.
+                $taken = Domain::where('system_user', $value)->where('owner_id', '!=', (int) $this->ownerId)->exists();
+                if ($taken) {
+                    $fail(__('This system user already belongs to another owner.'));
+                }
+            }],
+        ];
+    }
+
+    protected function messages(): array
+    {
+        return [
+            'domain.regex' => __('Enter a lowercase domain like example.com (no www., no IP addresses).'),
+            'systemUser.regex' => __('3-16 lowercase letters or digits, starting with a letter.'),
+        ];
+    }
+
+    public function previewCreate(): void
+    {
+        $this->authorizeAdmin();
+        $this->updatedDomain();
+        $this->validate();
+
+        $this->preview = null;
+        $this->previewError = null;
+        try {
+            $this->preview = app(AgentClient::class)->createDomain($this->domain, $this->systemUser, dryRun: true);
+        } catch (AgentException $e) {
+            report($e);
+            $this->previewError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
+        }
+    }
+
+    public function create(): void
+    {
+        $this->authorizeAdmin();
+        abort_unless($this->preview !== null, 422, __('Preview the change first.'));
+        $this->validate();
+
+        $domain = Domain::create(['domain' => $this->domain, 'owner_id' => (int) $this->ownerId, 'system_user' => $this->systemUser]);
+        AuditLogger::record('domain.create_requested', $domain->owner, ['domain' => $domain->domain, 'system_user' => $domain->system_user]);
+        CreateDomain::dispatch($domain->id, Auth::id());
+
+        $this->reset('domain', 'ownerId', 'systemUser', 'userEdited', 'preview', 'previewError');
+        Flux::toast(variant: 'success', text: __('Creating :domain…', ['domain' => $domain->domain]));
+    }
+
+    public function retry(int $id): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($id);
+        abort_unless($domain->status === DomainStatus::Failed, 422);
+
+        $domain->forceFill(['status' => DomainStatus::Pending, 'last_error' => null])->save();
+        AuditLogger::record('domain.create_requested', $domain->owner, ['domain' => $domain->domain, 'retry' => true]);
+        CreateDomain::dispatch($domain->id, Auth::id());
+    }
+
+    /** A failed creation was rolled back on the host, so only the panel record remains. */
+    public function discard(int $id): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($id);
+        abort_unless($domain->status === DomainStatus::Failed, 422);
+
+        AuditLogger::record('domain.discarded', $domain->owner, ['domain' => $domain->domain]);
+        $domain->delete();
+    }
+
+    public function confirmDelete(int $id): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($id);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+
+        $this->deletingId = $id;
+        $this->removeUser = false;
+        $this->confirmText = '';
+        $this->loadDeletePreview();
+        Flux::modal('delete-domain')->show();
+    }
+
+    public function updatedRemoveUser(): void
+    {
+        $this->loadDeletePreview();
+    }
+
+    private function loadDeletePreview(): void
+    {
+        $domain = Domain::findOrFail($this->deletingId);
+        try {
+            $this->deletePreview = app(AgentClient::class)->deleteDomain($domain->domain, $this->removeUser, dryRun: true);
+        } catch (AgentException $e) {
+            report($e);
+            $this->deletePreview = ['steps' => [], 'notes' => [$e->isPermanent() ? $e->detail() : __('The host agent is not reachable.')]];
+        }
+    }
+
+    public function delete(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->deletingId);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+        $this->resetErrorBag('confirmText');
+
+        if ($this->confirmText !== $domain->domain) {
+            $this->addError('confirmText', __('Type the domain name exactly to confirm.'));
+
+            return;
+        }
+
+        $domain->forceFill(['status' => DomainStatus::Deleting])->save();
+        AuditLogger::record('domain.delete_requested', $domain->owner, ['domain' => $domain->domain, 'remove_user' => $this->removeUser]);
+        DeleteDomain::dispatch($domain->id, $this->removeUser, Auth::id());
+
+        $this->reset('deletingId', 'removeUser', 'confirmText', 'deletePreview');
+        Flux::modal('delete-domain')->close();
+        Flux::toast(variant: 'success', text: __('Deleting :domain…', ['domain' => $domain->domain]));
+    }
+
+    private function authorizeAdmin(): void
+    {
+        abort_unless(Auth::user()?->isAdmin(), 403);
+    }
+
+    public function with(): array
+    {
+        $this->authorizeAdmin();
+        $domains = Domain::with('owner')->orderBy('domain')->paginate(20);
+
+        return [
+            'domains' => $domains,
+            'owners' => User::orderBy('name')->get(['id', 'name', 'email']),
+            'busy' => $domains->getCollection()->contains(fn ($d) => $d->status->isBusy()),
+            'deleting' => $this->deletingId ? Domain::find($this->deletingId) : null,
+        ];
+    }
+};
+?>
+
+<div class="flex h-full w-full flex-1 flex-col gap-6" @if ($busy) wire:poll.3s @endif>
+    <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
+        <flux:heading size="lg" class="mb-3">{{ __('Add a domain') }}</flux:heading>
+        <form wire:submit="previewCreate" class="grid gap-3 md:grid-cols-4 md:items-end">
+            <flux:input wire:model.blur="domain" :label="__('Domain')" placeholder="example.com" autocomplete="off" />
+            <flux:select wire:model.live="ownerId" :label="__('Owner')" :placeholder="__('Choose an account')">
+                @foreach ($owners as $o)
+                    <flux:select.option :value="$o->id">{{ $o->name }} ({{ $o->email }})</flux:select.option>
+                @endforeach
+            </flux:select>
+            <flux:input wire:model.blur="systemUser" :label="__('System user')" autocomplete="off" />
+            <flux:button type="submit" variant="primary">{{ __('Preview') }}</flux:button>
+        </form>
+
+        @if ($previewError)
+            <flux:callout class="mt-4" variant="danger" icon="exclamation-triangle" :heading="__('The agent refused this change')">
+                <pre class="whitespace-pre-wrap text-xs">{{ $previewError }}</pre>
+            </flux:callout>
+        @endif
+
+        @if ($preview)
+            <div class="mt-4 space-y-3" data-test="create-preview">
+                <flux:text>{{ __('The agent will:') }}</flux:text>
+                <ol class="list-decimal space-y-1 ps-6 text-sm">
+                    @foreach ($preview['steps'] as $step)
+                        <li>{{ $step }}</li>
+                    @endforeach
+                </ol>
+                @foreach ($preview['notes'] ?? [] as $note)
+                    <flux:text class="text-amber-600">{{ $note }}</flux:text>
+                @endforeach
+                <details>
+                    <summary class="cursor-pointer text-sm">{{ __('Generated web server config') }}</summary>
+                    <pre class="mt-2 max-h-80 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-100">{{ $preview['config'] ?? '' }}</pre>
+                </details>
+                <flux:button wire:click="create" variant="primary" icon="check">{{ __('Create :domain', ['domain' => $domain]) }}</flux:button>
+            </div>
+        @endif
+    </div>
+
+    <flux:table :paginate="$domains">
+        <flux:table.columns>
+            <flux:table.column>{{ __('Domain') }}</flux:table.column>
+            <flux:table.column>{{ __('Owner') }}</flux:table.column>
+            <flux:table.column>{{ __('System user') }}</flux:table.column>
+            <flux:table.column>{{ __('Status') }}</flux:table.column>
+            <flux:table.column></flux:table.column>
+        </flux:table.columns>
+        <flux:table.rows>
+            @forelse ($domains as $d)
+                <flux:table.row :key="$d->id" data-test="domain-row">
+                    <flux:table.cell class="font-medium">{{ $d->domain }}</flux:table.cell>
+                    <flux:table.cell>{{ $d->owner?->email ?? __('(deleted account)') }}</flux:table.cell>
+                    <flux:table.cell>{{ $d->system_user }}</flux:table.cell>
+                    <flux:table.cell>
+                        <flux:badge size="sm" :color="$d->status->color()">{{ $d->status->value }}</flux:badge>
+                        @if ($d->last_error)
+                            <details class="mt-1 max-w-md text-xs text-red-600">
+                                <summary class="cursor-pointer">{{ __('Error') }}</summary>
+                                <pre class="whitespace-pre-wrap">{{ $d->last_error }}</pre>
+                            </details>
+                        @endif
+                    </flux:table.cell>
+                    <flux:table.cell>
+                        @if ($d->status === \App\Enums\DomainStatus::Active)
+                            <flux:button size="sm" variant="danger" wire:click="confirmDelete({{ $d->id }})">{{ __('Delete') }}</flux:button>
+                        @elseif ($d->status === \App\Enums\DomainStatus::Failed)
+                            <flux:button size="sm" wire:click="retry({{ $d->id }})">{{ __('Retry') }}</flux:button>
+                            <flux:button size="sm" variant="ghost" wire:click="discard({{ $d->id }})" wire:confirm="{{ __('Remove this failed entry from the panel?') }}">{{ __('Discard') }}</flux:button>
+                        @endif
+                    </flux:table.cell>
+                </flux:table.row>
+            @empty
+                <flux:table.row>
+                    <flux:table.cell colspan="5" class="text-center text-zinc-500">{{ __('No domains yet.') }}</flux:table.cell>
+                </flux:table.row>
+            @endforelse
+        </flux:table.rows>
+    </flux:table>
+
+    <flux:modal name="delete-domain" class="max-w-xl">
+        @if ($deleting)
+            <form wire:submit="delete" class="space-y-4">
+                <flux:heading size="lg">{{ __('Delete :domain?', ['domain' => $deleting->domain]) }}</flux:heading>
+                <flux:checkbox wire:model.live="removeUser" :label="__('Also delete system user :user and ALL its files (irreversible)', ['user' => $deleting->system_user])" />
+                @if ($deletePreview)
+                    <ol class="list-decimal space-y-1 ps-6 text-sm" data-test="delete-preview">
+                        @foreach ($deletePreview['steps'] ?? [] as $step)
+                            <li @class(['font-semibold text-red-600' => str_contains($step, 'irreversible')])>{{ $step }}</li>
+                        @endforeach
+                    </ol>
+                    @foreach ($deletePreview['notes'] ?? [] as $note)
+                        <flux:text class="text-amber-600">{{ $note }}</flux:text>
+                    @endforeach
+                @endif
+                <flux:input wire:model="confirmText" :label="__('Type :domain to confirm', ['domain' => $deleting->domain])" autocomplete="off" />
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                    <flux:button type="submit" variant="danger">{{ __('Delete') }}</flux:button>
+                </div>
+            </form>
+        @endif
+    </flux:modal>
+</div>

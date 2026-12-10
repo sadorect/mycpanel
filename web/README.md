@@ -34,6 +34,12 @@ AGENT_SOCKET=/tmp/a.sock php8.5 artisan serve            # agent running separat
 ## Admin pages
 `/admin/users`, `/admin/monitoring` (CPU, memory, load, network rates, services, top processes), `/admin/logs` (per-service journal viewer, filters, download). All admin-only and backed by the agent.
 
+## Domains
+
+`/admin/domains`: enter a domain, owner and system user (suggested from the domain), **Preview** shows exactly what the agent will do and the generated vhost, then **Create** queues a `CreateDomain` job. Deleting asks for the domain to be typed and shows the agent's plan; deleting the system user and its files is opt-in and marked irreversible. Owners see their sites at `/sites`.
+
+Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in production). Agent 4xx answers (invalid, conflict, config rejected) fail the job immediately with the reason shown on the page; agent downtime is retried. One system account never holds two owners' sites.
+
 ## Audit log
 
 Append-only `audit_logs` table, viewable at `/admin/audit` (search by email/IP/detail, category, date range; "View activity" from the users page).

@@ -3,20 +3,34 @@ Description=mycpanel privileged host agent
 After=network.target
 
 [Service]
+# Replace WEB_GROUP_GID and WEB_USER_UID with the web app user's numeric ids (not %-style: systemd would expand those). Drop --webserver to run read-only (monitoring/logs only).
 ExecStart=/usr/local/bin/mycpanel-agent \
   --socket /run/mycpanel/agent.sock \
-  --socket-gid %GID_OF_WEB_GROUP% \
-  --allowed-uids 0,%UID_OF_WEB_USER%
+  --socket-gid WEB_GROUP_GID \
+  --allowed-uids 0,WEB_USER_UID \
+  --webserver nginx
 RuntimeDirectory=mycpanel
 RuntimeDirectoryMode=0750
 LogsDirectory=mycpanel
+StateDirectory=mycpanel
+StateDirectoryMode=0700
 Restart=on-failure
-# Hardening. Loosen per-operation only as later phases need it.
+
+# Hardening. The filesystem is read-only except where domain management must
+# write. Trade-off: useradd/userdel create lock and temp files directly in
+# /etc (.pwd.lock, passwd+, shadow-), so /etc as a whole must be writable;
+# the agent itself only writes inside the sites-available/-enabled dirs.
+# For a read-only agent (no --webserver), delete the two ReadWritePaths lines.
 NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=read-only
 PrivateTmp=yes
-ReadWritePaths=/var/log/mycpanel /run/mycpanel
+ProtectSystem=strict
+ReadWritePaths=/etc
+ReadWritePaths=/home -/var/mail
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

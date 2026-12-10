@@ -13,6 +13,7 @@ Route::get('auth/username-available', UsernameAvailabilityController::class)
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('dashboard', DashboardController::class)->name('dashboard');
+    Route::livewire('sites', 'pages::sites')->name('sites');
 
     Route::middleware('admin')->group(function () {
         Route::livewire('admin/users', 'pages::admin.users')->name('admin.users');
@@ -20,6 +21,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/logs', 'pages::admin.logs')->name('admin.logs');
         Route::get('admin/logs/{unit}/download', LogDownloadController::class)->name('admin.logs.download');
         Route::livewire('admin/audit', 'pages::admin.audit')->name('admin.audit');
+        Route::livewire('admin/domains', 'pages::admin.domains')->name('admin.domains');
     });
 });
 

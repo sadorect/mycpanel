@@ -5,30 +5,19 @@ package services
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/sadorect/mycpanel/agent/internal/execx"
 )
 
 var ErrNotAllowed = errors.New("service not in allowlist")
 
-// Runner abstracts command execution so tests need no systemd.
-type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+// Runner is kept as an alias so existing callers keep compiling.
+type Runner = execx.Runner
 
-func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, name, args...).Output()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-		// Keep the tool's own explanation: it ends up in the audit log (never in the HTTP response).
-		msg := strings.TrimSpace(string(ee.Stderr))
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		err = fmt.Errorf("%w: %s", err, msg)
-	}
-	return out, err
-}
+// ExecRunner runs real commands.
+var ExecRunner Runner = execx.Exec
 
 type Manager struct {
 	Allowed map[string]bool
