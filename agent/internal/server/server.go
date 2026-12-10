@@ -28,7 +28,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.8.0"
+const Version = "0.9.0"
 
 type ctxKey struct{}
 
@@ -328,6 +328,20 @@ func (s *Server) servicesRoute(w http.ResponseWriter, r *http.Request) {
 			l, err := s.Services.List()
 			return nil, l, err
 		})(w, r)
+	case rest == "details":
+		s.op("services.details", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			l, err := s.Services.Details()
+			return nil, l, err
+		})(w, r)
+	case rest == "action":
+		s.opFor(http.MethodPost, "services.action", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			var spec services.ActionSpec
+			if err := decodeJSON(w, r, &spec); err != nil {
+				return nil, nil, err
+			}
+			res, err := s.Services.Act(spec)
+			return spec, res, err
+		})(w, r)
 	case len(parts) == 1:
 		s.op("services.status", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 			st, err := s.Services.Status(parts[0])
@@ -420,6 +434,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 		var cte *domains.ConfigTestError
 		var me *mutate.Error
 		var sqle *databases.SQLError
+		var svcErr *services.ActionError
 		entry := audit.Entry{Op: name, Args: args, UID: uid}
 		fail := func(result string, code int, body any) {
 			entry.Result, entry.Error = result, err.Error()
@@ -435,6 +450,19 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail("denied", http.StatusBadRequest, map[string]string{"error": err.Error()})
 		case errors.Is(err, services.ErrTimeout):
 			fail("error", http.StatusGatewayTimeout, map[string]string{"error": "timed out reading logs; try fewer lines or a narrower filter"})
+		case errors.As(err, &svcErr):
+			body := map[string]any{"error": svcErr.Msg}
+			if svcErr.Output != "" {
+				body["output"] = svcErr.Output
+			}
+			if len(svcErr.Journal) > 0 {
+				body["journal"] = svcErr.Journal
+			}
+			result := "error"
+			if svcErr.Status < 500 {
+				result = "denied"
+			}
+			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
 		case errors.Is(err, errNotConfigured):

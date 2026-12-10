@@ -1,0 +1,16 @@
+[Unit]
+Description=mycpanel web: mycpanel:broadcast-monitoring
+After=network.target
+
+[Service]
+# Adjust the user and path to where web/ is deployed.
+User=www-data
+WorkingDirectory=/var/www/mycpanel/web
+ExecStart=/usr/bin/php artisan mycpanel:broadcast-monitoring
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

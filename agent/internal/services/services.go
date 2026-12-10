@@ -1,5 +1,5 @@
-// Package services reports systemd unit status for an allowlist of units.
-// Phase 1 is read-only; start/stop/restart come later behind the same allowlist.
+// Package services reports and controls systemd units on an allowlist; what
+// may be done to each unit is its Policy (control.go).
 package services
 
 import (
@@ -24,14 +24,24 @@ type Manager struct {
 	Run     Runner
 	// JournalTimeout bounds one journalctl call; zero means DefaultJournalTimeout.
 	JournalTimeout time.Duration
+	// Impact describes what stopping/restarting a unit affects (sites,
+	// databases), shown in the preview.
+	Impact func(unit, action string) []string
 }
 
 func NewManager(allowed []string) *Manager {
 	m := &Manager{Allowed: map[string]bool{}, Run: ExecRunner}
 	for _, a := range allowed {
-		m.Allowed[a] = true
+		m.Allow(a)
 	}
 	return m
+}
+
+// Allow adds a unit to the allowlist (the agent itself is never added).
+func (m *Manager) Allow(name string) {
+	if name != "" && name != "mycpanel-agent" {
+		m.Allowed[name] = true
+	}
 }
 
 type Status struct {

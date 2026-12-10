@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.8.0: monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.9.0: service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -60,6 +60,8 @@ and will be retired once auth and files are ported.
 | `POST /v1/databases/logins` `{"engine","name","login","read_only","dry_run"}` | add a login to a database (full, or read-only); password returned once. `/v1/databases/logins/delete` removes one (objects it created go to the main login) |
 | `POST /v1/databases/hosts` `{"engine","name","login","hosts","dry_run"}` | remote addresses allowed for a login (empty = local only). MySQL: one account per address, so a new password is generated and returned once; PostgreSQL: `mycpanel_hba.conf`, password unchanged. `/v1/databases/password` takes `login` too |
 | `GET /v1/cron?user=` / `POST /v1/cron` `{"user","jobs","dry_run"}` | an account's cron jobs (`schedule`, `command`, `timeout_min`, `allow_overlap`, `enabled`); POST replaces the list, new jobs get an id |
+| `GET /v1/services/details` | installed allowlisted units: state, since, main PID, memory, enabled, and the actions their policy allows (reload only where systemd says the unit can) |
+| `POST /v1/services/action` `{"name","action","dry_run"}` | start/stop/restart/reload: config test first (`nginx -t`, `apache2ctl configtest`, `php-fpmX.Y -t`, `sshd -t`), then systemctl, then a check that the unit reached the expected state; failures return the test output (422) or the last journal lines (500). The preview lists what goes offline |
 | `GET /v1/php` | installed PHP-FPM versions (`/etc/php/X.Y/fpm`), oldest first |
 | `GET /v1/databases/engines` | configured database servers, their versions, or why they do not answer |
 | `GET /v1/databases` | managed databases with owner and current size (approximate for InnoDB) |
@@ -188,6 +190,38 @@ challenge path still reachable, TLS 1.2 with an ECDHE-GCM cipher → the
 renewal loop replaced the certificate on its own → deletion removed it.
 Not yet exercised against Let's Encrypt itself: do a first run with
 `--acme-directory` set to Let's Encrypt staging.
+
+### Service control and live updates (step 9)
+
+- **Policies** (`internal/services/control.go`): the web server, PHP-FPMs
+  and databases may be started, stopped, restarted and reloaded, and are
+  *critical* (the panel asks for the name before a stop). SSH may only be
+  reloaded, after `sshd -t`: stopping or restarting it is how admins lock
+  themselves out. The agent is never on the allowlist, so it cannot stop
+  itself. The installed PHP-FPM units and the web server are allowlisted
+  automatically. One action at a time.
+- **Safety**: start/restart/reload run the unit's config test first and
+  stop there if it fails (a restart with a broken config would take the
+  service down); afterwards the agent waits up to 15 s for the expected
+  state and returns the journal if the unit failed. The dry run shows the
+  steps and the impact (how many sites or databases go offline).
+- **Live updates**: Laravel Reverb. `mycpanel:broadcast-monitoring` reads
+  the agent once per interval and pushes one sample (metrics, top
+  processes, services; under Reverb's 10 KB request limit) to the private
+  `monitoring` channel, admins only, but only while a monitoring page has
+  sent a heartbeat in the last 30 s, so an idle panel costs nothing.
+  Livewire listens through Echo (`echo-private:monitoring,.snapshot`).
+  Without Reverb the page polls every 3 s, as before; with it, a page that
+  has received nothing for 9 s says why (not published, or not reaching
+  the browser) and refreshes every 10 s by itself.
+- Sandbox mode simulates systemctl and journalctl for services, so the dev
+  preview never touches real units.
+
+Verified: unit tests for every policy, the config-test gate, failed
+restarts (journal returned) and the dry run; `systemctl show` parsing
+against this machine's real systemd; and a real Reverb server delivering
+pushed samples (about 4.9 KB each) to a subscribed WebSocket client over
+the private channel.
 
 ### Per-site PHP limits, database access and cron (step 8)
 
@@ -319,7 +353,7 @@ without root and without touching the real host.
 | 6 (done) | HTTPS dialog with preview (redirect, www, HSTS with a warning), queued `ConfigureHttps` job, certificate badge (days left, renewal errors) on domains and "My sites", hourly sync + attention audit | ACME client, challenge webroot alias in every vhost, DNS preflight, TLS/HTTP2/HSTS vhosts, rollback, renewal loop, certificate cleanup on delete, `mycpanel-devca` for local HTTPS. **Not covered**: DNS-01 (wildcards), uploading your own certificate: see step 14 |
 | 7 (done) | admin "SFTP access" page (enable/disable with preview); "My sites": connection command, add/remove keys, set password shown once (with password confirmation); audit entries | `Match Group` drop-in tested before reload, chroot-ready homes, root-owned key files with validation, `chpasswd` via stdin, session termination on disable, key cleanup on account deletion |
 | 8 (done) | PHP limits and extensions list in the Settings dialog; "Logins & remote access" page per database (admins and owners: add/delete logins, remote addresses with preview, password resets shown once after password confirmation); "Cron jobs" page (owners for their accounts, admins for all); audit entries | per-site pools with limits (body limit and timeouts follow), legacy pool migration, extra logins, remote allowlists (MySQL accounts, PostgreSQL hba include validated before reload), cron with timeout/flock/logging |
-| 9 | service control and live updates | start/stop/restart with a per-unit allowlist (never `ssh` or the agent) and dry run; Reverb/SSE push instead of polling |
+| 9 (done) | service table on the monitoring page with previewed actions (typed name for critical stops, test output or journal on failure), audit entries; live monitoring over Reverb with a publisher that works only while someone watches, polling fallback | per-unit policies (SSH reload-only, agent never), config test before start/restart/reload, state confirmation, impact preview, auto-allowlisted PHP-FPM and web server units, sandboxed systemd |
 | 10 | backups and restore | per-site files + databases to local/S3, schedules, retention, restore with dry run |
 | 11 | resource limits | disk quotas per owner, cgroup CPU/memory limits per user slice, usage on "My sites" |
 | 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |

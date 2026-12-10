@@ -26,6 +26,7 @@ class AgentException extends RuntimeException
             $this->body['error'] ?? $this->getMessage(),
             $this->body['output'] ?? null,
             $this->body['detail'] ?? null,
+            ! empty($this->body['journal']) ? "Last log lines:\n".implode("\n", (array) $this->body['journal']) : null,
             ! empty($this->body['rollback_incomplete']) ? 'WARNING: rollback was incomplete; check the server.' : null,
         ]);
 

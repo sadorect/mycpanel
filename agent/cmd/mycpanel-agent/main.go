@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"flag"
+	"fmt"
 	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"log"
 	"net/http"
@@ -329,6 +330,20 @@ func main() {
 		log.Printf("cron jobs enabled")
 	}
 
+	// Service control: the web server and installed PHP-FPMs are always
+	// listed; the impact preview counts what a stop or restart affects.
+	if *sandbox != "" {
+		s.Services.Run = newSandboxSystemd().run
+		log.Printf("SANDBOX MODE: systemctl/journalctl are simulated for services")
+	}
+	if s.Domains != nil {
+		s.Services.Allow(s.Domains.Web.Service)
+		for _, v := range s.Domains.PHP.List() {
+			s.Services.Allow("php" + v + "-fpm")
+		}
+	}
+	s.Services.Impact = func(unit, action string) []string { return impact(s, unit, action) }
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if s.Domains != nil && s.Domains.Certs != nil {
@@ -351,4 +366,42 @@ func simulated(ctx context.Context, name string, args ...string) ([]byte, error)
 		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n ssl_module (shared)\n headers_module (shared)\n http2_module (shared)\n"), nil
 	}
 	return nil, nil
+}
+
+// impact lists what a stop/restart of unit affects, for the preview.
+func impact(s *server.Server, unit, action string) []string {
+	verb := "go offline"
+	if action == "restart" {
+		verb = "be briefly unavailable (open connections are dropped)"
+	}
+	var out []string
+	if s.Domains != nil {
+		recs, _ := s.Domains.List()
+		n, php := 0, 0
+		for _, r := range recs {
+			n++
+			if r.PHP != "" && unit == "php"+r.PHP+"-fpm" {
+				php++
+			}
+		}
+		if unit == s.Domains.Web.Service && n > 0 {
+			out = append(out, fmt.Sprintf("all %d site(s) will %s", n, verb))
+		}
+		if php > 0 {
+			out = append(out, fmt.Sprintf("%d PHP site(s) on %s will %s", php, unit, verb))
+		}
+	}
+	if s.Databases != nil {
+		recs, _ := s.Databases.List()
+		n := 0
+		for _, r := range recs {
+			if (unit == "postgresql" && r.Engine == "postgresql") || ((unit == "mysql" || unit == "mariadb") && r.Engine == "mysql") {
+				n++
+			}
+		}
+		if n > 0 {
+			out = append(out, fmt.Sprintf("%d database(s) on %s will %s", n, unit, verb))
+		}
+	}
+	return out
 }

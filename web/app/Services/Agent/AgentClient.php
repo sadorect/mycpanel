@@ -51,6 +51,18 @@ class AgentClient
         return $this->get('/v1/services');
     }
 
+    /** Installed allowlisted units with state, uptime, memory and the actions their policy allows. */
+    public function serviceDetails(): array
+    {
+        return $this->get('/v1/services/details');
+    }
+
+    /** start/stop/restart/reload; the agent tests the config first and confirms the new state. */
+    public function serviceAction(string $name, string $action, bool $dryRun = false): array
+    {
+        return $this->post('/v1/services/action', ['name' => $name, 'action' => $action, 'dry_run' => $dryRun], 150);
+    }
+
     /** @return list<string> raw journal lines; they are untrusted text, always escape on output */
     public function serviceLogs(string $name, int $lines = 100, ?int $priority = null, string $grep = ''): array
     {

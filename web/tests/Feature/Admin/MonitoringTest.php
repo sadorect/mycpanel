@@ -29,8 +29,18 @@ class MonitoringTest extends TestCase
             'agent/v1/system/processes*' => Http::response([
                 ['pid' => 42, 'name' => 'nginx', 'uid' => 33, 'state' => 'S', 'threads' => 2, 'rss_kb' => 2048, 'cpu_percent' => 3.2],
             ]),
-            'agent/v1/services' => Http::response([['name' => 'nginx', 'active' => 'active'], ['name' => 'redis', 'active' => 'failed']]),
+            'agent/v1/services/details' => Http::response($this->services()),
         ]);
+    }
+
+    private function services(): array
+    {
+        return [
+            ['name' => 'nginx', 'active' => 'active', 'sub' => 'running', 'enabled' => 'enabled', 'since' => '2026-01-01T00:00:00Z', 'memory_bytes' => 8_388_608,
+                'policy' => ['actions' => ['start', 'stop', 'restart', 'reload'], 'test' => ['nginx', '-t'], 'critical' => true]],
+            ['name' => 'redis', 'active' => 'failed', 'sub' => 'failed', 'policy' => ['actions' => ['start', 'stop', 'restart'], 'critical' => false]],
+            ['name' => 'ssh', 'active' => 'active', 'policy' => ['actions' => ['reload'], 'critical' => false, 'note' => 'SSH can only be reloaded']],
+        ];
     }
 
     public function test_only_admins_can_open_the_page(): void
@@ -44,7 +54,7 @@ class MonitoringTest extends TestCase
         $this->fakeAgent($this->metrics('2026-01-01T00:00:00Z', 0, 0));
 
         $this->actingAs(User::factory()->admin()->create())->get(route('admin.monitoring'))
-            ->assertOk()->assertSee('12.5%')->assertSee('75%')->assertSee('nginx')->assertSee('redis: failed')->assertSee('wire:poll', false);
+            ->assertOk()->assertSee('12.5%')->assertSee('75%')->assertSee('nginx')->assertSee('failed')->assertSee('wire:poll', false)->assertSee('Refreshing every 3 s');
     }
 
     public function test_network_rates_are_computed_between_polls(): void
@@ -113,5 +123,76 @@ class MonitoringTest extends TestCase
         Http::fake();
         Livewire::actingAs(User::factory()->create())->test('pages::admin.monitoring')->assertForbidden();
         Http::assertNothingSent();
+    }
+
+    public function test_service_action_is_previewed_and_critical_stops_need_the_name(): void
+    {
+        $this->fakeAgent($this->metrics('2026-01-01T00:00:00Z', 0, 0), $this->metrics('2026-01-01T00:00:02Z', 0, 0));
+        Http::fake(['agent/v1/services/action' => function (Request $r) {
+            return $r['dry_run']
+                ? Http::response(['status' => 'planned', 'steps' => ['check the configuration (nginx -t)', 'systemctl stop nginx.service'], 'impact' => ['all 3 site(s) will go offline']])
+                : Http::response(['status' => 'done', 'active' => 'inactive']);
+        }]);
+
+        $c = Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.monitoring')
+            ->call('previewService', 'nginx', 'stop')->assertSee('all 3 site(s) will go offline')
+            ->call('applyService')->assertHasErrors('svcConfirm');
+        Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/services/action') && ! $r['dry_run']);
+
+        $c->set('svcConfirm', 'nginx')->call('applyService')->assertHasNoErrors();
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/services/action') && ! $r['dry_run'] && $r['action'] === 'stop');
+        $this->assertSame(1, \App\Models\AuditLog::where('event', 'service.action')->count());
+    }
+
+    public function test_failed_restart_shows_the_journal(): void
+    {
+        $this->fakeAgent($this->metrics('2026-01-01T00:00:00Z', 0, 0));
+        Http::fake(['agent/v1/services/action' => function (Request $r) {
+            return $r['dry_run']
+                ? Http::response(['status' => 'planned', 'steps' => ['systemctl restart nginx.service']])
+                : Http::response(['error' => 'nginx is "failed" after restart, expected "active"', 'journal' => ['bind() to 0.0.0.0:80 failed (98: Address already in use)']], 500);
+        }]);
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.monitoring')
+            ->call('previewService', 'nginx', 'restart')->call('applyService')
+            ->assertSee('Address already in use');
+        $this->assertSame(1, \App\Models\AuditLog::where('event', 'service.action_failed')->count());
+    }
+
+    public function test_live_mode_uses_pushed_snapshots_and_heartbeats(): void
+    {
+        config(['broadcasting.default' => 'reverb']);
+        $this->fakeAgent(...array_fill(0, 4, $this->metrics('2026-01-01T00:00:04Z', 0, 0)));
+        \Illuminate\Support\Facades\Cache::put(\App\Console\Commands\BroadcastMonitoring::LAST_KEY, now()->getTimestamp(), 60);
+
+        $c = Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.monitoring')
+            ->assertSee('Live (pushed every few seconds)');
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has(\App\Console\Commands\BroadcastMonitoring::WATCH_KEY));
+
+        $c->call('onSnapshot', ['metrics' => $this->metrics('2026-01-01T00:00:02Z', 0, 0, 77.7), 'processes' => [], 'services' => $this->services()])
+            ->assertSee('77.7%');
+        $c->call('heartbeat')->assertSet('liveNote', null);
+
+        // pushes stop reaching this page while the publisher still runs
+        $c->set('lastPush', now()->getTimestamp() - 30)->call('heartbeat')->assertSee('not reaching this browser');
+        // publisher silent too
+        \Illuminate\Support\Facades\Cache::forget(\App\Console\Commands\BroadcastMonitoring::LAST_KEY);
+        $c->call('heartbeat')->assertSee('not being published');
+    }
+
+    public function test_publisher_broadcasts_a_sample(): void
+    {
+        \Illuminate\Support\Facades\Event::fake([\App\Events\MonitoringSnapshot::class]);
+        $this->fakeAgent($this->metrics('2026-01-01T00:00:00Z', 0, 0));
+        $this->artisan('mycpanel:broadcast-monitoring', ['--once' => true])->assertSuccessful();
+        \Illuminate\Support\Facades\Event::assertDispatched(\App\Events\MonitoringSnapshot::class, fn ($e) => $e->metrics['cpu_percent'] === 12.5 && count($e->services) === 3
+            && $e->broadcastOn()->name === 'private-monitoring');
+        $this->assertNotNull(\Illuminate\Support\Facades\Cache::get(\App\Console\Commands\BroadcastMonitoring::LAST_KEY));
+    }
+
+    public function test_only_admins_may_join_the_monitoring_channel(): void
+    {
+        $cb = \Illuminate\Support\Facades\Broadcast::getChannels()->get('monitoring');
+        $this->assertTrue($cb(User::factory()->admin()->create()));
+        $this->assertFalse($cb(User::factory()->create()));
     }
 }

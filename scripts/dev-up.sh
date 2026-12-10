@@ -18,7 +18,7 @@ GO=${GO:-go}
 # the throwaway database servers keep their data there (gone after a reboot)
 DB=${DB:-/tmp/mycpanel-dev-$(id -u)}
 mkdir -p "$STATE" "$DB"
-for p in "$PORT" 14000 18080; do
+for p in "$PORT" 14000 18080 8081; do
   if ss -ltn "sport = :$p" | grep -q LISTEN; then echo "port $p is already in use (set PORT=... for the web port)"; exit 1; fi
 done
 pids=()
@@ -81,6 +81,11 @@ export AGENT_SOCKET="$STATE/agent.sock" APP_URL="http://localhost:$PORT"
 php8.5 artisan serve --host=127.0.0.1 --port="$PORT" > "$STATE/web.log" 2>&1 & pids+=($!)
 php8.5 artisan queue:work --tries=3 > "$STATE/queue.log" 2>&1 & pids+=($!)
 php8.5 artisan schedule:work > "$STATE/schedule.log" 2>&1 & pids+=($!)
+# live monitoring: WebSocket server + the publisher that feeds it
+if [ "$(grep -E '^BROADCAST_CONNECTION=' .env | cut -d= -f2)" = reverb ]; then
+  php8.5 artisan reverb:start > "$STATE/reverb.log" 2>&1 & pids+=($!)
+  php8.5 artisan mycpanel:broadcast-monitoring > "$STATE/broadcast.log" 2>&1 & pids+=($!)
+fi
 
 cat <<EOF
 
