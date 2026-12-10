@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Audit\AuditLogger;
 use App\Support\MathCaptcha;
 use Closure;
 use Illuminate\Http\Request;
@@ -16,6 +17,11 @@ class VerifyCaptcha
             && $request->isMethod('post')
             && $request->is(...config('mycpanel.captcha.paths'))
             && ! MathCaptcha::verify($request->input('captcha'))) {
+            AuditLogger::record('auth.captcha_failed', metadata: [
+                'path' => $request->path(),
+                'email' => is_string($request->input('email')) ? $request->input('email') : null,
+            ]);
+
             throw ValidationException::withMessages([
                 'captcha' => __('Incorrect answer to the security question.'),
             ]);

@@ -1,5 +1,6 @@
 <?php
 
+use App\Audit\AuditLogger;
 use App\Concerns\PasswordValidationRules;
 use App\Livewire\Actions\Logout;
 use Illuminate\Support\Facades\Auth;
@@ -19,7 +20,9 @@ new class extends Component {
             'password' => $this->currentPasswordRules(),
         ]);
 
-        tap(Auth::user(), $logout(...))->delete();
+        // Logout happens before delete, so attribute the deletion to the user explicitly.
+        $user = Auth::user();
+        AuditLogger::actingAs($user, fn () => tap($user, $logout(...))->delete());
 
         $this->redirect('/', navigate: true);
     }

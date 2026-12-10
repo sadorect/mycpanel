@@ -34,7 +34,16 @@ AGENT_SOCKET=/tmp/a.sock php8.5 artisan serve            # agent running separat
 ## Admin pages
 `/admin/users`, `/admin/monitoring` (CPU, memory, load, network rates, services, top processes), `/admin/logs` (per-service journal viewer, filters, download). All admin-only and backed by the agent.
 
-Not ported yet: auth audit log (login/reset/role-change events).
+## Audit log
+
+Append-only `audit_logs` table, viewable at `/admin/audit` (search by email/IP/detail, category, date range; "View activity" from the users page).
+
+- **Auth:** login, logout, failed login (linked to the targeted account when it exists), lockout (one entry per throttle window), captcha failure, blocked login to a disabled account, password reset.
+- **Security:** 2FA enabled/confirmed/disabled/failed, recovery codes regenerated, passkey added/removed, password changed in settings.
+- **Accounts:** created, role changed (from/to), enabled/disabled, email changed, email verified, deleted. Recorded by a `User` observer, so changes from the CLI or tinker are caught too (actor shown as "guest / system").
+- **Admin:** verification email and reset link sent.
+
+Rules: entries can't be updated or deleted through the model; keys that look like secrets (`pass`, `token`, `secret`, `code`, `key`, `credential`) are dropped from metadata; actor/subject emails are snapshotted so entries survive account deletion. Writes fail open (a broken audit table never locks anyone out) but are reported, and the test suite fails if any write is swallowed. Entries older than `AUDIT_RETENTION_DAYS` (default 365) are pruned daily by `model:prune`, so the scheduler must run (`* * * * * php8.5 artisan schedule:run`).
 
 ## Tests
 `php8.5 artisan test` — the agent is faked with `Http::fake`; captcha is off in `phpunit.xml` except in `CaptchaTest`.

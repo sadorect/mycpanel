@@ -28,6 +28,9 @@
                         <flux:sidebar.item icon="document-text" :href="route('admin.logs')" :current="request()->routeIs('admin.logs')" wire:navigate>
                             {{ __('Logs') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="shield-check" :href="route('admin.audit')" :current="request()->routeIs('admin.audit')" wire:navigate>
+                            {{ __('Audit log') }}
+                        </flux:sidebar.item>
                     </flux:sidebar.group>
                 @endif
             </flux:sidebar.nav>

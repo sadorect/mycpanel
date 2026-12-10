@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent (v0.2.0, read-only) done through monitoring, processes and logs. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page and log viewer (all admin only).
+Status: Go agent (v0.2.0, read-only) done through monitoring, processes and logs. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer and auth/account audit log (all admin only).
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -65,7 +65,7 @@ curl --unix-socket /tmp/a.sock http://a/v1/system/info
 |---|---|---|
 | 0 (done) | — | skeleton, sysinfo, service status, audit, tests |
 | 1 (done) | `web/` scaffolded, `AgentClient`, dashboard showing `system/info` | — |
-| 2 (done) | auth/RBAC ported from Node, see `web/README.md` (auth audit log still to do) | — |
+| 2 (done) | auth/RBAC ported from Node, plus an append-only audit log of auth, security and account events; see `web/README.md` | — |
 | 3 (done, polling) | monitoring page (`wire:poll` every 3 s), log viewer with filters, auto-refresh and download | metrics, process list, service list, log tail (read-only). **Deferred:** WebSocket/SSE push (Reverb) and start/stop/restart, which need per-unit action policy (never allow stopping `ssh` or the agent) and dry-run |
 | 4 | domains UI | per-domain system users, Nginx/Apache vhost templates with `nginx -t` before reload |
 | 5 | databases UI | MySQL/Postgres create/drop/grant |

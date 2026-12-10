@@ -2,7 +2,11 @@
 
 namespace App\Providers;
 
+use App\Audit\AuthEventSubscriber;
+use App\Audit\UserObserver;
+use App\Models\User;
 use App\Services\Agent\AgentClient;
+use Illuminate\Support\Facades\Event;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Date;
@@ -30,6 +34,9 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureDefaults();
+
+        Event::subscribe(AuthEventSubscriber::class);
+        User::observe(UserObserver::class);
     }
 
     /**

@@ -1,5 +1,6 @@
 <?php
 
+use App\Audit\AuditLogger;
 use App\Concerns\PasswordValidationRules;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
@@ -82,6 +83,7 @@ new #[Title('Security settings')] class extends Component {
         Auth::user()->update([
             'password' => $validated['password'],
         ]);
+        AuditLogger::record('user.password_changed', Auth::user());
 
         $this->reset('current_password', 'password', 'password_confirmation');
 

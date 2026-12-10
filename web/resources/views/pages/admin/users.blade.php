@@ -1,5 +1,6 @@
 <?php
 
+use App\Audit\AuditLogger;
 use App\Enums\Role;
 use App\Models\User;
 use Flux\Flux;
@@ -79,6 +80,7 @@ new #[Title('Users')] class extends Component {
         }
 
         $user->sendEmailVerificationNotification();
+        AuditLogger::record('admin.verification_sent', $user);
         Flux::toast(variant: 'success', text: __('Verification email sent.'));
     }
 
@@ -96,6 +98,7 @@ new #[Title('Users')] class extends Component {
         $user = User::findOrFail($id);
 
         $status = Password::sendResetLink(['email' => $user->email]);
+        AuditLogger::record('admin.reset_link_sent', $user, ['status' => $status]);
         Flux::toast(
             variant: $status === Password::RESET_LINK_SENT ? 'success' : 'danger',
             text: $status === Password::RESET_LINK_SENT ? __('Password reset link sent.') : __($status),
@@ -190,6 +193,8 @@ new #[Title('Users')] class extends Component {
                                         <flux:menu.item wire:click="markVerified({{ $user->id }})">{{ __('Mark email verified') }}</flux:menu.item>
                                     @endunless
                                     <flux:menu.item wire:click="sendReset({{ $user->id }})">{{ __('Send password reset link') }}</flux:menu.item>
+                                    <flux:menu.separator />
+                                    <flux:menu.item :href="route('admin.audit', ['search' => $user->email])" wire:navigate>{{ __('View activity') }}</flux:menu.item>
                                 </flux:menu>
                             </flux:dropdown>
                         @endunless

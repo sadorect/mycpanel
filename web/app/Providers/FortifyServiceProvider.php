@@ -4,10 +4,13 @@ namespace App\Providers;
 
 use App\Actions\Fortify\CreateNewUser;
 use App\Actions\Fortify\ResetUserPassword;
+use App\Audit\AuditLogger;
 use App\Models\User;
 use Illuminate\Auth\Middleware\RequirePassword;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Validation\ValidationException;
@@ -67,6 +70,8 @@ class FortifyServiceProvider extends ServiceProvider
             }
 
             if (! $user->is_active) {
+                AuditLogger::record('auth.login_blocked_disabled', $user);
+
                 throw ValidationException::withMessages([
                     Fortify::username() => __('This account has been disabled. Contact an administrator.'),
                 ]);
@@ -102,7 +107,16 @@ class FortifyServiceProvider extends ServiceProvider
         RateLimiter::for('login', function (Request $request) {
             $throttleKey = Str::transliterate(Str::lower($request->input(Fortify::username())).'|'.$request->ip());
 
-            return Limit::perMinute(5)->by($throttleKey);
+            return Limit::perMinute(5)->by($throttleKey)->response(function (Request $request, array $headers) use ($throttleKey) {
+                // One entry per throttle window, so a brute-force run can't flood the audit table.
+                if (Cache::add('audit:lockout:'.sha1($throttleKey), true, 60)) {
+                    AuditLogger::record('auth.lockout', metadata: [
+                        'email' => is_string($request->input('email')) ? Str::lower($request->input('email')) : null,
+                    ]);
+                }
+
+                throw new ThrottleRequestsException('Too Many Attempts.', null, $headers);
+            });
         });
 
         RateLimiter::for('passkeys', function (Request $request) {
