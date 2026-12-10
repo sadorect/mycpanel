@@ -33,7 +33,7 @@ func mailDNSServer(t *testing.T) (*Server, func() string) {
 		Service: "named", CheckZone: []string{"named-checkzone"}, CheckConf: []string{"named-checkconf"}, Rndc: []string{"rndc"}, Run: ok, Sites: s.Domains.List}
 	cert := filepath.Join(root, "cert.pem")
 	os.WriteFile(cert, []byte("x"), 0o644)
-	s.Mail = &mail.Manager{Postconf: []string{"postconf"}, PostfixCheck: []string{"postfix", "check"}, MapDir: filepath.Join(root, "maps"),
+	s.Mail = &mail.Manager{Postconf: []string{"postconf"}, Postmap: []string{"postmap"}, PostfixCheck: []string{"postfix", "check"}, MapDir: filepath.Join(root, "maps"),
 		ConfD: filepath.Join(root, "conf.d"), DovecotVersion: "2.4", DovecotTest: []string{"doveconf", "-n"}, PasswdFile: filepath.Join(root, "passwd"),
 		DKIMDir: filepath.Join(root, "dkim"), DKIMUnit: filepath.Join(root, "dkim.service"), OpenDKIM: "/bin/true", SnakeoilCert: cert, SnakeoilKey: cert,
 		StateDir: filepath.Join(root, "mail"), HomeBase: s.Domains.HomeBase, Run: ok, Users: noChown{},

@@ -15,7 +15,9 @@ use Illuminate\Foundation\Queue\Queueable;
 use Throwable;
 
 /**
- * Turns HTTPS on/off (or changes HSTS). The agent rolls a failed change back
+ * Turns HTTPS on/off (or changes HSTS) with a Let's Encrypt certificate,
+ * validated over HTTP-01 or DNS-01. (Uploaded certificates are installed
+ * directly by the page: a private key must never sit in the queue.) The agent rolls a failed change back
  * completely, so on failure the site keeps its previous settings. Not
  * retried automatically for CA refusals: the CA rate-limits failures.
  */
@@ -27,11 +29,10 @@ class ConfigureHttps implements ShouldBeUnique, ShouldQueue
 
     public array $backoff = [60];
 
-    public int $timeout = 330;
+    public int $timeout = 400;
 
-    public function __construct(public int $domainId, public bool $enable, public bool $hsts = false, public bool $www = true, public ?int $actorId = null)
-    {
-    }
+    public function __construct(public int $domainId, public bool $enable, public bool $hsts = false, public bool $www = true, public ?int $actorId = null,
+        public string $method = 'http-01', public bool $wildcard = false, public bool $mail = false) {}
 
     public function uniqueId(): string
     {
@@ -45,7 +46,7 @@ class ConfigureHttps implements ShouldBeUnique, ShouldQueue
             return;
         }
         try {
-            $res = $agent->setHttps($domain->domain, $this->enable, $this->hsts, $this->www);
+            $res = $agent->setHttps($domain->domain, $this->enable, $this->hsts, $this->www, method: $this->method, wildcard: $this->wildcard, mail: $this->mail);
         } catch (AgentException $e) {
             if (! $e->isPermanent() && $e->getCode() !== 500) {
                 throw $e; // agent unreachable: retry
@@ -57,10 +58,11 @@ class ConfigureHttps implements ShouldBeUnique, ShouldQueue
         }
 
         $domain->forceFill(['https' => $this->enable, 'hsts' => $this->enable && $this->hsts, 'status' => DomainStatus::Active,
-            'last_error' => null, 'cert_error' => null, 'cert_expires_at' => null])->save();
+            'last_error' => null, 'cert_error' => null, 'cert_expires_at' => null, 'cert_method' => $this->enable ? $this->method : null])->save();
         $sync->refresh($agent);
         AuditLogger::record($this->enable ? 'domain.https_enabled' : 'domain.https_disabled', $domain->owner, [
-            'domain' => $domain->domain, 'hsts' => $this->enable && $this->hsts, 'notes' => $res['notes'] ?? [],
+            'domain' => $domain->domain, 'hsts' => $this->enable && $this->hsts, 'method' => $this->enable ? $this->method : null,
+            'wildcard' => $this->enable && $this->wildcard, 'notes' => $res['notes'] ?? [],
         ], actor: $this->actor());
     }
 

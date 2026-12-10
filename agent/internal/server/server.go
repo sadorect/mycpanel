@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/dns"
@@ -34,7 +35,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
-const Version = "0.14.0"
+const Version = "0.15.0"
 
 type ctxKey struct{}
 
@@ -197,14 +198,15 @@ func (s *Server) Handler() http.Handler {
 	}))
 	mux.HandleFunc("/v1/domains/https", s.opFor(http.MethodPost, "domains.https", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec domains.HTTPSSpec
-		if err := decodeJSON(w, r, &spec); err != nil {
+		// room for an uploaded certificate chain and key
+		if err := decodeJSONMax(w, r, &spec, 3*certs.MaxUpload); err != nil {
 			return nil, nil, err
 		}
 		if s.Domains == nil {
-			return spec, nil, errNotConfigured
+			return spec.Redacted(), nil, errNotConfigured
 		}
 		res, err := s.Domains.SetHTTPS(spec)
-		return spec, res, err
+		return spec.Redacted(), res, err
 	}))
 	mux.HandleFunc("/v1/databases/logins", s.opFor(http.MethodPost, "databases.login_create", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec databases.LoginSpec
@@ -443,10 +445,14 @@ var errNotConfigured = errors.New("domain management is not configured on this a
 
 // decodeJSON reads exactly one JSON object: 64 KiB max, unknown fields rejected.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	return decodeJSONMax(w, r, v, 64<<10)
+}
+
+func decodeJSONMax(w http.ResponseWriter, r *http.Request, v any, max int64) error {
 	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		return badRequest("Content-Type must be application/json")
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, max))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return badRequest("invalid JSON body: " + err.Error())

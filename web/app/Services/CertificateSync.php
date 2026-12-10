@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Audit\AuditLogger;
+use App\Models\AuditLog;
 use App\Models\Domain;
 use App\Services\Agent\AgentClient;
 use Illuminate\Support\Carbon;
@@ -17,6 +18,9 @@ class CertificateSync
 {
     public const WARN_DAYS = 14;
 
+    /** Uploaded certificates are not renewed here: warn while there is time to get a new one. */
+    public const WARN_DAYS_UPLOADED = 30;
+
     /** @return list<string> domains that need attention */
     public function refresh(AgentClient $agent): array
     {
@@ -26,16 +30,19 @@ class CertificateSync
             $remote = $byName->get($domain->domain);
             $expires = isset($remote['cert']['not_after']) ? Carbon::parse($remote['cert']['not_after']) : null;
             $error = $remote['https']['renew_error'] ?? ($remote && empty($remote['cert']) ? 'certificate missing on the server' : null);
-            $domain->forceFill(['cert_expires_at' => $expires, 'cert_error' => $error])->save();
+            $method = $remote['https']['method'] ?? null;
+            $domain->forceFill(['cert_expires_at' => $expires, 'cert_error' => $error, 'cert_method' => $remote ? ($method ?: 'http-01') : $domain->cert_method,
+                'cert_names' => $remote['cert']['names'] ?? null])->save();
 
             $days = $domain->certDaysLeft();
-            if ($error || ($days !== null && $days < self::WARN_DAYS)) {
+            $warn = $domain->certUploaded() ? self::WARN_DAYS_UPLOADED : self::WARN_DAYS;
+            if ($error || ($days !== null && $days < $warn)) {
                 $attention[] = $domain->domain;
-                $warnedToday = \App\Models\AuditLog::where('event', 'certificate.attention')
+                $warnedToday = AuditLog::where('event', 'certificate.attention')
                     ->where('created_at', '>=', now()->startOfDay())->get()
                     ->contains(fn ($e) => ($e->metadata['domain'] ?? null) === $domain->domain);
                 if (! $warnedToday) {
-                    AuditLogger::record('certificate.attention', $domain->owner, ['domain' => $domain->domain, 'days_left' => $days, 'error' => $error]);
+                    AuditLogger::record('certificate.attention', $domain->owner, ['domain' => $domain->domain, 'days_left' => $days, 'error' => $error, 'uploaded' => $domain->certUploaded()]);
                 }
             }
         }

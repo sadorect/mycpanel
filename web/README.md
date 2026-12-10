@@ -72,7 +72,7 @@ An admin first sets this server's name servers (with glue addresses when they li
 
 ## HTTPS
 
-**HTTPS** on a live site (in `/admin/domains`) previews and then queues a `ConfigureHttps` job: the agent checks DNS, gets a Let's Encrypt certificate and switches the site to HTTPS with HTTP redirecting. HSTS is opt-in. The agent renews certificates itself; run the scheduler (`php8.5 artisan schedule:work`, or `schedule:run` from cron every minute) so the hourly `mycpanel:sync-certificates` shows expiry and renewal problems on the domains page and "My sites".
+**HTTPS** on a live site (in `/admin/domains`) previews and then queues a `ConfigureHttps` job: the agent checks DNS, gets a Let's Encrypt certificate and switches the site to HTTPS with HTTP redirecting. HSTS is opt-in. The certificate can be validated over HTTP (the domain must point here, port 80 open) or over DNS (the domain's zone hosted on this server and delegated to it; allows a wildcard certificate), or be uploaded (certificate with intermediates and an unencrypted key in PEM, checked in the preview and installed at once without the queue; never renewed here, so the panel warns 30 days ahead). "Also cover mail.DOMAIN" lets that domain's mail users connect to mail.DOMAIN with a matching certificate. The agent renews Let's Encrypt certificates itself; run the scheduler (`php8.5 artisan schedule:work`, or `schedule:run` from cron every minute) so the hourly `mycpanel:sync-certificates` shows expiry and renewal problems on the domains page and "My sites".
 
 ## PHP limits, database access and cron
 

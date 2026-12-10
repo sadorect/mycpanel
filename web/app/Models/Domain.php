@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\DomainStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
@@ -16,8 +17,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property array|null $php_settings
  * @property bool $https
  * @property bool $hsts
- * @property \Illuminate\Support\Carbon|null $cert_expires_at
+ * @property Carbon|null $cert_expires_at
  * @property string|null $cert_error
+ * @property string|null $cert_method http-01, dns-01 or upload
+ * @property list<string>|null $cert_names
  * @property DomainStatus $status
  * @property string|null $last_error
  */
@@ -32,13 +35,19 @@ class Domain extends Model
 
     protected function casts(): array
     {
-        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime'];
+        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime', 'cert_names' => 'array'];
     }
 
     /** Where the site's files are served from, as the owner sees it. */
     public function docRoot(): string
     {
         return '/home/'.$this->system_user.'/domains/'.$this->domain.'/public_html'.($this->web_dir !== '' ? '/'.$this->web_dir : '');
+    }
+
+    /** Uploaded certificates are not renewed by the server: their owner must replace them. */
+    public function certUploaded(): bool
+    {
+        return $this->https && $this->cert_method === 'upload';
     }
 
     /** Days until the certificate expires (null without HTTPS). */
@@ -55,7 +64,9 @@ class Domain extends Model
             return 'red';
         }
 
-        return $days !== null && $days < 14 ? 'amber' : 'green';
+        $warn = $this->certUploaded() ? 30 : 14; // nobody renews an uploaded one but its owner
+
+        return $days !== null && $days < $warn ? 'amber' : 'green';
     }
 
     public function owner(): BelongsTo

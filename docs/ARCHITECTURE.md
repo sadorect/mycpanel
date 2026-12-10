@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.14.0: DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.15.0: certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -51,7 +51,7 @@ and will be retired once auth and files are ported.
 | `GET /v1/domains` | sites the agent manages (from its ownership records) |
 | `POST /v1/domains` `{"domain","user","php","web_dir","dry_run"}` | create a site: system user (no shell), docroot, optional PHP-FPM pool, log rotation, vhost, config tests, reloads. `php` is `""` (static) or an installed version; `web_dir` is a folder inside `public_html` such as `public` (Laravel). Dry run returns the plan, rendered vhost and pool. Repeating a satisfied request returns `unchanged` |
 | `POST /v1/domains/update` `{"domain","php","web_dir","dry_run"}` | change a live site's PHP version (or turn PHP on/off) and web directory; the full desired state is sent. Rolled back as a whole if any test fails, so the site stays up on its old settings |
-| `POST /v1/domains/https` `{"domain","enable","hsts","www","dry_run"}` | enable/disable HTTPS: DNS preflight, challenge alias, ACME HTTP-01 certificate, HTTPS vhost, test, reload; rolled back as a whole on failure. `GET /v1/domains` includes each site's `https` state and installed `cert` (names, issuer, expiry, renewal error) |
+| `POST /v1/domains/https` `{"domain","enable","hsts","www","mail","method","wildcard","cert","key","dry_run"}` | enable/disable HTTPS: `method` `http-01` (DNS preflight, challenge alias), `dns-01` (zone hosted here; `wildcard` adds `*.domain`) or `upload` (`cert` with its chain and `key` in PEM, checked; the key is never audited); `mail` also covers `mail.domain`; HTTPS vhost, test, reload; rolled back as a whole on failure (the previous certificate restored). `GET /v1/domains` includes each site's `https` state and installed `cert` (names, issuer, expiry, renewal error) |
 | `GET /v1/sftp` | hosting accounts with SFTP state, password set or not, key fingerprints; whether password logins are allowed |
 | `POST /v1/sftp/enable` / `disable` `{"user","dry_run"}` | grant (group membership, sshd drop-in tested before reload, chroot-ready home) or revoke (and end open sessions) |
 | `POST /v1/sftp/password` `{"user"}` | generate and set a login password (via `chpasswd` stdin), returned once; never audited |
@@ -224,6 +224,45 @@ challenge path still reachable, TLS 1.2 with an ECDHE-GCM cipher → the
 renewal loop replaced the certificate on its own → deletion removed it.
 Not yet exercised against Let's Encrypt itself: do a first run with
 `--acme-directory` set to Let's Encrypt staging.
+
+### Certificates beyond HTTP-01 (step 14)
+
+- **DNS-01**: when a site's zone is hosted here, the agent publishes the
+  `_acme-challenge` TXT records as managed records of the zone (in memory
+  only, TTL 60), reloads it, waits until this server's BIND and every name
+  server answer with them (glue addresses or their public addresses, port
+  53), lets the CA check, and removes them again. Wildcards (`*.domain`,
+  which also cover `www.` and `mail.`) and servers without an open port 80
+  work this way; renewal uses the same method. The preview warns when the
+  public NS records do not delegate the domain to this server's name
+  servers.
+- **Uploads**: certificate (with intermediates, in any order) and key in
+  PEM. The key must match, be unencrypted, RSA of 2048 bits or more or
+  ECDSA (Ed25519 refused: browsers do not support it); the certificate
+  must be valid now and cover the domain; the chain is put in order and the
+  root left out. Notes, not refusals: no publicly trusted chain, under 30
+  days left, `www.`/`mail.` not covered. Uploaded certificates are never
+  renewed by the agent; the panel warns 30 days ahead instead of 14.
+  Laravel installs uploads directly (no queue), so the key is stored only
+  in the agent's certificate directory.
+- **Mail host names per domain (SNI)**: when a site's certificate covers
+  `mail.DOMAIN`, Postfix (`tls_server_sni_maps`, an indexed table built with
+  `postmap -F`: it holds copies of keys and certificates, mode 0600, and is
+  rebuilt when one changes) and Dovecot (`local_name` blocks) present it,
+  and the mail page tells that domain's users to connect to `mail.DOMAIN`.
+  Mail domains get a managed `mail` A/AAAA record. Obtaining, uploading,
+  removing or renewing a site's certificate updates mail.
+
+Verified: a wildcard certificate issued through a real `named` (started
+unprivileged on spare ports, reloaded with `rndc`) and the test CA, which
+looks the TXT record up there; the record is gone afterwards; the preview
+issues wildcard certificates through the sandbox's zone files. Upload
+checks against generated PKI (chain order, mismatched, encrypted, expired,
+small, CA keys, self-signed). `postmap -F` stores key plus chain and
+`postmap -q` returns them; `doveconf` 2.3 and 2.4 accept the `local_name`
+blocks. Not exercised here: Let's Encrypt itself over DNS-01 (needs a
+delegated domain), and a TLS handshake against running Postfix/Dovecot
+with SNI.
 
 ### Backups and restore (step 10)
 
@@ -687,11 +726,12 @@ without root and without touching the real host.
 | 11 (done) | admin "Resource limits" page (defaults and per-account limits with preview, usage, quota status, rescan); usage on "My sites"; audit entries | per-account slices and login-slice drop-ins (CPU, memory, processes), disk quotas with a scan fallback, per-account PHP-FPM masters in the slice (with migration), cron through `systemd-run` in the slice (with migration), dynamic service allowlist |
 | 12 (done) | admin "Import from Virtualmin" wizard: upload or incoming folder, analysis, choices (system users, owners, sites, PHP, web directory), preview, apply, rollback; imported sites and databases in the panel; audit entries | backup reader (both layouts, gzip/bzip2/zstd/zip), analysis, journaled apply through the site/database/cron managers with automatic undo, foreign-dump filtering, in-stream config rewrites, rollback |
 | 13 (done) | DNS page (owners and admins: host a zone, records editor, DNSSEC with DS records, typed deletion); Mail page (turn mail on, mailboxes with passwords shown once, quotas and usage, forwarders and catch-all, records to publish, public DNS check, client settings); admin "Mail & DNS settings" (name servers and glue, server addresses, secondaries, mail host name, certificate, size limit, teardown); audit entries | BIND primary zones checked before reload, managed records, DNSSEC, secondaries; Postfix virtual domains with LMTP to Dovecot 2.3/2.4, authenticated submission, OpenDKIM, quotas, aliases; site deletion and certificate hooks. **BIND only** (see Decisions) |
-| 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80) through step 13's zones, uploading an existing certificate, per-domain mail certificates (SNI in Postfix and Dovecot, so clients can use mail.THEIRDOMAIN) |
+| 14 (done) | HTTPS dialog: Let's Encrypt over HTTP or DNS (wildcards), or an uploaded certificate (checked in the preview, installed directly); "also cover mail.domain"; badges for wildcard and uploaded certificates, 30-day warnings for uploads; mail page shows mail.domain when covered | DNS-01 through hosted zones (records published, served by every name server, removed), delegation check, uploads with chain ordering and key checks, previous certificate restored on failure, SNI in Postfix (postmap -F) and Dovecot, rebuilt on renewal |
 | 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
 | 16 | domain aliases (extra names served by a site, e.g. Virtualmin alias domains and ServerAlias entries the import reports) | ServerAlias/server_name entries per site, certificates covering them, import of Virtualmin aliases |
 | 17 | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
 | 18 | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import |
+| 19 | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

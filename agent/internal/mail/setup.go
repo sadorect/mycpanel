@@ -152,19 +152,24 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 		return nil
 	}}}
 
-	// shared files (empty tables on first setup)
-	ss, err := m.syncSteps(all)
+	if b, err := os.ReadFile(m.mainDropIn()); err == nil && !strings.Contains(firstLine(string(b)), marker) {
+		return nil, domains.Conflict(m.mainDropIn() + " exists and was not written by mycpanel; refusing to overwrite it")
+	}
+	// shared files (empty tables on first setup), certificates per name and
+	// Dovecot's main settings
+	ss, err := m.syncStepsFor(ns, all)
 	if err != nil {
 		return nil, err
 	}
-	// reloads in syncSteps are not needed here: everything restarts below
+	// reloads and the Dovecot check in syncSteps are not needed here:
+	// everything is checked and restarted below
 	for _, s := range ss {
-		if !strings.HasPrefix(s.Desc, "reload") {
+		if !strings.HasPrefix(s.Desc, "reload") && !strings.HasPrefix(s.Desc, "check Dovecot") {
 			steps = append(steps, s)
 		}
 	}
-	auth, main := m.renderDovecot(ns)
-	for _, f := range []struct{ path, content string }{{m.authDropIn(), auth}, {m.mainDropIn(), main}} {
+	auth, _ := m.renderDovecot(ns, nil)
+	for _, f := range []struct{ path, content string }{{m.authDropIn(), auth}} {
 		if b, err := os.ReadFile(f.path); err == nil && !strings.Contains(firstLine(string(b)), marker) {
 			return nil, domains.Conflict(f.path + " exists and was not written by mycpanel; refusing to overwrite it")
 		}
@@ -370,22 +375,39 @@ func (m *Manager) Teardown(dryRun bool) (*Result, error) {
 	return m.finish(res, steps, dryRun, "disabled")
 }
 
-// CertsRenewed reloads Postfix and Dovecot when the mail host name's
-// certificate was renewed (they read certificates at start).
+// CertsRenewed reloads Postfix and Dovecot when a certificate they serve
+// was renewed (they read certificates at start), after rebuilding the SNI
+// table, which holds copies of the certificates.
 func (m *Manager) CertsRenewed(renewed []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	s := m.setup()
-	if !s.Enabled || s.CertDomain == "" {
+	if !s.Enabled {
 		return nil
 	}
-	for _, d := range renewed {
-		if d == s.CertDomain {
-			if err := m.reloadIfActive("postfix"); err != nil {
-				return err
-			}
-			return m.reloadIfActive("dovecot")
+	ds, err := m.Domains()
+	if err != nil {
+		return err
+	}
+	used := map[string]bool{s.CertDomain: s.CertDomain != ""}
+	for _, d := range ds {
+		if _, ok := m.sniCert(d.Domain); ok {
+			used[d.Domain] = true
 		}
 	}
-	return nil
+	hit := false
+	for _, d := range renewed {
+		hit = hit || used[d]
+	}
+	if !hit {
+		return nil
+	}
+	steps, err := m.syncSteps(ds)
+	if err != nil {
+		return err
+	}
+	steps = append(steps, mutate.Step{Desc: "reload Postfix and Dovecot", Do: m.reloadMail})
+	return mutate.Apply(steps)
 }
 
 // CertInUse reports whether a site's certificate is the mail certificate

@@ -26,6 +26,7 @@ type fakeIssuer struct {
 	fail         error
 	age          time.Duration // how long ago the next certificate was "issued"
 	obtained     [][]string
+	viaDNS       [][]string
 }
 
 func (f *fakeIssuer) WebrootDir() string { return f.webroot }
@@ -52,6 +53,20 @@ func (f *fakeIssuer) Obtain(_ context.Context, names []string) (*certs.Info, err
 	}
 	return f.Info(names[0])
 }
+
+func (f *fakeIssuer) real() *certs.Manager { return &certs.Manager{StateDir: filepath.Dir(f.dir)} }
+
+func (f *fakeIssuer) ObtainDNS(ctx context.Context, names []string, solver certs.DNSSolver) (*certs.Info, error) {
+	if err := solver.PublishChallenges(ctx, map[string][]string{"_acme-challenge." + strings.TrimPrefix(names[0], "*."): {"v"}}); err != nil {
+		return nil, err
+	}
+	defer solver.PublishChallenges(ctx, map[string][]string{})
+	f.viaDNS = append(f.viaDNS, names)
+	return f.Obtain(ctx, names)
+}
+func (f *fakeIssuer) Install(d string, up *certs.Upload) error { return f.real().Install(d, up) }
+func (f *fakeIssuer) Backup(d string) ([]byte, []byte)         { return f.real().Backup(d) }
+func (f *fakeIssuer) Restore(d string, c, k []byte) error      { return f.real().Restore(d, c, k) }
 
 func writeSelfSigned(chain, keyPath string, names []string, from, to time.Time) error {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -275,5 +290,124 @@ func TestNginxHTTP2Detection(t *testing.T) {
 	res, _ := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, DryRun: true})
 	if !strings.Contains(res.Config, "listen 443 ssl http2;") || strings.Contains(res.Config, "http2 on;") {
 		t.Errorf("old nginx form:\n%s", res.Config)
+	}
+}
+
+type recordingSolver struct {
+	published []map[string][]string
+	fail      error
+}
+
+func (s *recordingSolver) PublishChallenges(_ context.Context, r map[string][]string) error {
+	if s.fail != nil {
+		return s.fail
+	}
+	s.published = append(s.published, r)
+	return nil
+}
+
+func selfSignedPEM(t *testing.T, names []string, from, to time.Time) (string, string) {
+	dir := t.TempDir()
+	if err := writeSelfSigned(filepath.Join(dir, "c"), filepath.Join(dir, "k"), names, from, to); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := os.ReadFile(filepath.Join(dir, "c"))
+	k, _ := os.ReadFile(filepath.Join(dir, "k"))
+	return string(c), string(k)
+}
+
+func TestHTTPSOverDNS01AndUploads(t *testing.T) {
+	m, host, f := withTLS(t, "nginx")
+	m.Create(CreateSpec{Domain: "shop.com", User: "shop"})
+	m.Create(CreateSpec{Domain: "nodns.org", User: "nodns"})
+	var changed []string
+	m.CertChanged = func(d string) error { changed = append(changed, d); return nil }
+
+	if _, err := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Method: "dns-01"}); KindOf(err) != KindInvalid || !strings.Contains(err.Error(), "--dns") {
+		t.Errorf("without DNS hosting: %v", err)
+	}
+	if _, err := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Wildcard: true}); KindOf(err) != KindInvalid {
+		t.Errorf("wildcard over HTTP-01: %v", err)
+	}
+	solver := &recordingSolver{}
+	m.DNSSolver = solver
+	m.ZoneHosted = func(name string) bool { return name == "shop.com" || strings.HasSuffix(name, ".shop.com") }
+	m.DelegationNote = func(d string) string { return "public NS records of " + d + " point elsewhere" }
+	// a domain that does not even resolve works over DNS-01, as long as its zone is here
+	if _, err := m.SetHTTPS(HTTPSSpec{Domain: "nodns.org", Enable: true, Method: "dns-01"}); KindOf(err) != KindInvalid || !strings.Contains(err.Error(), "not hosted") {
+		t.Errorf("zone elsewhere: %v", err)
+	}
+	host.calls = nil
+	res, err := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Method: "dns-01", Wildcard: true, WWW: true, Mail: true, HSTS: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.viaDNS[0], ",") != "shop.com,*.shop.com" || !strings.Contains(strings.Join(res.Steps, "\n"), "DNS-01") ||
+		!strings.Contains(strings.Join(res.Notes, "\n"), "point elsewhere") || len(solver.published) != 2 {
+		t.Errorf("dns-01: %v %v %v %v", f.viaDNS, res.Steps, res.Notes, solver.published)
+	}
+	if strings.Join(changed, ",") != "shop.com" {
+		t.Errorf("mail not told: %v", changed)
+	}
+	recs, _ := m.ListWithCerts()
+	if recs[1].HTTPS.Method != "dns-01" || !certs.Covers(recs[1].Cert.Names, "mail.shop.com") {
+		t.Errorf("record %+v %+v", recs[1].HTTPS, recs[1].Cert)
+	}
+
+	// renewal goes through DNS again
+	f.obtained, f.viaDNS = nil, nil
+	if renewed, failed := m.RenewDue(time.Now().Add(80 * 24 * time.Hour)); strings.Join(renewed, ",") != "shop.com" || len(failed) != 0 || len(f.viaDNS) != 1 {
+		t.Errorf("renewal: %v %v %v", renewed, failed, f.viaDNS)
+	}
+
+	// a failed DNS-01 request keeps the previous certificate and config
+	conf, _ := m.confPaths("shop.com")
+	before, _ := os.ReadFile(conf)
+	chainPath, _ := f.Paths("shop.com")
+	oldChain, _ := os.ReadFile(chainPath)
+	solver.fail = errors.New("zone reload failed")
+	if _, err := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Method: "dns-01"}); err == nil {
+		t.Fatal("must fail")
+	}
+	if after, _ := os.ReadFile(conf); string(after) != string(before) {
+		t.Error("vhost changed")
+	}
+	if c, _ := os.ReadFile(chainPath); string(c) != string(oldChain) {
+		t.Error("previous certificate not restored")
+	}
+	solver.fail = nil
+
+	// upload: checked, installed, never renewed by the agent
+	if _, err := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Method: "upload", Cert: "junk", Key: "junk"}); KindOf(err) != KindInvalid || !strings.Contains(err.Error(), "no certificate") {
+		t.Errorf("junk upload: %v", err)
+	}
+	cert, key := selfSignedPEM(t, []string{"shop.com", "www.shop.com"}, time.Now().Add(-time.Hour), time.Now().Add(365*24*time.Hour))
+	changed = nil
+	res, err = m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Method: "upload", Cert: cert, Key: key, Mail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(res.Notes, "\n")
+	if !strings.Contains(notes, "publicly trusted") || !strings.Contains(notes, "does not cover mail.shop.com") || !strings.Contains(strings.Join(res.Steps, "\n"), "install the uploaded certificate") {
+		t.Errorf("upload result: %v %v", res.Steps, res.Notes)
+	}
+	if c, _ := os.ReadFile(chainPath); !strings.Contains(cert, strings.TrimSpace(strings.Split(string(c), "-----END")[0][30:60])) {
+		t.Error("uploaded certificate not installed")
+	}
+	if len(changed) != 1 {
+		t.Error("mail not told about the upload")
+	}
+	f.obtained, f.viaDNS = nil, nil
+	if renewed, _ := m.RenewDue(time.Now().Add(360 * 24 * time.Hour)); len(renewed) != 0 || len(f.obtained) != 0 {
+		t.Errorf("uploaded certificates must not be renewed: %v", renewed)
+	}
+	// moving back to Let's Encrypt with the same names requests a new certificate
+	if _, err := m.SetHTTPS(HTTPSSpec{Domain: "shop.com", Enable: true, Method: "dns-01", WWW: true}); err != nil || len(f.viaDNS) != 1 {
+		t.Errorf("back to ACME: %v %v", err, f.viaDNS)
+	}
+
+	red := HTTPSSpec{Cert: cert, Key: key}.Redacted()
+	if red.Key != "(redacted)" || strings.Contains(red.Cert, "BEGIN") {
+		t.Errorf("redaction: %+v", red)
 	}
 }

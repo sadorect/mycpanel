@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"hash/crc32"
 	"log"
 	"os"
@@ -79,6 +80,15 @@ func setupDNS(s *server.Server, stateDir, sandbox, service string) {
 	}
 	s.DNSService = service
 	dm.DomainRemoveSteps = s.DNS.RemovalSteps
+	// DNS-01 certificates (wildcards, servers without port 80)
+	d := s.DNS
+	dm.DNSSolver = d
+	dm.ZoneHosted = func(name string) bool { return d.ZoneOf(name) != "" }
+	dm.DelegationNote = d.DelegationNote
+	if sandbox != "" {
+		// nothing serves the sandbox's zones: the dev CA reads the zone files
+		d.WaitServed = func(context.Context, string, string, []string) error { return nil }
+	}
 	log.Printf("DNS hosting enabled (zones in %s)", zones)
 }
 
@@ -134,7 +144,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 	}
 	dm := s.Domains
 	mm := &mail.Manager{
-		Postconf: []string{"postconf"}, PostfixCheck: []string{"postfix", "check"}, MapDir: filepath.Join(etc, "postfix", "mycpanel"),
+		Postconf: []string{"postconf"}, Postmap: []string{"postmap"}, PostfixCheck: []string{"postfix", "check"}, MapDir: filepath.Join(etc, "postfix", "mycpanel"),
 		ConfD: filepath.Join(etc, "dovecot", "conf.d"), DovecotVersion: version, DovecotTest: []string{"doveconf", "-n"}, ProtocolsDir: protocols,
 		PasswdFile: filepath.Join(etc, "dovecot", "mycpanel", "passwd"),
 		DKIMDir:    filepath.Join(etc, "mycpanel", "opendkim"), DKIMUnit: filepath.Join(etc, "systemd", "system", "mycpanel-opendkim.service"),
@@ -172,5 +182,6 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 	}
 	dm.CertInUse = mm.CertInUse
 	dm.CertsRenewed = mm.CertsRenewed
+	dm.CertChanged = mm.CertChanged
 	log.Printf("mail enabled (Dovecot %s configuration)", version)
 }

@@ -82,8 +82,13 @@ func newRig(t *testing.T) *rig {
 	if p, err := exec.LookPath("opendkim"); err == nil {
 		opendkim = p
 	}
+	// postmap reads a main.cf first: a neutral one (this machine's names
+	// "loopback", which postmap cannot resolve)
+	neutral := filepath.Join(dir, "postmap-cf")
+	os.MkdirAll(neutral, 0o755)
+	os.WriteFile(filepath.Join(neutral, "main.cf"), []byte("compatibility_level = 3.6\n"), 0o644)
 	r.m = &Manager{
-		Postconf: []string{"postconf", "-c", r.pf}, PostfixCheck: []string{"postconf", "-c", r.pf, "-n"},
+		Postconf: []string{"postconf", "-c", r.pf}, PostfixCheck: []string{"postconf", "-c", r.pf, "-n"}, Postmap: []string{"postmap", "-c", neutral},
 		MapDir: filepath.Join(dir, "postfix", "mycpanel"), ConfD: filepath.Join(dove, "conf.d"), DovecotVersion: version,
 		DovecotTest: dovecotTest, PasswdFile: filepath.Join(dir, "dovecot-passwd"),
 		DKIMDir: filepath.Join(dir, "opendkim"), DKIMUnit: filepath.Join(dir, "mycpanel-opendkim.service"), OpenDKIM: opendkim,

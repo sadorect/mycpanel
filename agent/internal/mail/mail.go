@@ -34,6 +34,7 @@ import (
 
 type Manager struct {
 	Postconf     []string // postconf
+	Postmap      []string // postmap
 	PostfixCheck []string // postfix check
 	MapDir       string   // /etc/postfix/mycpanel
 	ConfD        string   // /etc/dovecot/conf.d
@@ -407,6 +408,13 @@ func (m *Manager) owner(path, who string) func() error {
 // syncSteps rewrites Postfix's maps, Dovecot's user database and the DKIM
 // tables for the given set of mail domains, and reloads what changed.
 func (m *Manager) syncSteps(ds []Domain) ([]mutate.Step, error) {
+	return m.syncStepsFor(m.setup(), ds)
+}
+
+// syncStepsFor is syncSteps with the given setup; once mail is set up it
+// also keeps the certificates served per name (SNI) and Dovecot's settings
+// in step.
+func (m *Manager) syncStepsFor(s Setup, ds []Domain) ([]mutate.Step, error) {
 	var steps []mutate.Step
 	mapsChanged := false
 	maps := renderMaps(ds)
@@ -433,8 +441,26 @@ func (m *Manager) syncSteps(ds []Domain) ([]mutate.Step, error) {
 			dkimChanged = true
 		}
 	}
+	dovecotChanged := false
+	if s.Enabled {
+		entries := m.sniEntries(s, ds)
+		ss, changed, err := m.sniSteps(entries)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, ss...)
+		mapsChanged = mapsChanged || changed
+		_, main := m.renderDovecot(s, entries)
+		if st, ok := fileStep("write Dovecot settings "+m.mainDropIn(), m.mainDropIn(), main, 0o644, nil); ok {
+			steps = append(steps, st, m.test("check Dovecot's configuration (doveconf)", m.DovecotTest, "doveconf"))
+			dovecotChanged = true
+		}
+	}
 	if mapsChanged {
 		steps = append(steps, mutate.Step{Desc: "reload Postfix (it reads the tables at start)", Do: func() error { return m.reloadIfActive("postfix") }})
+	}
+	if dovecotChanged {
+		steps = append(steps, mutate.Step{Desc: "reload Dovecot (certificates per mail host name)", Do: func() error { return m.reloadIfActive("dovecot") }})
 	}
 	if dkimChanged {
 		steps = append(steps, mutate.Step{Desc: "reload DKIM signing", Do: func() error { return m.reloadIfActive(dkimService) }})
@@ -1087,7 +1113,8 @@ type DomainView struct {
 	Aliases     []Alias      `json:"aliases"`
 	Records     []dns.Record `json:"records"`
 	ZoneHosted  bool         `json:"zone_hosted"`
-	Hostname    string       `json:"hostname"`
+	Hostname    string       `json:"hostname"`    // what mail clients use: mail.DOMAIN when a certificate covers it
+	ServerHost  string       `json:"server_host"` // the server's mail host name (MX)
 	SizeLimitMB int          `json:"size_limit_mb"`
 }
 
@@ -1105,7 +1132,7 @@ func (m *Manager) View(domain string) (*DomainView, error) {
 	}
 	s := m.setup()
 	v := &DomainView{Domain: d.Domain, User: d.User, Selector: d.Selector, Aliases: d.Aliases, Records: m.records(d, true),
-		Hostname: s.Hostname, SizeLimitMB: s.SizeLimitMB, Mailboxes: []Mailbox{}}
+		Hostname: m.ClientHost(s, d.Domain), ServerHost: s.Hostname, SizeLimitMB: s.SizeLimitMB, Mailboxes: []Mailbox{}}
 	v.ZoneHosted = m.ZoneHosted != nil && m.ZoneHosted(domain)
 	for _, b := range d.Mailboxes {
 		b.Hash = ""
@@ -1167,14 +1194,21 @@ func (m *Manager) records(d *Domain, managed bool) []dns.Record {
 		out = append(out, dns.Record{Name: d.Selector + "._domainkey", Type: "TXT", Value: "v=DKIM1; k=rsa; p=" + d.DKIMPublic, Managed: tag})
 	}
 	out = append(out, dns.Record{Name: "_dmarc", Type: "TXT", Value: "v=DMARC1; p=none; adkim=r; aspf=r", Managed: tag})
-	// the mail host name inside this very zone needs an address
-	if label, ok := within(s.Hostname, d.Domain); ok && m.ServerIPs != nil {
+	// the mail host name inside this very zone needs an address, and so
+	// does mail.DOMAIN, which clients can use once a certificate covers it
+	if m.ServerIPs != nil {
 		v4, v6 := m.ServerIPs()
-		if v4 != "" {
-			out = append(out, dns.Record{Name: label, Type: "A", Value: v4, Managed: tag})
+		labels := []string{"mail"}
+		if label, ok := within(s.Hostname, d.Domain); ok && label != "mail" {
+			labels = append(labels, label)
 		}
-		if v6 != "" {
-			out = append(out, dns.Record{Name: label, Type: "AAAA", Value: v6, Managed: tag})
+		for _, label := range labels {
+			if v4 != "" {
+				out = append(out, dns.Record{Name: label, Type: "A", Value: v4, Managed: tag})
+			}
+			if v6 != "" {
+				out = append(out, dns.Record{Name: label, Type: "AAAA", Value: v6, Managed: tag})
+			}
 		}
 	}
 	return out

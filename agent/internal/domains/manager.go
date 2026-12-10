@@ -53,8 +53,18 @@ type Manager struct {
 	// CertsRenewed runs after renewed certificates were installed (e.g. to
 	// reload Postfix and Dovecot).
 	CertsRenewed func(domains []string) error
-	Users        Users
-	Run          execx.Runner
+	// CertChanged runs after a site's certificate was obtained, uploaded or
+	// removed (mail serves it for mail.DOMAIN).
+	CertChanged func(domain string) error
+	// DNSSolver publishes DNS-01 challenges (nil without DNS hosting);
+	// ZoneHosted says whether a name lies in a zone hosted here.
+	DNSSolver  certs.DNSSolver
+	ZoneHosted func(name string) bool
+	// DelegationNote warns when a domain's public NS records do not point
+	// at this server's name servers ("" = fine or cannot tell).
+	DelegationNote func(domain string) string
+	Users          Users
+	Run            execx.Runner
 	// Certs is nil when HTTPS is not configured.
 	Certs CertIssuer
 	// Resolve looks up a host name (net.LookupHost if nil); used to check
@@ -84,8 +94,11 @@ type Record struct {
 
 // HTTPS is a site's TLS state.
 type HTTPS struct {
-	Names       []string   `json:"names"`
-	HSTS        bool       `json:"hsts"`
+	Names []string `json:"names"`
+	HSTS  bool     `json:"hsts"`
+	// Method is how the certificate is obtained: "" (HTTP-01), "dns-01"
+	// (through a zone hosted here) or "upload" (never renewed by us).
+	Method      string     `json:"method,omitempty"`
 	RenewError  string     `json:"renew_error,omitempty"`
 	RenewFailed *time.Time `json:"renew_failed_at,omitempty"`
 }

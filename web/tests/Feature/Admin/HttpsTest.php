@@ -9,6 +9,7 @@ use App\Models\Domain;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
+use App\Services\CertificateSync;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -89,7 +90,7 @@ class HttpsTest extends TestCase
         Http::fake(['agent/v1/domains/https' => Http::response(['error' => 'down'], 503)]);
         $d = $this->site(['status' => DomainStatus::Updating]);
         $this->expectException(AgentException::class);
-        (new ConfigureHttps($d->id, true))->handle(app(AgentClient::class), app(\App\Services\CertificateSync::class));
+        (new ConfigureHttps($d->id, true))->handle(app(AgentClient::class), app(CertificateSync::class));
     }
 
     public function test_sync_flags_failing_renewals_once_a_day(): void
@@ -118,5 +119,51 @@ class HttpsTest extends TestCase
         $this->assertSame('red', $d->certColor());
         $d->https = false;
         $this->assertNull($d->certDaysLeft());
+    }
+
+    public function test_dns_validation_with_a_wildcard_is_queued_with_its_options(): void
+    {
+        Queue::fake();
+        Http::fake(['agent/v1/php' => Http::response(['versions' => []]), 'agent/v1/domains/https' => Http::response([
+            'status' => 'planned', 'steps' => ['request a certificate for shop.com, *.shop.com (DNS-01: a TXT record in the zone, removed afterwards)'], 'notes' => []])]);
+        $admin = User::factory()->admin()->create();
+        $d = $this->site();
+
+        Livewire::actingAs($admin)->test('pages::admin.domains')->call('editHttps', $d->id)
+            ->set('httpsMethod', 'dns-01')->assertSee('Wildcard')->set('httpsWildcard', true)
+            ->call('previewHttps')->assertSee('DNS-01')->call('applyHttps');
+
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/https') && $r['method'] === 'dns-01' && $r['wildcard'] === true && ! isset($r['key']));
+        Queue::assertPushed(ConfigureHttps::class, fn ($j) => $j->method === 'dns-01' && $j->wildcard);
+    }
+
+    public function test_uploaded_certificates_are_installed_directly_and_the_key_is_kept_nowhere(): void
+    {
+        Queue::fake();
+        $key = "-----BEGIN PRIVATE KEY-----\nSECRETKEYMATERIAL\n-----END PRIVATE KEY-----";
+        Http::fake([
+            'agent/v1/php' => Http::response(['versions' => []]),
+            'agent/v1/domains/https' => Http::response(['status' => 'updated', 'steps' => ['install the uploaded certificate for shop.com (Example CA, expires 2027-12-01)'], 'notes' => ['the certificate does not cover mail.shop.com']]),
+            'agent/v1/domains' => Http::response([['domain' => 'shop.com', 'https' => ['names' => ['shop.com'], 'method' => 'upload'],
+                'cert' => ['names' => ['shop.com'], 'issuer' => 'Example CA', 'not_after' => now()->addDays(20)->toIso8601String()]]]),
+        ]);
+        $admin = User::factory()->admin()->create();
+        $d = $this->site();
+
+        $c = Livewire::actingAs($admin)->test('pages::admin.domains')->call('editHttps', $d->id)->set('httpsMethod', 'upload')
+            ->call('previewHttps')->assertHasErrors(['httpsCert', 'httpsKey'])
+            ->set('httpsCert', "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----")->set('httpsKey', $key)
+            ->call('previewHttps')->assertHasNoErrors()->assertSee('install the uploaded certificate')->assertSee('does not cover mail.shop.com')
+            ->call('applyHttps')->assertSet('httpsKey', '');
+
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/https') && $r['dry_run'] === false && $r['method'] === 'upload' && $r['key'] === $key);
+        Queue::assertNothingPushed();
+        $d->refresh();
+        $this->assertTrue($d->https);
+        $this->assertTrue($d->certUploaded());
+        $this->assertSame('amber', $d->certColor()); // 20 days left, and nobody renews it
+        $this->assertSame(1, AuditLog::where('event', 'domain.certificate_uploaded')->count());
+        $this->assertSame(1, AuditLog::where('event', 'certificate.attention')->count());
+        $this->assertStringNotContainsString('SECRETKEYMATERIAL', AuditLog::all()->toJson());
     }
 }

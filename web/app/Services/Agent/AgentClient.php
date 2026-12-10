@@ -131,10 +131,21 @@ class AgentClient
         return $this->post('/v1/sftp/keys', ['user' => $user, 'add' => $add, 'remove' => $remove], 30);
     }
 
-    /** Enable/disable HTTPS (Let's Encrypt) for a site; issuing can take a minute. */
-    public function setHttps(string $domain, bool $enable, bool $hsts = false, bool $www = true, bool $dryRun = false): array
+    /**
+     * Enable/disable HTTPS for a site. $method: http-01 or dns-01 (Let's
+     * Encrypt; issuing can take a minute or two; dns-01 needs the zone hosted
+     * here and allows $wildcard) or upload ($cert and $key in PEM).
+     */
+    public function setHttps(string $domain, bool $enable, bool $hsts = false, bool $www = true, bool $dryRun = false,
+        string $method = 'http-01', bool $wildcard = false, bool $mail = false, ?string $cert = null, ?string $key = null): array
     {
-        return $this->post('/v1/domains/https', ['domain' => $domain, 'enable' => $enable, 'hsts' => $hsts, 'www' => $www, 'dry_run' => $dryRun], $dryRun ? 60 : 300);
+        $body = ['domain' => $domain, 'enable' => $enable, 'hsts' => $hsts, 'www' => $www, 'dry_run' => $dryRun,
+            'method' => $method, 'wildcard' => $wildcard, 'mail' => $mail];
+        if ($method === 'upload') {
+            $body += ['cert' => (string) $cert, 'key' => (string) $key];
+        }
+
+        return $this->post('/v1/domains/https', $body, $dryRun ? 60 : 360);
     }
 
     /** @return list<string> installed PHP-FPM versions, oldest first */

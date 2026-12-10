@@ -325,7 +325,7 @@ new #[Title('DNS')] class extends Component {
                             <flux:table.cell>{{ $r['type'] }}</flux:table.cell>
                             <flux:table.cell class="max-w-md truncate font-mono text-xs" :title="$show($r)">{{ $show($r) }}</flux:table.cell>
                             <flux:table.cell>{{ __('default') }}</flux:table.cell>
-                            <flux:table.cell><flux:badge size="sm" :title="__('Maintained by the panel; a record of your own with the same name and type replaces it')">{{ $r['managed'] === 'mail' ? __('mail') : __('name servers') }}</flux:badge></flux:table.cell>
+                            <flux:table.cell><flux:badge size="sm" :title="__('Maintained by the panel; a record of your own with the same name and type replaces it')">{{ ['mail' => __('mail'), 'acme' => __('certificate check'), 'nameservers' => __('name servers')][$r['managed']] ?? $r['managed'] }}</flux:badge></flux:table.cell>
                         </flux:table.row>
                     @endforeach
                     @forelse ($zone['records'] as $r)

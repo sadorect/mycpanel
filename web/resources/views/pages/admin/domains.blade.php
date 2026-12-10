@@ -6,6 +6,7 @@ use App\Jobs\CreateDomain;
 use App\Jobs\DeleteDomain;
 use App\Jobs\UpdateDomain;
 use App\Jobs\ConfigureHttps;
+use App\Services\CertificateSync;
 use App\Models\Domain;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
@@ -46,6 +47,12 @@ new #[Title('Domains')] class extends Component {
     public bool $httpsEnable = true;
     public bool $httpsHsts = false;
     public bool $httpsWww = true;
+    /** http-01 | dns-01 | upload */
+    public string $httpsMethod = 'http-01';
+    public bool $httpsWildcard = false;
+    public bool $httpsMail = false;
+    public string $httpsCert = '';
+    public string $httpsKey = '';
     public ?array $httpsPreview = null;
     public ?string $httpsError = null;
 
@@ -329,7 +336,10 @@ new #[Title('Domains')] class extends Component {
         $this->httpsEnable = true;
         $this->httpsHsts = $domain->hsts;
         $this->httpsWww = true;
-        $this->reset('httpsPreview', 'httpsError');
+        $this->httpsMethod = $domain->cert_method ?: 'http-01';
+        $this->httpsWildcard = collect($domain->cert_names ?? [])->contains('*.'.$domain->domain);
+        $this->httpsMail = collect($domain->cert_names ?? [])->contains('mail.'.$domain->domain);
+        $this->reset('httpsPreview', 'httpsError', 'httpsCert', 'httpsKey');
         Flux::modal('https-domain')->show();
     }
 
@@ -338,7 +348,7 @@ new #[Title('Domains')] class extends Component {
         if (in_array($property, ['memoryMb', 'uploadMb', 'maxExecSec', 'maxChildren'], true)) {
             $this->editPreview = null;
         }
-        if (in_array($property, ['httpsEnable', 'httpsHsts', 'httpsWww'], true)) {
+        if (in_array($property, ['httpsEnable', 'httpsHsts', 'httpsWww', 'httpsMethod', 'httpsWildcard', 'httpsMail', 'httpsCert', 'httpsKey'], true)) {
             $this->httpsPreview = null;
         }
     }
@@ -348,12 +358,26 @@ new #[Title('Domains')] class extends Component {
         $this->authorizeAdmin();
         $domain = Domain::findOrFail($this->httpsId);
         $this->reset('httpsPreview', 'httpsError');
+        $this->validate([
+            'httpsMethod' => ['required', 'in:http-01,dns-01,upload'],
+            'httpsCert' => ['exclude_unless:httpsMethod,upload', 'exclude_unless:httpsEnable,true', 'required', 'string', 'max:65536'],
+            'httpsKey' => ['exclude_unless:httpsMethod,upload', 'exclude_unless:httpsEnable,true', 'required', 'string', 'max:65536'],
+        ]);
         try {
-            $this->httpsPreview = app(AgentClient::class)->setHttps($domain->domain, $this->httpsEnable, $this->httpsHsts, $this->httpsWww, dryRun: true);
+            $this->httpsPreview = $this->callHttps($domain, dryRun: true);
         } catch (AgentException $e) {
             report($e);
             $this->httpsError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
         }
+    }
+
+    private function callHttps(Domain $domain, bool $dryRun): array
+    {
+        $upload = $this->httpsEnable && $this->httpsMethod === 'upload';
+
+        return app(AgentClient::class)->setHttps($domain->domain, $this->httpsEnable, $this->httpsHsts, $this->httpsWww, dryRun: $dryRun,
+            method: $this->httpsMethod, wildcard: $this->httpsMethod === 'dns-01' && $this->httpsWildcard, mail: $this->httpsMail,
+            cert: $upload ? $this->httpsCert : null, key: $upload ? $this->httpsKey : null);
     }
 
     public function applyHttps(): void
@@ -367,10 +391,32 @@ new #[Title('Domains')] class extends Component {
 
             return;
         }
+        if ($this->httpsEnable && $this->httpsMethod === 'upload') {
+            // installed right away (no CA involved): the key never enters the queue
+            $this->httpsError = null;
+            try {
+                $res = $this->callHttps($domain, dryRun: false);
+            } catch (AgentException $e) {
+                report($e);
+                $this->httpsError = $e->isPermanent() || $e->getCode() === 500 ? $e->detail() : __('The host agent is not reachable.');
+
+                return;
+            }
+            $domain->forceFill(['https' => true, 'hsts' => $this->httpsHsts, 'cert_method' => 'upload', 'cert_error' => null, 'last_error' => null])->save();
+            app(CertificateSync::class)->refresh(app(AgentClient::class));
+            AuditLogger::record('domain.certificate_uploaded', $domain->owner, ['domain' => $domain->domain, 'hsts' => $this->httpsHsts, 'notes' => $res['notes'] ?? []]);
+            $this->reset('httpsId', 'httpsPreview', 'httpsError', 'httpsCert', 'httpsKey');
+            Flux::modal('https-domain')->close();
+            Flux::toast(variant: 'success', text: __('Certificate installed for :domain.', ['domain' => $domain->domain]));
+
+            return;
+        }
         $domain->forceFill(['status' => DomainStatus::Updating, 'last_error' => null])->save();
-        AuditLogger::record('domain.https_requested', $domain->owner, ['domain' => $domain->domain, 'enable' => $this->httpsEnable, 'hsts' => $this->httpsHsts]);
-        ConfigureHttps::dispatch($domain->id, $this->httpsEnable, $this->httpsHsts, $this->httpsWww, Auth::id());
-        $this->reset('httpsId', 'httpsPreview', 'httpsError');
+        AuditLogger::record('domain.https_requested', $domain->owner, ['domain' => $domain->domain, 'enable' => $this->httpsEnable, 'hsts' => $this->httpsHsts,
+            'method' => $this->httpsMethod, 'wildcard' => $this->httpsMethod === 'dns-01' && $this->httpsWildcard]);
+        ConfigureHttps::dispatch($domain->id, $this->httpsEnable, $this->httpsHsts, $this->httpsWww, Auth::id(),
+            $this->httpsMethod, $this->httpsMethod === 'dns-01' && $this->httpsWildcard, $this->httpsMail);
+        $this->reset('httpsId', 'httpsPreview', 'httpsError', 'httpsCert', 'httpsKey');
         Flux::modal('https-domain')->close();
         Flux::toast(variant: 'success', text: __('Configuring HTTPS for :domain…', ['domain' => $domain->domain]));
     }
@@ -623,10 +669,24 @@ new #[Title('Domains')] class extends Component {
         @if ($httpsDomain)
             <form wire:submit="previewHttps" class="space-y-4">
                 <flux:heading size="lg">{{ __('HTTPS for :domain', ['domain' => $httpsDomain->domain]) }}</flux:heading>
-                <flux:text>{{ __("A free Let's Encrypt certificate, renewed automatically. The domain must already point at this server and port 80 must be reachable.") }}</flux:text>
                 <flux:switch wire:model.live="httpsEnable" :label="__('HTTPS enabled (HTTP redirects to HTTPS)')" />
                 @if ($httpsEnable)
-                    <flux:checkbox wire:model.live="httpsWww" :label="__('Also cover www.:domain (if it resolves)', ['domain' => $httpsDomain->domain])" />
+                    <flux:radio.group wire:model.live="httpsMethod" :label="__('Certificate')">
+                        <flux:radio value="http-01" :label="__('Let\'s Encrypt, checked over HTTP')" :description="__('Free, renewed automatically. The domain must already point at this server and port 80 must be reachable.')" />
+                        <flux:radio value="dns-01" :label="__('Let\'s Encrypt, checked over DNS')" :description="__('Free, renewed automatically, wildcards possible, no open port 80 needed. The domain\'s DNS must be hosted on this server (DNS page) and delegated to it at the registrar.')" />
+                        <flux:radio value="upload" :label="__('Upload a certificate')" :description="__('From another CA (e.g. an EV or organization certificate). Not renewed by this server: you will be warned 30 days before it expires.')" />
+                    </flux:radio.group>
+                    @if ($httpsMethod === 'dns-01')
+                        <flux:checkbox wire:model.live="httpsWildcard" :label="__('Wildcard: cover every name under :domain (*.:domain)', ['domain' => $httpsDomain->domain])" />
+                    @endif
+                    @if ($httpsMethod === 'upload')
+                        <flux:textarea wire:model.blur="httpsCert" rows="5" class="font-mono text-xs" :label="__('Certificate (PEM), followed by its intermediate certificates')" placeholder="-----BEGIN CERTIFICATE-----" />
+                        <flux:textarea wire:model.blur="httpsKey" rows="4" class="font-mono text-xs" :label="__('Private key (PEM, without passphrase)')" placeholder="-----BEGIN PRIVATE KEY-----" />
+                    @endif
+                    @if (! ($httpsMethod === 'dns-01' && $httpsWildcard))
+                        <flux:checkbox wire:model.live="httpsWww" :label="$httpsMethod === 'upload' ? __('The certificate should cover www.:domain', ['domain' => $httpsDomain->domain]) : __('Also cover www.:domain (if it resolves)', ['domain' => $httpsDomain->domain])" />
+                        <flux:checkbox wire:model.live="httpsMail" :label="__('Also cover mail.:domain, so mail programs can use it as their server name', ['domain' => $httpsDomain->domain])" />
+                    @endif
                     <flux:checkbox wire:model.live="httpsHsts" :label="__('HSTS: tell browsers to use HTTPS only, for two years')"
                         :description="__('Hard to undo: browsers will refuse plain HTTP for this domain until it expires. Enable once HTTPS works.')" />
                 @endif

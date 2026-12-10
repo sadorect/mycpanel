@@ -15,6 +15,7 @@ func (m *Manager) mainParams(s Setup, cert, key string) [][2]string {
 		{"myhostname", s.Hostname},
 		{"smtpd_tls_cert_file", cert},
 		{"smtpd_tls_key_file", key},
+		{"tls_server_sni_maps", m.sniMap()},
 		{"smtpd_tls_security_level", "may"},
 		{"smtp_tls_security_level", "may"},
 		{"smtpd_tls_auth_only", "yes"},
@@ -58,6 +59,7 @@ const dkimPort = 8891
 
 type dovecotData struct {
 	Passwd, Cert, Key string
+	SNI               []sniEntry // certificates per host name (the first is the default)
 }
 
 // Authentication comes first (05-): Dovecot asks passdbs in order, so
@@ -130,6 +132,12 @@ ssl = required
 ssl_cert = <{{.Cert}}
 ssl_key = <{{.Key}}
 ssl_min_protocol = TLSv1.2
+{{- range .SNI}}
+local_name {{.Host}} {
+  ssl_cert = <{{.Chain}}
+  ssl_key = <{{.Key}}
+}
+{{- end}}
 auth_mechanisms = plain login
 recipient_delimiter = +
 namespace inbox {
@@ -180,6 +188,12 @@ ssl = required
 ssl_server_cert_file = {{.Cert}}
 ssl_server_key_file = {{.Key}}
 ssl_min_protocol = TLSv1.2
+{{- range .SNI}}
+local_name {{.Host}} {
+  ssl_server_cert_file = {{.Chain}}
+  ssl_server_key_file = {{.Key}}
+}
+{{- end}}
 auth_mechanisms = plain login
 recipient_delimiter = +
 namespace inbox {
@@ -210,13 +224,16 @@ func quotaField(version string, mb int) string {
 	return "userdb_quota_storage_size=" + strconv.Itoa(mb) + "M"
 }
 
-func (m *Manager) renderDovecot(s Setup) (auth, main string) {
+func (m *Manager) renderDovecot(s Setup, sni []sniEntry) (auth, main string) {
 	v := m.DovecotVersion
 	if dovecotAuth[v] == nil {
 		v = "2.4"
 	}
 	cert, key := m.certPaths(s)
 	d := dovecotData{Passwd: m.PasswdFile, Cert: cert, Key: key}
+	if len(sni) > 1 {
+		d.SNI = sni[1:] // the first is the default certificate
+	}
 	var a, b bytes.Buffer
 	dovecotAuth[v].Execute(&a, d)
 	dovecotMain[v].Execute(&b, d)

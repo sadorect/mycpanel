@@ -59,7 +59,7 @@ fi
 
 # --- dev certificate authority; its HTTP-01 checks hit a tiny server that
 # serves the agent's challenge folder (Apache would do this on a real host)
-"$ROOT/agent/bin/mycpanel-devca" -listen 127.0.0.1:14000 -http-addr 127.0.0.1:18080 -root-out "$STATE/devca-root.pem" > "$STATE/devca.log" 2>&1 &
+"$ROOT/agent/bin/mycpanel-devca" -listen 127.0.0.1:14000 -http-addr 127.0.0.1:18080 -zone-dir "$STATE/sb/var/lib/bind/mycpanel" -root-out "$STATE/devca-root.pem" > "$STATE/devca.log" 2>&1 &
 pids+=($!)
 mkdir -p "$STATE/sb/var/lib/mycpanel/acme-webroot"
 python3 -m http.server 18080 --bind 127.0.0.1 -d "$STATE/sb/var/lib/mycpanel/acme-webroot" > "$STATE/challenge.log" 2>&1 &

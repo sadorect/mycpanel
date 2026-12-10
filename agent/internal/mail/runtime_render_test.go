@@ -21,7 +21,7 @@ func TestRenderForRuntime(t *testing.T) {
 		t.Skip()
 	}
 	m := &Manager{DovecotVersion: os.Getenv("V"), PasswdFile: filepath.Join(out, "passwd"), SnakeoilCert: filepath.Join(out, "cert.pem"), SnakeoilKey: filepath.Join(out, "key.pem")}
-	a, b := m.renderDovecot(Setup{})
+	a, b := m.renderDovecot(Setup{}, nil)
 	os.WriteFile(filepath.Join(out, "05-mycpanel-auth.conf"), []byte(a), 0o644)
 	os.WriteFile(filepath.Join(out, "99-mycpanel.conf"), []byte(b), 0o644)
 	h := sha512Crypt("s3cret-Password", "abcdefgh", 5000)

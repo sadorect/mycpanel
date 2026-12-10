@@ -1,10 +1,12 @@
 // Package acmetest is a minimal ACME (RFC 8555) certificate authority for
 // tests and local development. It really validates HTTP-01 challenges by
-// fetching the token over HTTP, but it does not verify JWS signatures and
+// fetching the token over HTTP and DNS-01 challenges by looking up the TXT
+// record (wildcard names need DNS-01), but it does not verify JWS signatures and
 // keeps everything in memory: never use it for anything but testing.
 package acmetest
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -30,6 +32,11 @@ type CA struct {
 	// HTTPAddr is where challenges are fetched (host:port), with the
 	// domain as Host header; empty means <domain>:80.
 	HTTPAddr string
+	// LookupTXT answers DNS-01 lookups; nil means DNSAddr, or the system
+	// resolver when DNSAddr is empty too.
+	LookupTXT func(name string) ([]string, error)
+	// DNSAddr is a DNS server (host:port) asked for DNS-01 records.
+	DNSAddr string
 	// Lifetime of issued certificates (90 days by default).
 	Lifetime time.Duration
 	BaseURL  string // set by Handler's caller, e.g. httptest server URL
@@ -54,6 +61,7 @@ type order struct {
 
 type authz struct {
 	ID, Domain, Token, Status, Order string
+	Wildcard                         bool
 }
 
 func New() (*CA, error) {
@@ -171,7 +179,8 @@ func (c *CA) Handler() http.Handler {
 			o.Names = append(o.Names, id.Value)
 			tok := make([]byte, 24)
 			rand.Read(tok)
-			a := &authz{ID: c.next("authz"), Domain: id.Value, Token: base64.RawURLEncoding.EncodeToString(tok), Status: "pending", Order: o.ID}
+			a := &authz{ID: c.next("authz"), Domain: strings.TrimPrefix(id.Value, "*."), Wildcard: strings.HasPrefix(id.Value, "*."),
+				Token: base64.RawURLEncoding.EncodeToString(tok), Status: "pending", Order: o.ID}
 			c.authzs[a.ID] = a
 			o.Authz = append(o.Authz, a.ID)
 		}
@@ -204,8 +213,10 @@ func (c *CA) Handler() http.Handler {
 			problem(w, 400, "malformed", err.Error())
 			return
 		}
+		path := strings.TrimPrefix(r.URL.Path, "/chal/")
+		viaDNS := strings.HasSuffix(path, "/dns")
 		c.mu.Lock()
-		a := c.authzs[c.BaseURL+"/authz/"+strings.TrimPrefix(r.URL.Path, "/chal/")]
+		a := c.authzs[c.BaseURL+"/authz/"+strings.TrimSuffix(path, "/dns")]
 		jwk := c.jwks[fmt.Sprint(hdr["kid"])]
 		c.mu.Unlock()
 		if a == nil || jwk == nil {
@@ -213,16 +224,30 @@ func (c *CA) Handler() http.Handler {
 			return
 		}
 		want := a.Token + "." + thumbprint(jwk)
-		got, verr := c.fetch(a.Domain, a.Token)
+		var ok bool
+		if viaDNS {
+			h := sha256.Sum256([]byte(want))
+			vals, err := c.lookupTXT("_acme-challenge." + a.Domain)
+			for _, v := range vals {
+				ok = ok || (err == nil && v == base64.RawURLEncoding.EncodeToString(h[:]))
+			}
+		} else if !a.Wildcard {
+			got, verr := c.fetch(a.Domain, a.Token)
+			ok = verr == nil && got == want
+		}
 		c.mu.Lock()
-		if verr == nil && got == want {
+		if ok {
 			a.Status = "valid"
 		} else {
 			a.Status = "invalid"
 		}
 		c.mu.Unlock()
 		// Like a real CA: accept the request, report the outcome on the authorization.
-		reply(w, 200, "", c.chalJSON(a))
+		if viaDNS {
+			reply(w, 200, "", c.dnsChalJSON(a))
+		} else {
+			reply(w, 200, "", c.chalJSON(a))
+		}
 	})
 	mux.HandleFunc("/finalize/", func(w http.ResponseWriter, r *http.Request) {
 		_, payload, err := read(r)
@@ -301,6 +326,22 @@ func (c *CA) fetch(domain, token string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+func (c *CA) lookupTXT(name string) ([]string, error) {
+	if c.LookupTXT != nil {
+		return c.LookupTXT(name)
+	}
+	r := net.DefaultResolver
+	if c.DNSAddr != "" {
+		r = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, c.DNSAddr)
+		}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.LookupTXT(ctx, name)
+}
+
 func (c *CA) status(o *order) string {
 	if o.Status == "valid" {
 		return "valid"
@@ -333,9 +374,17 @@ func (c *CA) chalJSON(a *authz) map[string]any {
 	return map[string]any{"type": "http-01", "url": c.BaseURL + "/chal/" + strings.TrimPrefix(a.ID, c.BaseURL+"/authz/"), "token": a.Token, "status": a.Status}
 }
 
+func (c *CA) dnsChalJSON(a *authz) map[string]any {
+	return map[string]any{"type": "dns-01", "url": c.BaseURL + "/chal/" + strings.TrimPrefix(a.ID, c.BaseURL+"/authz/") + "/dns", "token": a.Token, "status": a.Status}
+}
+
 func (c *CA) authzJSON(a *authz) map[string]any {
-	return map[string]any{"status": a.Status, "identifier": map[string]string{"type": "dns", "value": a.Domain},
-		"challenges": []any{c.chalJSON(a)}, "expires": time.Now().Add(time.Hour).Format(time.RFC3339)}
+	chals := []any{c.dnsChalJSON(a)}
+	if !a.Wildcard {
+		chals = append([]any{c.chalJSON(a)}, chals...)
+	}
+	return map[string]any{"status": a.Status, "identifier": map[string]string{"type": "dns", "value": a.Domain}, "wildcard": a.Wildcard,
+		"challenges": chals, "expires": time.Now().Add(time.Hour).Format(time.RFC3339)}
 }
 
 // thumbprint is the RFC 7638 JWK thumbprint (EC or RSA keys).

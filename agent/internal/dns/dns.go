@@ -51,8 +51,15 @@ type Manager struct {
 	// SPF, DKIM, DMARC). It must not call back into this manager.
 	Contrib func(zone string) []Record
 	Now     func() time.Time
+	// LocalDNS is this server's BIND (host:port), asked whether challenge
+	// records are served yet; "" = 127.0.0.1:53.
+	LocalDNS string
+	// WaitServed returns once every authoritative server answers name with
+	// values; nil = ask LocalDNS and each name server (sandbox: a no-op).
+	WaitServed func(ctx context.Context, zone, name string, values []string) error
 
-	mu sync.Mutex
+	mu         sync.Mutex
+	challenges map[string]map[string][]string // zone -> relative name -> ACME DNS-01 values
 }
 
 // NS is one name server of every zone. Addresses are needed only when the
@@ -357,6 +364,16 @@ func (m *Manager) managed(z *Zone, s Settings) ([]Record, error) {
 			if !overridden(r, z.Records) {
 				out = append(out, r)
 			}
+		}
+	}
+	names := make([]string, 0, len(m.challenges[z.Domain]))
+	for n := range m.challenges[z.Domain] {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		for _, v := range m.challenges[z.Domain][n] {
+			out = append(out, Record{Name: n, Type: "TXT", TTL: 60, Value: v, Managed: "acme"})
 		}
 	}
 	return out, nil
@@ -1027,6 +1044,10 @@ func (m *Manager) RemovalSteps(domain string) ([]mutate.Step, error) {
 func (m *Manager) Refresh(domain string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.refresh(domain)
+}
+
+func (m *Manager) refresh(domain string) error {
 	z, err := m.load(domain)
 	if err != nil || z == nil {
 		return err

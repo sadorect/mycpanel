@@ -378,6 +378,9 @@ new #[Title('Mail')] class extends Component {
             <flux:card class="space-y-1">
                 <flux:heading>{{ __('Connection settings for mail programs') }}</flux:heading>
                 <flux:text size="sm">{{ __('Server for incoming and outgoing mail: :h. User name: the full address.', ['h' => $view['hostname']]) }}</flux:text>
+                @if (($view['server_host'] ?? $view['hostname']) === $view['hostname'] && Auth::user()->isAdmin())
+                    <flux:text size="sm" class="text-zinc-500">{{ __('To let clients use mail.:d instead, give the site a certificate that covers mail.:d (HTTPS settings on the Domains page).', ['d' => $domain]) }}</flux:text>
+                @endif
                 <flux:text size="sm">{{ __('IMAP: port 993 (SSL/TLS). POP3: port 995 (SSL/TLS). Sending (SMTP): port 465 (SSL/TLS) or 587 (STARTTLS), with login.') }}</flux:text>
                 <flux:text size="sm">{{ __('Messages up to :n MB. Sub-addresses work: name+anything@:d arrives in name@:d.', ['n' => $view['size_limit_mb'], 'd' => $domain]) }}</flux:text>
             </flux:card>

@@ -19,9 +19,33 @@ type HTTPSSpec struct {
 	Domain string `json:"domain"`
 	Enable bool   `json:"enable"`
 	HSTS   bool   `json:"hsts"`
-	WWW    bool   `json:"www"` // also cover www.<domain> (only if it resolves)
-	DryRun bool   `json:"dry_run"`
+	WWW    bool   `json:"www"` // also cover www.<domain> (HTTP-01: only if it resolves)
+	// Method: "" or "http-01", "dns-01" (zone hosted here; allows
+	// Wildcard), "upload" (Cert and Key in PEM).
+	Method   string `json:"method"`
+	Wildcard bool   `json:"wildcard"` // dns-01: also *.<domain>
+	Mail     bool   `json:"mail"`     // also cover mail.<domain>, so mail clients can use it
+	Cert     string `json:"cert,omitempty"`
+	Key      string `json:"key,omitempty"`
+	DryRun   bool   `json:"dry_run"`
 }
+
+// Redacted is the spec as audited: never the private key.
+func (s HTTPSSpec) Redacted() HTTPSSpec {
+	if s.Key != "" {
+		s.Key = "(redacted)"
+	}
+	if s.Cert != "" {
+		s.Cert = fmt.Sprintf("(%d bytes)", len(s.Cert))
+	}
+	return s
+}
+
+const (
+	MethodHTTP   = ""
+	MethodDNS    = "dns-01"
+	MethodUpload = "upload"
+)
 
 func (m *Manager) resolve(host string) ([]string, error) {
 	if m.Resolve != nil {
@@ -40,12 +64,18 @@ func (m *Manager) certNames(spec HTTPSSpec, res *Result) ([]string, error) {
 		return nil, invalid(spec.Domain + " does not resolve in DNS yet; point its A/AAAA record at this server, then try again")
 	}
 	names := []string{spec.Domain}
-	if spec.WWW {
-		if a, err := m.resolve("www." + spec.Domain); err == nil && len(a) > 0 {
-			names = append(names, "www."+spec.Domain)
+	for _, extra := range []struct {
+		want   bool
+		prefix string
+	}{{spec.WWW, "www."}, {spec.Mail, "mail."}} {
+		if !extra.want {
+			continue
+		}
+		if a, err := m.resolve(extra.prefix + spec.Domain); err == nil && len(a) > 0 {
+			names = append(names, extra.prefix+spec.Domain)
 			addrs = append(addrs, a...)
 		} else {
-			res.Notes = append(res.Notes, "www."+spec.Domain+" does not resolve, so the certificate covers "+spec.Domain+" only")
+			res.Notes = append(res.Notes, extra.prefix+spec.Domain+" does not resolve, so the certificate does not cover it")
 		}
 	}
 	if !pointsHere(addrs) {
@@ -72,6 +102,45 @@ func pointsHere(addrs []string) bool {
 }
 
 func sameNames(a, b []string) bool { return strings.Join(a, ",") == strings.Join(b, ",") }
+
+// dnsNames is what a DNS-01 certificate covers. Nothing needs to resolve
+// yet, but the zone must be hosted here.
+func (m *Manager) dnsNames(spec HTTPSSpec, res *Result) ([]string, error) {
+	if m.DNSSolver == nil || m.ZoneHosted == nil {
+		return nil, invalid("DNS validation needs DNS hosting on this agent (start it with --dns)")
+	}
+	if !m.ZoneHosted(spec.Domain) {
+		return nil, invalid("the DNS of " + spec.Domain + " is not hosted on this server: host it on the DNS page (and point the domain's name servers here at the registrar) to use DNS validation")
+	}
+	names := []string{spec.Domain}
+	if spec.Wildcard {
+		names = append(names, "*."+spec.Domain) // covers www. and mail. too
+	} else {
+		if spec.WWW {
+			names = append(names, "www."+spec.Domain)
+		}
+		if spec.Mail {
+			names = append(names, "mail."+spec.Domain)
+		}
+	}
+	if m.DelegationNote != nil {
+		if n := m.DelegationNote(spec.Domain); n != "" {
+			res.Notes = append(res.Notes, n)
+		}
+	}
+	return names, nil
+}
+
+// obtainFor obtains (or renews) a certificate the way its site's record says.
+func (m *Manager) obtainFor(method string, names []string) error {
+	ctx := context.Background()
+	if method == MethodDNS {
+		_, err := m.Certs.ObtainDNS(ctx, names, m.DNSSolver)
+		return err
+	}
+	_, err := m.Certs.Obtain(ctx, names)
+	return err
+}
 
 // SetHTTPS enables, changes or disables HTTPS for a site.
 func (m *Manager) SetHTTPS(spec HTTPSSpec) (*Result, error) {
@@ -120,17 +189,53 @@ func (m *Manager) SetHTTPS(spec HTTPSSpec) (*Result, error) {
 		res.Config = config
 		steps := append(m.rewriteSteps(conf, config, oldConfig, res), m.recordStep(updated, *rec),
 			mutate.Step{Desc: "remove the TLS certificate", Do: func() error { return m.Certs.Remove(rec.Domain) }})
-		return m.finish(res, steps, spec.DryRun, "updated")
+		out, err := m.finish(res, steps, spec.DryRun, "updated")
+		if err == nil && !spec.DryRun {
+			m.certChanged(rec.Domain, out)
+		}
+		return out, err
 	}
 
-	names, err := m.certNames(spec, res)
+	var names []string
+	var upload *certs.Upload
+	switch spec.Method {
+	case MethodHTTP, "http-01":
+		spec.Method = MethodHTTP
+		if spec.Wildcard {
+			return nil, invalid("wildcard certificates need DNS validation")
+		}
+		names, err = m.certNames(spec, res)
+	case MethodDNS:
+		names, err = m.dnsNames(spec, res)
+	case MethodUpload:
+		upload, err = certs.ParseUpload([]byte(spec.Cert), []byte(spec.Key), rec.Domain, time.Now(), nil)
+		var ue *certs.UploadError
+		if errors.As(err, &ue) {
+			err = invalid(ue.Msg)
+		}
+		if err == nil {
+			names = upload.Info.Names
+			res.Notes = append(res.Notes, upload.Notes...)
+			for _, h := range []string{"www." + rec.Domain, "mail." + rec.Domain} {
+				if !certs.Covers(names, h) && (h[0] == 'w' && spec.WWW || h[0] == 'm' && spec.Mail) {
+					res.Notes = append(res.Notes, "the uploaded certificate does not cover "+h)
+				}
+			}
+		}
+	default:
+		return nil, invalid("method must be http-01, dns-01 or upload")
+	}
 	if err != nil {
 		return nil, err
 	}
-	updated.HTTPS = &HTTPS{Names: names, HSTS: spec.HSTS}
+	updated.HTTPS = &HTTPS{Names: names, HSTS: spec.HSTS, Method: spec.Method}
 	info, _ := m.Certs.Info(rec.Domain)
-	needCert := rec.HTTPS == nil || !sameNames(rec.HTTPS.Names, names) || info == nil
-	if !needCert && rec.HTTPS.HSTS == spec.HSTS {
+	oldMethod := ""
+	if rec.HTTPS != nil {
+		oldMethod = rec.HTTPS.Method
+	}
+	needCert := upload != nil || rec.HTTPS == nil || !sameNames(rec.HTTPS.Names, names) || info == nil || oldMethod == MethodUpload
+	if !needCert && rec.HTTPS.HSTS == spec.HSTS && oldMethod == spec.Method {
 		res.Status, res.Steps = "unchanged", []string{}
 		return res, nil
 	}
@@ -150,31 +255,49 @@ func (m *Manager) SetHTTPS(spec HTTPSSpec) (*Result, error) {
 			return nil, err
 		}
 		steps = append(steps, mutate.Step{Desc: "prepare the ACME challenge directory " + m.Certs.WebrootDir(), Do: m.Certs.EnsureDirs})
-		if challengeConfig != string(oldConfig) {
+		if spec.Method == MethodHTTP && challengeConfig != string(oldConfig) {
 			steps = append(steps, m.rewriteSteps(conf, challengeConfig, oldConfig, nil)...)
 			oldConfig = []byte(challengeConfig)
 		}
-		// 2. obtain the certificate
-		hadCert := info != nil
+		// 2. obtain or install the certificate (the previous one is restored on failure)
+		var oldChain, oldKey []byte
+		desc := "request a certificate for " + strings.Join(names, ", ") + " (HTTP-01 challenge)"
+		switch {
+		case upload != nil:
+			desc = fmt.Sprintf("install the uploaded certificate for %s (%s, expires %s)", strings.Join(names, ", "), upload.Info.Issuer, upload.Info.NotAfter.UTC().Format("2006-01-02"))
+		case spec.Method == MethodDNS:
+			desc = "request a certificate for " + strings.Join(names, ", ") + " (DNS-01: a TXT record in the zone, removed afterwards)"
+		}
 		steps = append(steps, mutate.Step{
-			Desc: "request a certificate for " + strings.Join(names, ", ") + " (HTTP-01 challenge)",
+			Desc: desc,
 			Do: func() error {
-				_, err := m.Certs.Obtain(context.Background(), names)
-				return err
-			},
-			Undo: func() error {
-				if hadCert {
-					return nil // an existing (still valid) certificate was replaced; keeping the new one is harmless
+				oldChain, oldKey = m.Certs.Backup(rec.Domain)
+				if upload != nil {
+					return m.Certs.Install(rec.Domain, upload)
 				}
-				return m.Certs.Remove(rec.Domain)
+				return m.obtainFor(spec.Method, names)
 			},
+			Undo: func() error { return m.Certs.Restore(rec.Domain, oldChain, oldKey) },
 		})
 	}
 	// 3. switch the vhost to HTTPS
 	prev := oldConfig
 	steps = append(steps, m.rewriteSteps(conf, config, prev, res)...)
 	steps = append(steps, m.recordStep(updated, *rec))
-	return m.finish(res, steps, spec.DryRun, "updated")
+	out, err := m.finish(res, steps, spec.DryRun, "updated")
+	if err == nil && !spec.DryRun && needCert {
+		m.certChanged(rec.Domain, out)
+	}
+	return out, err
+}
+
+func (m *Manager) certChanged(domain string, res *Result) {
+	if m.CertChanged == nil {
+		return
+	}
+	if err := m.CertChanged(domain); err != nil {
+		res.Notes = append(res.Notes, "the certificate is installed, but updating the mail server with it failed: "+err.Error())
+	}
 }
 
 // rewriteSteps replaces the vhost, tests and reloads, restoring old on failure.
@@ -238,14 +361,14 @@ func (m *Manager) RenewDue(now time.Time) (renewed []string, failed map[string]e
 		return nil, failed
 	}
 	for _, r := range recs {
-		if r.HTTPS == nil {
-			continue
+		if r.HTTPS == nil || r.HTTPS.Method == MethodUpload {
+			continue // uploaded certificates are renewed by their owner
 		}
 		info, err := m.Certs.Info(r.Domain)
 		if err == nil && info != nil && now.Before(info.RenewAt()) {
 			continue
 		}
-		_, err = m.Certs.Obtain(context.Background(), r.HTTPS.Names)
+		err = m.obtainFor(r.HTTPS.Method, r.HTTPS.Names)
 		m.mu.Lock()
 		cur, lerr := m.load(r.Domain)
 		if lerr == nil && cur != nil && cur.HTTPS != nil {
@@ -282,6 +405,10 @@ func (m *Manager) RenewDue(now time.Time) (renewed []string, failed map[string]e
 // CertIssuer is what the domains manager needs from certs.Manager.
 type CertIssuer interface {
 	Obtain(ctx context.Context, names []string) (*certs.Info, error)
+	ObtainDNS(ctx context.Context, names []string, solver certs.DNSSolver) (*certs.Info, error)
+	Install(domain string, up *certs.Upload) error
+	Backup(domain string) (chain, key []byte)
+	Restore(domain string, chain, key []byte) error
 	Info(domain string) (*certs.Info, error)
 	Remove(domain string) error
 	Paths(domain string) (fullchain, key string)
