@@ -342,6 +342,17 @@ func main() {
 			s.Services.Allow("php" + v + "-fpm")
 		}
 	}
+	// Debian/Ubuntu: "postgresql" is an umbrella unit with no process; each
+	// cluster runs as postgresql@VERSION-NAME, which has the real state and
+	// memory. List those too (read-only query, also in sandbox mode).
+	if s.Services.Allowed["postgresql"] {
+		out, _ := execx.Exec(context.Background(), "systemctl", "list-units", "--all", "--plain", "--no-legend", "--type=service", "postgresql@*")
+		for _, l := range strings.Split(string(out), "\n") {
+			if f := strings.Fields(l); len(f) > 0 && strings.HasPrefix(f[0], "postgresql@") {
+				s.Services.Allow(strings.TrimSuffix(f[0], ".service"))
+			}
+		}
+	}
 	s.Services.Impact = func(unit, action string) []string { return impact(s, unit, action) }
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -395,7 +406,7 @@ func impact(s *server.Server, unit, action string) []string {
 		recs, _ := s.Databases.List()
 		n := 0
 		for _, r := range recs {
-			if (unit == "postgresql" && r.Engine == "postgresql") || ((unit == "mysql" || unit == "mariadb") && r.Engine == "mysql") {
+			if ((unit == "postgresql" || strings.HasPrefix(unit, "postgresql@")) && r.Engine == "postgresql") || ((unit == "mysql" || unit == "mariadb") && r.Engine == "mysql") {
 				n++
 			}
 		}

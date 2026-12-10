@@ -47,7 +47,7 @@ func PolicyFor(unit string) Policy {
 	case phpFPMRe.MatchString(unit):
 		v := phpFPMRe.FindStringSubmatch(unit)[1]
 		return Policy{Actions: all, Test: []string{"php-fpm" + v, "-t"}, Critical: true}
-	case unit == "mysql" || unit == "mariadb" || unit == "postgresql":
+	case unit == "mysql" || unit == "mariadb" || unit == "postgresql" || strings.HasPrefix(unit, "postgresql@"):
 		return Policy{Actions: all, Critical: true}
 	}
 	return Policy{Actions: all}

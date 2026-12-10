@@ -4,16 +4,21 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sadorect/mycpanel/agent/internal/execx"
 )
 
-// sandboxSystemd simulates systemctl and journalctl for the allowlisted
-// units in --sandbox mode, so service control can be tried in the dev
-// preview without touching the real system. Units start "active"; mysql is
-// simulated as unable to reload, like the real unit.
+// sandboxSystemd lets service control be tried in --sandbox mode without
+// touching the real system: start/stop/restart/reload are simulated, while
+// status (state, PID, memory, uptime, whether a unit can reload) is read
+// from the real systemd, read-only, until a simulated action changes the
+// state. Journals of units with simulated actions are simulated too.
 type sandboxSystemd struct {
+	real  func(ctx context.Context, name string, args ...string) ([]byte, error)
 	mu    sync.Mutex
 	state map[string]string
 	since map[string]time.Time
@@ -21,17 +26,30 @@ type sandboxSystemd struct {
 }
 
 func newSandboxSystemd() *sandboxSystemd {
-	return &sandboxSystemd{state: map[string]string{}, since: map[string]time.Time{}, log: map[string][]string{}}
+	return &sandboxSystemd{real: execx.Exec, state: map[string]string{}, since: map[string]time.Time{}, log: map[string][]string{}}
 }
 
 func (s *sandboxSystemd) unit(arg string) string { return strings.TrimSuffix(arg, ".service") }
 
-func (s *sandboxSystemd) get(u string) string {
-	if st, ok := s.state[u]; ok {
-		return st
+// simulated reports the state a simulated action left u in, if any.
+func (s *sandboxSystemd) simulated(u string) (string, bool) {
+	st, ok := s.state[u]
+	return st, ok
+}
+
+// realShow reads u's properties from the real systemd (read-only).
+func (s *sandboxSystemd) realShow(ctx context.Context, args []string) map[string]string {
+	props := map[string]string{}
+	out, err := s.real(ctx, "systemctl", args...)
+	if err != nil {
+		return props
 	}
-	s.state[u], s.since[u] = "active", time.Now().Add(-26*time.Hour)
-	return "active"
+	for _, l := range strings.Split(string(out), "\n") {
+		if k, v, ok := strings.Cut(l, "="); ok {
+			props[k] = v
+		}
+	}
+	return props
 }
 
 func (s *sandboxSystemd) note(u, msg string) {
@@ -55,6 +73,9 @@ func (s *sandboxSystemd) run(_ context.Context, name string, args ...string) ([]
 		}
 		lines := s.log[u]
 		if len(lines) == 0 {
+			if out, err := s.real(context.Background(), name, args...); err == nil && len(out) > 0 {
+				return out, nil // read-only: the real journal
+			}
 			lines = []string{time.Now().Format("Jan 02 15:04:05") + " sandbox: (simulated journal for " + u + ")"}
 		}
 		return []byte(strings.Join(lines, "\n") + "\n"), nil
@@ -66,19 +87,36 @@ func (s *sandboxSystemd) run(_ context.Context, name string, args ...string) ([]
 	u := s.unit(args[len(args)-1])
 	switch args[0] {
 	case "is-active":
-		return []byte(s.get(u) + "\n"), nil
+		if st, ok := s.simulated(u); ok {
+			return []byte(st + "\n"), nil
+		}
+		out, _ := s.real(context.Background(), "systemctl", args...) // non-zero exit for inactive units
+		return out, nil
 	case "show":
-		st := s.get(u)
-		sub, pid := "running", 4000+len(u)*7
-		if st != "active" {
-			sub, pid = "dead", 0
+		props := s.realShow(context.Background(), args)
+		if props["LoadState"] == "" {
+			props["LoadState"] = "not-found"
 		}
-		canReload := "yes"
-		if u == "mysql" || u == "mariadb" || u == "redis-server" {
-			canReload = "no"
+		if st, ok := s.simulated(u); ok {
+			props["ActiveState"] = st
+			props["ActiveEnterTimestamp"] = s.since[u].UTC().Format("Mon 2006-01-02 15:04:05 MST")
+			if st == "active" {
+				props["SubState"] = "running"
+			} else {
+				// a simulated stop: the real process is still running, but report what a stop would leave
+				props["SubState"], props["MainPID"], props["MemoryCurrent"] = "dead", "0", "[not set]"
+			}
 		}
-		return []byte(fmt.Sprintf("ActiveState=%s\nSubState=%s\nUnitFileState=enabled\nActiveEnterTimestamp=%s\nMainPID=%d\nMemoryCurrent=%d\nCanReload=%s\nLoadState=loaded\n",
-			st, sub, s.since[u].UTC().Format("Mon 2006-01-02 15:04:05 MST"), pid, int64(pid)*9000, canReload)), nil
+		keys := make([]string, 0, len(props))
+		for k := range props {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s=%s\n", k, props[k])
+		}
+		return []byte(b.String()), nil
 	case "start", "restart":
 		log.Printf("sandbox: simulated systemctl %s %s", args[0], u)
 		s.state[u], s.since[u] = "active", time.Now()
@@ -89,7 +127,6 @@ func (s *sandboxSystemd) run(_ context.Context, name string, args ...string) ([]
 		s.note(u, "Stopped "+u+".service (simulated)")
 	case "reload":
 		log.Printf("sandbox: simulated systemctl reload %s", u)
-		s.get(u)
 		s.note(u, "Reloaded "+u+".service (simulated)")
 	}
 	return nil, nil

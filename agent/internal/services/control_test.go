@@ -97,6 +97,9 @@ func TestPolicies(t *testing.T) {
 	if _, err := m.Act(ActionSpec{Name: "redis-server", Action: "stop"}); kind(err) != 400 {
 		t.Errorf("not installed: %v", err)
 	}
+	if !PolicyFor("postgresql@18-main").Critical {
+		t.Error("PostgreSQL clusters are critical")
+	}
 	if p := PolicyFor("php8.3-fpm"); strings.Join(p.Test, " ") != "php-fpm8.3 -t" || !p.Critical {
 		t.Errorf("php policy %+v", p)
 	}
