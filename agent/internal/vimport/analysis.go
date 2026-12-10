@@ -184,6 +184,9 @@ type homeStats struct {
 	bytes int64
 	top   map[string]bool
 	subs  map[string]bool // first components under domains/ and public_html/
+	// files and bytes under each of those (sites taken from a parent's home)
+	subFiles map[string]int
+	subBytes map[string]int64
 }
 
 func (s *scan) dom(name string) *Domain {
@@ -223,7 +226,7 @@ func (s *scan) visit(unit string, e *entry) error {
 	}
 	h := s.homes[unit]
 	if h == nil {
-		h = &homeStats{top: map[string]bool{}, subs: map[string]bool{}}
+		h = &homeStats{top: map[string]bool{}, subs: map[string]bool{}, subFiles: map[string]int{}, subBytes: map[string]int64{}}
 		s.homes[unit] = h
 	}
 	parts := strings.SplitN(e.name, "/", 3)
@@ -234,6 +237,10 @@ func (s *scan) visit(unit string, e *entry) error {
 	if e.kind == 'f' {
 		h.files++
 		h.bytes += e.size
+		if len(parts) > 2 && (parts[0] == "public_html" || parts[0] == "domains" && !excludedTop[strings.SplitN(parts[2], "/", 2)[0]]) {
+			h.subFiles[parts[0]+"/"+parts[1]]++
+			h.subBytes[parts[0]+"/"+parts[1]] += e.size
+		}
 	}
 	return nil
 }
@@ -456,6 +463,13 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 			h := s.homes[d.unit]
 			if d.unit == unitOwnHome+name {
 				d.Files, d.Bytes = h.files, h.bytes
+			} else {
+				for _, r := range a.Rules {
+					if r.Domain == name && r.Unit == d.unit {
+						key := strings.TrimSuffix(r.Prefix, "/")
+						d.Files, d.Bytes = h.subFiles[key], h.subBytes[key]
+					}
+				}
 			}
 			if !h.top["public_html"] && d.unit == unitOwnHome+name {
 				d.Notes = append(d.Notes, "no public_html in its home: the site starts empty")

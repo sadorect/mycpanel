@@ -56,7 +56,11 @@ Backups and restores run on their own queue so they never hold up site changes. 
 
 ## Files
 
-`/files` is a file manager for the home folder of each hosting account the user may manage (owners: their own; admins: all), exactly as SFTP shows it. Browse, edit text files (up to 2 MB; a file changed meanwhile is not overwritten), upload (limit `FILES_MAX_UPLOAD_MB`, default 512; raise PHP's `upload_max_filesize` and `post_max_size` to match), download, rename or move, copy, delete, change permissions, extract .zip/.tar/.tar.gz and compress to .zip/.tar.gz. Copy, delete, extract and compress run on the queue (the worker must run). The agent does everything as the account and never outside its home; it needs `--files`.
+`/files` is a file manager for the home folder of each hosting account the user may manage (owners: their own; admins: all), exactly as SFTP shows it. Browse, edit text files (up to 2 MB; a file changed meanwhile is not overwritten), upload (limit `FILES_MAX_UPLOAD_MB`, default 512; PHP's `upload_max_filesize` and `post_max_size` must allow it, else the page uses PHP's lower limit and admins are told which settings to raise; files over the limit are refused in the browser before uploading), download, rename or move, copy, delete, change permissions, extract .zip/.tar/.tar.gz and compress to .zip/.tar.gz. Copy, delete, extract and compress run on the queue (the worker must run). The agent does everything as the account and never outside its home; it needs `--files`.
+
+## Import from Virtualmin
+
+`/admin/import` brings sites over from a Virtualmin backup: their files, MySQL/PostgreSQL databases and cron jobs. It takes one file per domain or the single-file form, as .tar.gz, .tar.bz2, .tar.zst or .zip. Upload it (limit `FILES_MAX_UPLOAD_MB`), or copy bigger backups as root to the agent's incoming folder shown on the page. The backup is analyzed first and nothing changes until you apply. You then pick each account's system user and owner, and choose which sites to import with their PHP version and web directory. Preview shows the exact steps. On import, `wp-config.php` and `.env` are pointed at the new databases, and cron jobs arrive disabled; enable them once DNS points here. A failed import undoes itself. An applied one can be rolled back until its backup is removed. Mail, DNS zones, existing certificates and alias domains are listed but not imported yet (roadmap steps 13, 14 and 16). It runs on the backups queue and its worker; the agent needs `--imports`.
 
 ## Resource limits
 

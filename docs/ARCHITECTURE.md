@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.12.0: web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.13.0: Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -65,6 +65,12 @@ and will be retired once auth and files are ported.
 | `GET /v1/files/read?user=&path=&max=` | streams a regular file (`X-Mtime` header); `max` refuses bigger files |
 | `POST /v1/files/write?user=&path=&overwrite=&expect_mtime=` | body (`application/octet-stream`, up to 16 GB) becomes the file, atomically (temporary file + rename), keeping an existing file's mode; refused if it exists without `overwrite`, or changed since `expect_mtime` |
 | `POST /v1/files/op` `{"user","op","path","paths","to","mode","overwrite"}` | `mkdir`, `rename` (move), `copy` (trees, links as links), `delete` (`paths`, links removed not followed), `chmod` (0000-0777 only), `extract` (.zip/.tar/.tar.gz into `to`), `compress` (`paths` into a new .zip/.tar.gz) |
+| `GET /v1/imports[?id=]` | Virtualmin imports (newest first) with the backups waiting in the incoming folder and its path; with `id`, one import with its analysis, result and journal |
+| `POST /v1/imports/upload?name=` | body (`application/octet-stream`, up to 200 GB) is stored as a new import |
+| `POST /v1/imports/adopt` `{"name"}` | moves a backup from the incoming folder into a new import (same filesystem: a rename) |
+| `POST /v1/imports/analyze` `{"id"}` | reads the whole backup and stores the plan: accounts, sites (server, sub-server, subdomain, alias), proposed system users and database names, files, databases, certificates, cron jobs, notes on what is not carried over |
+| `POST /v1/imports/apply` `{"id","accounts":[{"virtualmin_user","user"}],"domains":[{"domain","import","php","web_dir"}],"dry_run"}` | carries out the plan (dry run: the steps); journaled, and undone completely if any step fails (the import is then ready to apply again) |
+| `POST /v1/imports/rollback` `{"id"}` / `/v1/imports/delete` `{"id"}` | undo an applied import from its journal / remove the import's files (an applied import can then no longer be rolled back) |
 | `GET /v1/limits?user=` | defaults, whether disk quotas are enforced (and why not), and each account's limits (`custom` or following the defaults) with usage: disk bytes/files (from the quota system, or the last scan), memory, processes and total CPU time of its slices |
 | `POST /v1/limits` `{"user","custom","limits":{"cpu_percent","memory_mb","tasks","disk_mb"},"dry_run"}` | set an account's limits (0 = no limit); `custom:false` returns it to the defaults |
 | `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
@@ -395,6 +401,73 @@ exit code and error; in the preview, an upload, its download (same
 SHA-256), compress and extract round-trip. Not exercised here (needs
 root): `--uid` to another account.
 
+### Virtualmin import (step 12)
+
+`--imports` (`--import-dir`, default `STATE/imports/incoming`, must be on
+the same filesystem as the state directory). Each import is a folder in
+`/var/lib/mycpanel/imports/ID/` holding the backup (`source`, mode 0600)
+and `meta.json` (status, analysis, journal, result). One import runs at a
+time (a second gets 409).
+
+**Reading.** Format by magic bytes: gzip, bzip2, zstd (`zstd -dc`), zip,
+tar; GPG-encrypted backups are refused with the command to decrypt them.
+Both Virtualmin layouts: "one file per domain" (the home with the feature
+files in `.backup/DOMAIN_FEATURE`) and the single-file form (feature files
+at the top, each home a nested `DOMAIN_dir.tar`), also a tarball of
+per-domain archives. Names leaving the archive are ignored.
+
+**Analysis** (a dry run; queued, it reads the whole file). From
+`DOMAIN_virtualmin` (key=value): the domain, its Virtualmin user and home,
+whether it is a server, sub-server (`parent`), subdomain (`subdom`) or
+alias (`alias`), PHP mode and listed databases. From `DOMAIN_web`: the
+DocumentRoot (a web directory inside `public_html`), extra ServerAliases
+and custom directives (reported, not carried over). Certificates
+(`_ssl_cert/_key/_ca`) are read for names and expiry. Database dumps
+`DOMAIN_mysql_DB` (SQL) and `DOMAIN_postgres_DB` (pg_dump custom format),
+cron from `DOMAIN_cron`, presence of mail and DNS. A server and its
+sub-servers and subdomains become one new account: the system user is the
+Virtualmin user made valid and unused (never an existing user or a
+reserved name); databases become `USER_OLDNAME` (the old account prefix
+dropped, at most 32 characters, unused). Sites that already exist and
+alias domains are not imported (notes say why; aliases are step 16).
+
+**Apply.** Database dumps are staged; each site is created through the
+normal site manager (the placeholder page removed when files come);
+databases are created and loaded (MySQL: `CREATE DATABASE`/`USE` lines
+dropped; PostgreSQL: role, ownership, grant and `\connect` statements
+dropped and the rest run as the owner in one transaction; custom format
+through `pg_restore --no-owner`; then privileges are granted again). The
+home data is streamed per account into `tar -x` running as the account
+(`runuser`), into `~USER/domains/`: the site's home becomes its folder
+(`public_html` and everything beside it), a sub-server's files come from
+`domains/SUB/` of the parent's home, a subdomain's from
+`public_html/LABEL/`; logs, mail (`homes/`, `Maildir`), Virtualmin's
+`etc/`, `fcgi-bin/`, `.backup` and `.ssh` are left out, as are links
+pointing outside the site, devices and setuid bits. `wp-config.php` and
+`.env` that name an imported database are rewritten in the stream to its
+new name, login and password. Cron jobs are added **disabled** (paths to
+the old home rewritten) so they do not run on both servers during the
+move. Every change is journaled; any failure undoes everything (newest
+first) and the import returns to "analyzed" with the error, ready for
+other choices. A rollback later undoes it from the same journal (the
+account is removed with its last site).
+
+**Panel.** `/admin/import`: upload (limit `FILES_MAX_UPLOAD_MB`) or pick a
+backup from the incoming folder; analysis, preview, apply and rollback run
+as `RunImport` jobs on the backups queue. The admin chooses each
+account's system user and panel owner, and per site whether to import
+it, its PHP version and web directory. A successful apply adds the sites
+and databases to the panel; a rollback removes them. Audit:
+`import.started/applied/apply_failed/rolled_back/rollback_failed/removed`.
+
+Tested with synthetic backups in both layouts against real `tar` (files,
+sub-server and subdomain mapping, unsafe entries, config rewrites, cron,
+failure undo, rollback, choices, conflicts) and with real MySQL and
+PostgreSQL servers (foreign dumps: plain SQL, a failing script, custom
+format); in the dev preview end to end through the wizard (import, the
+site's config reaching the imported database with the new password,
+rollback leaving nothing behind).
+
 ### Resource limits (step 11)
 
 `--limits`. Every hosting account has CPU (100% = one core), memory,
@@ -538,10 +611,11 @@ without root and without touching the real host.
 | 9 (done) | service table on the monitoring page with previewed actions (typed name for critical stops, test output or journal on failure), audit entries; live monitoring over Reverb with a publisher that works only while someone watches, polling fallback | per-unit policies (SSH reload-only, agent never), config test before start/restart/reload, state confirmation, impact preview, auto-allowlisted PHP-FPM and web server units, sandboxed systemd |
 | 10 (done) | Backups page for owners and admins: back up now, list, streamed downloads, restore after a verified check and typed confirmation; admin backup settings: S3 destination (tested on save), schedules, recent runs; separate backups queue | per-site archives (as the owner) plus database dumps, manifest with checksums, local and S3 (SigV4, multipart), retention, verified restore with safety copies and full rollback |
 | 11 (done) | admin "Resource limits" page (defaults and per-account limits with preview, usage, quota status, rescan); usage on "My sites"; audit entries | per-account slices and login-slice drop-ins (CPU, memory, processes), disk quotas with a scan fallback, per-account PHP-FPM masters in the slice (with migration), cron through `systemd-run` in the slice (with migration), dynamic service allowlist |
-| 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
+| 12 (done) | admin "Import from Virtualmin" wizard: upload or incoming folder, analysis, choices (system users, owners, sites, PHP, web directory), preview, apply, rollback; imported sites and databases in the panel; audit entries | backup reader (both layouts, gzip/bzip2/zstd/zip), analysis, journaled apply through the site/database/cron managers with automatic undo, foreign-dump filtering, in-stream config rewrites, rollback |
 | 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |
 | 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80, needs step 13's DNS), uploading an existing certificate |
 | 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
+| 16 | domain aliases (extra names served by a site, e.g. Virtualmin alias domains and ServerAlias entries the import reports) | ServerAlias/server_name entries per site, certificates covering them, import of Virtualmin aliases |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

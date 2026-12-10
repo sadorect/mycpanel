@@ -112,6 +112,19 @@ new #[Title('Import from Virtualmin')] class extends Component {
         }
     }
 
+    /**
+     * Called by the poll while a job runs: when an analysis has just
+     * finished, fill the form (public properties must change in an
+     * action, not while rendering, to reach the page).
+     */
+    public function refreshPlan(): void
+    {
+        $imp = $this->current();
+        if ($imp && $imp->status === 'analyzed' && ! $this->accounts && ! $this->domains) {
+            $this->loadChoices();
+        }
+    }
+
     private function defaultPhp(): string
     {
         try {
@@ -139,7 +152,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
     public function uploadBackup(): void
     {
         abort_unless(Auth::user()->isAdmin(), 403);
-        $this->validate(['backup' => ['required', 'file', 'max:'.(config('mycpanel.files.max_upload_mb') * 1024)]]);
+        $this->validate(['backup' => ['required', 'file', 'max:'.\App\Support\UploadLimit::fileKb()]]);
         $name = preg_replace('/[^A-Za-z0-9._-]/', '_', $this->backup->getClientOriginalName());
         $name = ltrim($name, '._-') ?: 'backup.tar.gz';
         $stream = fopen($this->backup->getRealPath(), 'rb');
@@ -289,9 +302,6 @@ new #[Title('Import from Virtualmin')] class extends Component {
         $analysis = null;
         if ($imp && in_array($imp->status, ['analyzed', 'previewing', 'applying', 'applied', 'rolled_back', 'rollback_failed'], true)) {
             $analysis = $this->meta($imp)['analysis'] ?? null;
-            if ($imp->status === 'analyzed' && ! $this->accounts && $analysis) {
-                $this->loadChoices();
-            }
         }
         $versions = [];
         if ($imp?->status === 'analyzed') {
@@ -310,12 +320,12 @@ new #[Title('Import from Virtualmin')] class extends Component {
             'busy' => $imp?->isBusy() ?? false,
             'owners' => User::orderBy('name')->get(['id', 'name', 'username']),
             'versions' => $versions,
-            'maxUploadMb' => config('mycpanel.files.max_upload_mb'),
+            'maxUploadMb' => \App\Support\UploadLimit::fileMb(),
         ];
     }
 }; ?>
 
-<div class="flex h-full w-full flex-1 flex-col gap-4" @if ($busy) wire:poll.3s @endif>
+<div class="flex h-full w-full flex-1 flex-col gap-4" @if ($busy) wire:poll.3s="refreshPlan" @endif>
     <flux:heading size="xl">{{ __('Import from Virtualmin') }}</flux:heading>
     <flux:text>
         {{ __('Brings sites, their files, databases and cron jobs over from a Virtualmin backup (one file per domain or a single file, .tar.gz/.tar.bz2/.tar.zst/.zip). The backup is analyzed first; nothing changes until you apply, and an applied import can be rolled back.') }}
@@ -328,8 +338,12 @@ new #[Title('Import from Virtualmin')] class extends Component {
     <div class="grid gap-4 md:grid-cols-2">
         <form wire:submit="uploadBackup" class="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
             <div class="font-medium">{{ __('Upload a backup') }}</div>
-            <flux:input type="file" wire:model="backup" :label="__('Backup file (up to :n MB)', ['n' => $maxUploadMb])" />
-            <div wire:loading wire:target="backup" class="text-sm text-zinc-500">{{ __('Uploading…') }}</div>
+            <x-upload-guard>
+                <flux:input type="file" wire:model="backup" :label="__('Backup file (up to :n MB)', ['n' => $maxUploadMb])" />
+            </x-upload-guard>
+            @if (\App\Support\UploadLimit::phpLimitsTooLow())
+                <flux:text size="sm" class="text-amber-700 dark:text-amber-400" data-test="php-limit">{{ \App\Support\UploadLimit::phpNote() }}</flux:text>
+            @endif
             <flux:error name="backup" />
             <flux:button type="submit" variant="primary" size="sm" wire:loading.attr="disabled" wire:target="backup,uploadBackup">{{ __('Upload and analyze') }}</flux:button>
         </form>
@@ -398,7 +412,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
             @if ($imp->error)
                 <flux:callout variant="danger" icon="exclamation-triangle" data-test="import-error">
                     @if ($imp->status === 'analyzed')
-                        <div class="mb-1 font-medium">{{ __('The import failed and everything it had done was undone. Adjust the choices and apply again.') }}</div>
+                        <div class="mb-1 font-medium">{{ __('The import did not go through, and nothing it started was left behind. Adjust the choices and apply again.') }}</div>
                     @endif
                     <pre class="whitespace-pre-wrap text-xs">{{ $imp->error }}</pre>
                 </flux:callout>

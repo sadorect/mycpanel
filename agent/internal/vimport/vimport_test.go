@@ -267,6 +267,9 @@ func TestAnalyzeHomeFormat(t *testing.T) {
 			t.Errorf("missing note %q: %s", want, notes)
 		}
 	}
+	if b := dom(a, "blog.example.com"); b.Files != 1 || dom(a, "sub.example.com").Files != 1 {
+		t.Errorf("files of sites inside the parent's home: %d %d", b.Files, dom(a, "sub.example.com").Files)
+	}
 	if b := dom(a, "blog.example.com"); b.Kind != "sub-server" || b.Parent != "example.com" || !strings.Contains(strings.Join(b.Notes, " "), "domains/blog.example.com") {
 		t.Errorf("blog %+v", b)
 	}

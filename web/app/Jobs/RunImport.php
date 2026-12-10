@@ -67,14 +67,14 @@ class RunImport implements ShouldQueue
     private function preview(AgentClient $agent, VirtualminImport $imp): void
     {
         $c = $imp->choices ?? [];
-        $res = $agent->applyImport($imp->agent_id, $c['accounts'] ?? [], $c['domains'] ?? [], true);
+        $res = $agent->applyImport($imp->agent_id, self::agentAccounts($c), $c['domains'] ?? [], true);
         $imp->forceFill(['status' => 'analyzed', 'action' => null, 'error' => null, 'plan' => $res['steps'] ?? []])->save();
     }
 
     private function apply(AgentClient $agent, VirtualminImport $imp): void
     {
         $c = $imp->choices ?? [];
-        $res = $agent->applyImport($imp->agent_id, $c['accounts'] ?? [], $c['domains'] ?? []);
+        $res = $agent->applyImport($imp->agent_id, self::agentAccounts($c), $c['domains'] ?? []);
         $owners = collect($c['accounts'] ?? [])->pluck('owner_id', 'user');
         $created = ['domains' => [], 'databases' => []];
         DB::transaction(function () use ($res, $owners, &$created) {
@@ -95,6 +95,12 @@ class RunImport implements ShouldQueue
             'sites' => array_column($res['sites'] ?? [], 'domain'),
             'databases' => array_map(fn ($x) => $x['engine'].':'.$x['name'], $res['databases'] ?? []),
         ], actor: $imp->user);
+    }
+
+    /** The agent's part of the account choices (the owner is the panel's business). */
+    private static function agentAccounts(array $choices): array
+    {
+        return array_map(fn ($a) => ['virtualmin_user' => $a['virtualmin_user'], 'user' => $a['user']], $choices['accounts'] ?? []);
     }
 
     private function rollback(AgentClient $agent, VirtualminImport $imp): void

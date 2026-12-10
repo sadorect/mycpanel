@@ -12,6 +12,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -85,7 +86,8 @@ class VirtualminImportTest extends TestCase
             ->set('accounts.0.user', 'shop')->set('domains.0.php', '')
             ->call('preview')->assertHasNoErrors()->assertSee('create the site example.com with the new account shop');
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/v1/imports/apply') && $r['dry_run'] === true && $r['accounts'][0]['user'] === 'shop'
-            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '']);
+            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '']
+            && $r['accounts'] === [['virtualmin_user' => 'example', 'user' => 'shop']]); // the agent refuses unknown fields
 
         $page->call('apply')->assertHasNoErrors()->assertSee('wp-config.php')->assertSee('123 files copied');
         $imp->refresh();
@@ -114,7 +116,7 @@ class VirtualminImportTest extends TestCase
         $page = Livewire::actingAs($admin)->test('pages::admin.import')->call('adopt', 'big.tar.zst');
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/v1/imports/adopt') && $r['name'] === 'big.tar.zst');
 
-        $page->call('apply')->assertSee('everything it had done was undone')->assertSee('SQL error');
+        $page->call('apply')->assertSee('nothing it started was left behind')->assertSee('SQL error');
         $imp = VirtualminImport::sole();
         $this->assertSame('analyzed', $imp->status);
         $this->assertSame(0, Domain::count());
@@ -126,6 +128,20 @@ class VirtualminImportTest extends TestCase
         $page->set('domains.0.import', true)->call('apply')->assertHasErrors('domains.0.import');
 
         $page->set('domains.0.import', false)->set('domains.1.import', false)->call('apply')->assertHasErrors('domains');
+    }
+
+    public function test_the_plan_appears_when_a_queued_analysis_finishes(): void
+    {
+        $this->fakeAgent();
+        Queue::fake();
+        $admin = User::factory()->admin()->create();
+        $page = Livewire::actingAs($admin)->test('pages::admin.import')->call('adopt', 'big.tar.zst')
+            ->assertSee('Reading the whole backup')->assertSet('accounts', []);
+        // the worker finishes the analysis meanwhile
+        $this->state['status'] = 'analyzed';
+        VirtualminImport::sole()->forceFill(['status' => 'analyzed', 'action' => null])->save();
+        $page->call('refreshPlan')->assertSet('accounts.0.user', 'example')->assertSet('domains.1.domain', 'example.com')
+            ->assertSee('Preview the steps');
     }
 
     public function test_only_admins(): void

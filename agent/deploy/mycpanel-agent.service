@@ -16,7 +16,12 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --cron \
   --limits \
   --files \
-  --backups
+  --backups \
+  --imports
+# --imports: Virtualmin import. Backups are kept in
+# /var/lib/mycpanel/imports/ID until removed in the panel; bigger ones can
+# be copied (as root) to /var/lib/mycpanel/imports/incoming. Files are
+# unpacked as each account (runuser).
 # --files: the web file manager. Each operation runs this binary as the
 # account (systemd-run --uid, in its slice, so its permissions, quota and
 # limits apply), resolving every path inside its home as the SFTP jail does.
