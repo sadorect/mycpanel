@@ -21,6 +21,9 @@ type Users interface {
 	Create(name, home string) error
 	Delete(name string, removeHome bool) error
 	Chown(path, name string) error
+	// ChownRoot makes path owned by root with name's group, mode 0751: the
+	// layout sshd requires for a chroot (SFTP jail).
+	ChownRoot(path, name string) error
 }
 
 type SystemUsers struct{ Run execx.Runner }
@@ -48,6 +51,10 @@ func (s SystemUsers) Delete(name string, removeHome bool) error {
 	args := []string{}
 	if removeHome {
 		args = append(args, "--remove")
+		// an SFTP-jailed home is root-owned; hand it back so userdel removes it
+		if u, err := user.Lookup(name); err == nil {
+			s.Chown(u.HomeDir, name)
+		}
 	}
 	_, err := s.Run(ctx, "userdel", append(args, "--", name)...)
 	return err
@@ -62,6 +69,18 @@ func (s SystemUsers) Chown(path, name string) error {
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(u.Gid)
 	return os.Lchown(path, uid, gid)
+}
+
+func (s SystemUsers) ChownRoot(path, name string) error {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return err
+	}
+	gid, _ := strconv.Atoi(u.Gid)
+	if err := os.Lchown(path, 0, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o751)
 }
 
 // SandboxUsers simulates accounts for --sandbox mode and tests.
@@ -128,3 +147,6 @@ func (s *SandboxUsers) Delete(name string, removeHome bool) error {
 }
 
 func (s *SandboxUsers) Chown(string, string) error { return nil }
+
+// ChownRoot only sets the mode: changing the owner needs root.
+func (s *SandboxUsers) ChownRoot(path, _ string) error { return os.Chmod(path, 0o751) }

@@ -11,7 +11,12 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --webserver nginx \
   --web-group www-data \
   --databases mysql,postgresql \
-  --acme-email admin@example.com
+  --acme-email admin@example.com \
+  --sftp
+# --sftp: jailed SFTP for site owners via /etc/ssh/sshd_config.d (OpenSSH
+# 8.2+, whose sshd_config must Include that directory, as Debian/Ubuntu do).
+# Add --sftp-passwords=false for key-only logins, --ssh-service sshd on
+# distributions whose unit is sshd.service.
 # --acme-email enables HTTPS (Let's Encrypt). Port 80 must be reachable from
 # the internet for HTTP-01 challenges. Trial runs: add
 #   --acme-directory https://acme-staging-v02.api.letsencrypt.org/directory

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/certs"
@@ -32,8 +33,10 @@ type Manager struct {
 	// UserInUse lists other resources (e.g. databases) still owned by a
 	// system user; the account is kept while it returns anything.
 	UserInUse func(user string) ([]string, error)
-	Users     Users
-	Run       execx.Runner
+	// UserRemoved cleans up after an account is deleted (e.g. its SFTP keys).
+	UserRemoved func(user string) error
+	Users       Users
+	Run         execx.Runner
 	// Certs is nil when HTTPS is not configured.
 	Certs CertIssuer
 	// Resolve looks up a host name (net.LookupHost if nil); used to check
@@ -474,8 +477,18 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 	idxName, idxBody := placeholder(spec.Domain, spec.PHP)
 	steps = append(steps,
 		mutate.Step{
-			Desc: "allow the web server to traverse " + home + " (mode 0711)",
-			Do:   func() error { return os.Chmod(home, 0o711) },
+			Desc: "allow the web server to traverse " + home,
+			Do: func() error {
+				fi, err := os.Stat(home)
+				if err != nil {
+					return err
+				}
+				// an SFTP-jailed home (root-owned) keeps 0751; otherwise 0711
+				if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == 0 {
+					return os.Chmod(home, 0o751)
+				}
+				return os.Chmod(home, fi.Mode().Perm()&0o700|0o011)
+			},
 		},
 		mutate.Step{
 			Desc: "create " + docRoot + " and " + logDir + " with a placeholder " + idxName,
@@ -756,7 +769,15 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 			// Irreversible, so it runs last, after everything else has succeeded.
 			steps = append(steps, mutate.Step{
 				Desc: fmt.Sprintf("delete system user %s and its home directory (irreversible)", rec.User),
-				Do:   func() error { return m.Users.Delete(rec.User, true) },
+				Do: func() error {
+					if err := m.Users.Delete(rec.User, true); err != nil {
+						return err
+					}
+					if m.UserRemoved != nil {
+						return m.UserRemoved(rec.User)
+					}
+					return nil
+				},
 			})
 		}
 	}

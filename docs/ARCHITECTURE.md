@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.6.0: monitoring, processes, logs, domain management, per-owner PHP-FPM, MySQL/MariaDB + PostgreSQL databases and HTTPS with automatic renewal. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.7.0: monitoring, processes, logs, domain management, per-owner PHP-FPM, MySQL/MariaDB + PostgreSQL databases, HTTPS with automatic renewal and jailed SFTP for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -52,6 +52,10 @@ and will be retired once auth and files are ported.
 | `POST /v1/domains` `{"domain","user","php","web_dir","dry_run"}` | create a site: system user (no shell), docroot, optional PHP-FPM pool, log rotation, vhost, config tests, reloads. `php` is `""` (static) or an installed version; `web_dir` is a folder inside `public_html` such as `public` (Laravel). Dry run returns the plan, rendered vhost and pool. Repeating a satisfied request returns `unchanged` |
 | `POST /v1/domains/update` `{"domain","php","web_dir","dry_run"}` | change a live site's PHP version (or turn PHP on/off) and web directory; the full desired state is sent. Rolled back as a whole if any test fails, so the site stays up on its old settings |
 | `POST /v1/domains/https` `{"domain","enable","hsts","www","dry_run"}` | enable/disable HTTPS: DNS preflight, challenge alias, ACME HTTP-01 certificate, HTTPS vhost, test, reload; rolled back as a whole on failure. `GET /v1/domains` includes each site's `https` state and installed `cert` (names, issuer, expiry, renewal error) |
+| `GET /v1/sftp` | hosting accounts with SFTP state, password set or not, key fingerprints; whether password logins are allowed |
+| `POST /v1/sftp/enable` / `disable` `{"user","dry_run"}` | grant (group membership, sshd drop-in tested before reload, chroot-ready home) or revoke (and end open sessions) |
+| `POST /v1/sftp/password` `{"user"}` | generate and set a login password (via `chpasswd` stdin), returned once; never audited |
+| `POST /v1/sftp/keys` `{"user","add":[lines],"remove":[fingerprints]}` | validated public keys; options such as `command=` refused |
 | `GET /v1/php` | installed PHP-FPM versions (`/etc/php/X.Y/fpm`), oldest first |
 | `GET /v1/databases/engines` | configured database servers, their versions, or why they do not answer |
 | `GET /v1/databases` | managed databases with owner and current size (approximate for InnoDB) |
@@ -172,6 +176,41 @@ renewal loop replaced the certificate on its own → deletion removed it.
 Not yet exercised against Let's Encrypt itself: do a first run with
 `--acme-directory` set to Let's Encrypt staging.
 
+### SFTP for owners (step 7)
+
+- One sshd drop-in, `/etc/ssh/sshd_config.d/mycpanel-sftp.conf`, with a
+  `Match Group mycpanel-sftp` block: `ChrootDirectory %h`,
+  `ForceCommand internal-sftp -u 0022`, no tty, forwarding, X11, tunnels or
+  agent. Membership is the switch, so enabling an account never edits sshd
+  config again. The drop-in is tested with `sshd -t` before a reload; a
+  failed test restores the previous file and sshd is never reloaded
+  (a broken sshd config could lock the administrator out). A drop-in not
+  written by mycpanel is never overwritten.
+- `sshd -T` against an Ubuntu-style main config (the `Include` comes first)
+  shows the settings apply to members only and leave root and other users
+  untouched: tested with the real sshd in `internal/sftp`.
+- **Chroot layout**: sshd requires the jail to be root-owned and not
+  writable by others, so the home becomes `root:<user>` 0751. Everything
+  inside (`domains/`, `logs/`, `tmp/`) stays the owner's, so uploads go into
+  `/domains/<domain>/...`. `userdel --remove` gets the home handed back
+  first.
+- **Keys** live in root-owned `/etc/ssh/mycpanel-keys/<user>` (not in the
+  home, which the owner could otherwise edit to add options): only
+  `type base64 [comment]` lines; no DSA, RSA of at least 2048 bits, at most
+  20 keys, fingerprints as `ssh-keygen -l`.
+- **Passwords** (optional, `--sftp-passwords`): generated, piped to
+  `chpasswd`, shown once, owner must have recently confirmed their panel
+  password. The `!` lock that `useradd` leaves is replaced by `*` so key
+  logins work even with `UsePAM no`.
+- Disabling ends open sessions (`loginctl terminate-user`) and keeps keys
+  and password so access can be restored; deleting the account deletes its
+  key file.
+
+Verified: unit tests, real `sshd -t`/`sshd -T` evaluation of the drop-in,
+and the API flow in sandbox mode (which runs the real `sshd -t` against a
+sandbox `sshd_config`). **Not exercised here**: an actual login into the
+jail, which needs root and real accounts; try it on a test server first.
+
 ### What a database gets (step 5)
 
 - **One database, one login of the same name**, named `<system user>_<name>`
@@ -225,7 +264,7 @@ without root and without touching the real host.
 | 4b (done) | PHP version (default newest) and web directory on create; Settings dialog to switch PHP version / turn PHP on or off with its own preview; `UpdateDomain` job | per-owner PHP-FPM pools, update operation, gzip/caching/dotfile rules, log rotation, backup pruning. See "What a site gets" |
 | 5 (done) | databases page: preview then create, password shown once, reset (with password confirmation), delete with typed confirmation (queued dump + drop), sizes; "My sites" lists own databases with connection details and self-service password reset | MySQL/MariaDB and PostgreSQL engines, scoped grants, connection caps, SCRAM verifiers, dump before drop, ownership records, account-deletion guard. **One login per database**: extra logins or read-only users per database are part of step 8 |
 | 6 (done) | HTTPS dialog with preview (redirect, www, HSTS with a warning), queued `ConfigureHttps` job, certificate badge (days left, renewal errors) on domains and "My sites", hourly sync + attention audit | ACME client, challenge webroot alias in every vhost, DNS preflight, TLS/HTTP2/HSTS vhosts, rollback, renewal loop, certificate cleanup on delete, `mycpanel-devca` for local HTTPS. **Not covered**: DNS-01 (wildcards), uploading your own certificate: see step 14 |
-| 7 | file access for owners | SFTP chroot per system user (OpenSSH `Match User`, internal-sftp) with keys or password, so owners can deploy; web file manager port reuses the same scoping |
+| 7 (done) | admin "SFTP access" page (enable/disable with preview); "My sites": connection command, add/remove keys, set password shown once (with password confirmation); audit entries | `Match Group` drop-in tested before reload, chroot-ready homes, root-owned key files with validation, `chpasswd` via stdin, session termination on disable, key cleanup on account deletion |
 | 8 | per-site PHP settings and extra database logins | additional/read-only logins per database, remote access by IP allowlist; `memory_limit`, `upload_max_filesize`/`post_max_size` (kept in step with `client_max_body_size`), `max_execution_time`, per-pool `max_children` override; installed extensions list; per-owner cron jobs |
 | 9 | service control and live updates | start/stop/restart with a per-unit allowlist (never `ssh` or the agent) and dry run; Reverb/SSE push instead of polling |
 | 10 | backups and restore | per-site files + databases to local/S3, schedules, retention, restore with dry run |
@@ -233,6 +272,7 @@ without root and without touching the real host.
 | 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
 | 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |
 | 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80, needs step 13's DNS), uploading an existing certificate |
+| 15 | web file manager | browse/upload/edit files in the browser, scoped to the owner's home exactly as the SFTP jail is |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

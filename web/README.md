@@ -44,6 +44,10 @@ Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in produc
 
 **HTTPS** on a live site (in `/admin/domains`) previews and then queues a `ConfigureHttps` job: the agent checks DNS, gets a Let's Encrypt certificate and switches the site to HTTPS with HTTP redirecting. HSTS is opt-in. The agent renews certificates itself; run the scheduler (`php8.5 artisan schedule:work`, or `schedule:run` from cron every minute) so the hourly `mycpanel:sync-certificates` shows expiry and renewal problems on the domains page and "My sites".
 
+## SFTP
+
+Admins turn SFTP on per hosting account in **SFTP access** (the agent must run with `--sftp`). Owners then see the `sftp` command on **My sites**, add their public keys and, if password logins are allowed, set a password (shown once, after confirming their panel password). Set `SFTP_HOST`/`SFTP_PORT` if the server is reached by a different name than `APP_URL`.
+
 ## Databases
 
 `/admin/databases`: pick a server (only configured and reachable ones are offered), a hosting account (the system user of an active site) and a name; the database and its login are both called `<account>_<name>`. **Preview**, then **Create**: the generated password is shown once and stored nowhere, not even in Laravel. **Reset password** (admins, and owners on `/sites` for their own databases) asks for the account password if it was not confirmed recently. **Delete** asks for the name to be typed; a `DeleteDatabase` job (needs the queue worker) dumps the database on the server first, then drops it.

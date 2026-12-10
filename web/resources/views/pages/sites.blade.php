@@ -6,6 +6,8 @@ use App\Models\Domain;
 use App\Models\HostedDatabase;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
+use App\Audit\AuditLogger;
+use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Livewire\Attributes\Title;
@@ -23,6 +25,85 @@ new #[Title('My sites')] class extends Component {
         return $this->resetPasswordFor($db, route('sites'));
     }
 
+    public array $newKey = [];
+
+    /** @var array{user: string, password: string}|null shown once */
+    public ?array $sftpRevealed = null;
+
+    public ?string $sftpError = null;
+
+    /** System accounts of this owner's sites. */
+    private function ownAccount(string $user): string
+    {
+        abort_unless(Domain::where('owner_id', Auth::id())->where('system_user', $user)->exists(), 403);
+
+        return $user;
+    }
+
+    public function addKey(string $user): void
+    {
+        $user = $this->ownAccount($user);
+        $line = trim($this->newKey[$user] ?? '');
+        $this->validate(["newKey.$user" => 'required|string|max:16384'], [], ["newKey.$user" => __('public key')]);
+        try {
+            $res = app(AgentClient::class)->updateSftpKeys($user, add: [$line]);
+        } catch (AgentException $e) {
+            report($e);
+            $this->addError("newKey.$user", $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.'));
+
+            return;
+        }
+        $added = collect($res['keys'] ?? [])->last();
+        AuditLogger::record('sftp.key_added', Auth::user(), ['user' => $user, 'fingerprint' => $added['fingerprint'] ?? null]);
+        $this->newKey[$user] = '';
+        Flux::toast(variant: 'success', text: __('Key added.'));
+    }
+
+    public function removeKey(string $user, string $fingerprint): void
+    {
+        $user = $this->ownAccount($user);
+        try {
+            app(AgentClient::class)->updateSftpKeys($user, remove: [$fingerprint]);
+        } catch (AgentException $e) {
+            report($e);
+            Flux::toast(variant: 'danger', text: $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.'));
+
+            return;
+        }
+        AuditLogger::record('sftp.key_removed', Auth::user(), ['user' => $user, 'fingerprint' => $fingerprint]);
+        Flux::toast(variant: 'success', text: __('Key removed.'));
+    }
+
+    /** A new SFTP password, shown once; needs a recently confirmed account password. */
+    public function resetSftpPassword(string $user): mixed
+    {
+        $user = $this->ownAccount($user);
+        if (! $this->passwordRecentlyConfirmed()) {
+            session()->put('url.intended', route('sites'));
+
+            return $this->redirectRoute('password.confirm');
+        }
+        try {
+            $res = app(AgentClient::class)->resetSftpPassword($user);
+        } catch (AgentException $e) {
+            report($e);
+            Flux::toast(variant: 'danger', text: __('Password not changed: :e', ['e' => $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.')]));
+
+            return null;
+        }
+        AuditLogger::record('sftp.password_reset', Auth::user(), ['user' => $user]);
+        $this->sftpRevealed = ['user' => $user, 'password' => $res['password']];
+        Flux::modal('sftp-password')->show();
+
+        return null;
+    }
+
+    public function forgetSftpPassword(): void
+    {
+        $this->sftpRevealed = null;
+        Flux::modal('sftp-password')->close();
+    }
+
     public function with(): array
     {
         $databases = HostedDatabase::where('owner_id', Auth::id())->orderBy('name')->get();
@@ -36,8 +117,26 @@ new #[Title('My sites')] class extends Component {
             }
         });
 
+        $sites = Domain::where('owner_id', Auth::id())->orderBy('domain')->get();
+        $sftp = [];
+        $sftpPasswords = false;
+        if ($sites->isNotEmpty()) {
+            try {
+                $data = app(AgentClient::class)->sftpAccounts();
+                $mine = $sites->pluck('system_user')->unique()->all();
+                $sftp = collect($data['accounts'] ?? [])->filter(fn ($a) => in_array($a['user'], $mine, true) && $a['enabled'])->values()->all();
+                $sftpPasswords = $data['passwords_allowed'] ?? false;
+            } catch (AgentException $e) {
+                if ($e->getCode() !== 503) {
+                    report($e);
+                }
+            }
+        }
+
         return [
-            'sites' => Domain::where('owner_id', Auth::id())->orderBy('domain')->get(),
+            'sites' => $sites,
+            'sftp' => $sftp,
+            'sftpPasswords' => $sftpPasswords,
             'databases' => $databases,
             'sizes' => $sizes,
         ];
@@ -85,6 +184,52 @@ new #[Title('My sites')] class extends Component {
             </div>
         @endforeach
     @endif
+
+    @if ($sftp)
+        <flux:heading size="lg" class="mt-4">{{ __('SFTP (file upload)') }}</flux:heading>
+        @foreach ($sftp as $acct)
+            <div class="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="sftp">
+                <flux:text size="sm" class="font-mono">
+                    {{ __('sftp -P :port :user@:host', ['port' => config('mycpanel.sftp.port'), 'user' => $acct['user'], 'host' => config('mycpanel.sftp.host')]) }}
+                </flux:text>
+                <flux:text size="sm">
+                    {{ __('You see your home directory as /; site files are in /domains/<domain>/. Upload into those folders (the top level itself is read-only).') }}
+                </flux:text>
+                <div>
+                    <flux:text size="sm" class="font-medium">{{ __('SSH keys') }}</flux:text>
+                    @forelse ($acct['keys'] as $key)
+                        <div class="flex items-center justify-between gap-2 text-sm">
+                            <span class="font-mono text-xs">{{ $key['type'] }} {{ $key['fingerprint'] }} <span class="text-zinc-500">{{ $key['comment'] ?? '' }}</span></span>
+                            <flux:button size="xs" variant="ghost" wire:click="removeKey('{{ $acct['user'] }}', '{{ $key['fingerprint'] }}')" wire:confirm="{{ __('Remove this key?') }}">{{ __('Remove') }}</flux:button>
+                        </div>
+                    @empty
+                        <flux:text size="sm">{{ __('No keys yet.') }}</flux:text>
+                    @endforelse
+                    <form wire:submit="addKey('{{ $acct['user'] }}')" class="mt-2 flex items-end gap-2">
+                        <flux:input wire:model="newKey.{{ $acct['user'] }}" class="font-mono" :placeholder="__('ssh-ed25519 AAAA... you@laptop')" :label="__('Add a public key (the .pub file)')" />
+                        <flux:button type="submit">{{ __('Add') }}</flux:button>
+                    </form>
+                </div>
+                @if ($sftpPasswords)
+                    <div class="flex items-center gap-2">
+                        <flux:text size="sm">{{ $acct['password_set'] ? __('A password is set.') : __('No password set.') }}</flux:text>
+                        <flux:button size="sm" wire:click="resetSftpPassword('{{ $acct['user'] }}')">{{ $acct['password_set'] ? __('Reset password') : __('Set password') }}</flux:button>
+                    </div>
+                @endif
+            </div>
+        @endforeach
+    @endif
+
+    <flux:modal name="sftp-password" class="max-w-lg" :dismissible="false" :closable="false">
+        @if ($sftpRevealed)
+            <div class="space-y-4" data-test="sftp-password">
+                <flux:heading size="lg">{{ __('SFTP password for :u', ['u' => $sftpRevealed['user']]) }}</flux:heading>
+                <flux:callout variant="warning" icon="key">{{ __('Copy it now. It is not stored anywhere and cannot be shown again; you can only reset it.') }}</flux:callout>
+                <flux:input :value="$sftpRevealed['password']" readonly copyable class="font-mono" :label="__('Password')" />
+                <div class="flex justify-end"><flux:button variant="primary" wire:click="forgetSftpPassword">{{ __('I have saved it') }}</flux:button></div>
+            </div>
+        @endif
+    </flux:modal>
 
     <x-db-password-modal :revealed="$revealed" />
 </div>

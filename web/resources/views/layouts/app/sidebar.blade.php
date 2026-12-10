@@ -28,6 +28,9 @@
                         <flux:sidebar.item icon="circle-stack" :href="route('admin.databases')" :current="request()->routeIs('admin.databases')" wire:navigate>
                             {{ __('Databases') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="folder-arrow-down" :href="route('admin.sftp')" :current="request()->routeIs('admin.sftp')" wire:navigate>
+                            {{ __('SFTP access') }}
+                        </flux:sidebar.item>
                         <flux:sidebar.item icon="users" :href="route('admin.users')" :current="request()->routeIs('admin.users')" wire:navigate>
                             {{ __('Users') }}
                         </flux:sidebar.item>

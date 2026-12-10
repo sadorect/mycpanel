@@ -22,10 +22,11 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
+	"github.com/sadorect/mycpanel/agent/internal/sftp"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.6.0"
+const Version = "0.7.0"
 
 type ctxKey struct{}
 
@@ -36,6 +37,8 @@ type Server struct {
 	Domains *domains.Manager
 	// Databases is nil when database management is disabled.
 	Databases *databases.Manager
+	// SFTP is nil when SFTP management is disabled.
+	SFTP *sftp.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -178,6 +181,52 @@ func (s *Server) Handler() http.Handler {
 		}
 		res, err := s.Domains.SetHTTPS(spec)
 		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/sftp", s.op("sftp.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if s.SFTP == nil {
+			return nil, nil, errNotConfigured
+		}
+		l, err := s.SFTP.List()
+		return nil, map[string]any{"passwords_allowed": s.SFTP.Passwords, "accounts": l}, err
+	}))
+	for _, route := range []struct {
+		path string
+		fn   func(sftp.Spec) (*sftp.Result, error)
+	}{{"enable", func(sp sftp.Spec) (*sftp.Result, error) { return s.SFTP.Enable(sp) }}, {"disable", func(sp sftp.Spec) (*sftp.Result, error) { return s.SFTP.Disable(sp) }}} {
+		route := route
+		mux.HandleFunc("/v1/sftp/"+route.path, s.opFor(http.MethodPost, "sftp."+route.path, func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			var spec sftp.Spec
+			if err := decodeJSON(w, r, &spec); err != nil {
+				return nil, nil, err
+			}
+			if s.SFTP == nil {
+				return spec, nil, errNotConfigured
+			}
+			res, err := route.fn(spec)
+			return spec, res, err
+		}))
+	}
+	mux.HandleFunc("/v1/sftp/password", s.opFor(http.MethodPost, "sftp.password", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec sftp.PasswordSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.SFTP == nil {
+			return spec.Redacted(), nil, errNotConfigured
+		}
+		res, err := s.SFTP.SetPassword(spec)
+		return spec.Redacted(), res, err
+	}))
+	mux.HandleFunc("/v1/sftp/keys", s.opFor(http.MethodPost, "sftp.keys", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec sftp.KeysSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.SFTP == nil {
+			return map[string]any{"user": spec.User}, nil, errNotConfigured
+		}
+		res, err := s.SFTP.SetKeys(spec)
+		return map[string]any{"user": spec.User, "added": len(spec.Add), "removed": spec.Remove}, res, err
 	}))
 	mux.HandleFunc("/v1/php", s.op("php.versions", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		if s.Domains == nil {

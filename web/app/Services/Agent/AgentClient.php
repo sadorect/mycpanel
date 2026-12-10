@@ -84,6 +84,29 @@ class AgentClient
         return $this->post('/v1/domains/update', ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]);
     }
 
+    /** @return array{passwords_allowed: bool, accounts: list<array{user: string, enabled: bool, password_set: bool, keys: list<array>}>} */
+    public function sftpAccounts(): array
+    {
+        return $this->get('/v1/sftp');
+    }
+
+    public function setSftpAccess(string $user, bool $enable, bool $dryRun = false): array
+    {
+        return $this->post('/v1/sftp/'.($enable ? 'enable' : 'disable'), ['user' => $user, 'dry_run' => $dryRun], 60);
+    }
+
+    /** Generates and sets a new SFTP login password; returned once. */
+    public function resetSftpPassword(string $user): array
+    {
+        return $this->post('/v1/sftp/password', ['user' => $user], 30);
+    }
+
+    /** @param list<string> $add public key lines  @param list<string> $remove fingerprints */
+    public function updateSftpKeys(string $user, array $add = [], array $remove = []): array
+    {
+        return $this->post('/v1/sftp/keys', ['user' => $user, 'add' => $add, 'remove' => $remove], 30);
+    }
+
     /** Enable/disable HTTPS (Let's Encrypt) for a site; issuing can take a minute. */
     public function setHttps(string $domain, bool $enable, bool $hsts = false, bool $www = true, bool $dryRun = false): array
     {

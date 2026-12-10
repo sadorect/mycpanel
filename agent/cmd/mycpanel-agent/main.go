@@ -25,6 +25,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/server"
 	"github.com/sadorect/mycpanel/agent/internal/services"
+	"github.com/sadorect/mycpanel/agent/internal/sftp"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
@@ -48,6 +49,10 @@ func main() {
 	pgSuper := flag.String("pg-superuser", "postgres", "PostgreSQL superuser role the agent acts as")
 	pgRunAs := flag.String("pg-runas", "postgres", "OS user to run psql/pg_dump as for peer authentication (empty: run as the agent's own user)")
 	dbMaxConn := flag.Int("db-max-connections", 30, "per-database-login cap on concurrent connections")
+	sftpOn := flag.Bool("sftp", false, "enable SFTP access for site owners (chrooted to their home; needs --webserver)")
+	sftpGroup := flag.String("sftp-group", "mycpanel-sftp", "system group whose members get jailed SFTP access")
+	sftpPasswords := flag.Bool("sftp-passwords", true, "allow password logins for SFTP users (keys always work)")
+	sshService := flag.String("ssh-service", "ssh", "systemd unit of the SSH server (ssh on Debian/Ubuntu, sshd elsewhere)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -234,6 +239,56 @@ func main() {
 		}
 		s.Databases = dm
 		s.Domains.UserInUse = dm.OwnedBy
+	}
+
+	if *sftpOn {
+		if s.Domains == nil {
+			log.Fatal("--sftp needs --webserver: SFTP accounts are the system users of mycpanel sites")
+		}
+		etc := "/etc"
+		var run execx.Runner = execx.Exec
+		var runIn execx.RunnerIn = execx.ExecIn
+		testCmd := []string{"sshd", "-t"}
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			etc = filepath.Join(root, "etc")
+			acc := &sandboxAccounts{file: filepath.Join(root, "accounts.json")}
+			testCmd = sandboxSSHD(etc)
+			run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == testCmd[0] {
+					return execx.Exec(ctx, name, args...)
+				}
+				if out, ok, err := acc.handle(name, args); ok {
+					log.Printf("sandbox: simulated %s %s", name, strings.Join(args, " "))
+					return out, err
+				}
+				return simulated(ctx, name, args...)
+			}
+			runIn = sandboxRunIn(acc)
+		} else if _, err := os.Stat("/etc/ssh/sshd_config.d"); err != nil {
+			log.Fatalf("--sftp: /etc/ssh/sshd_config.d: %v (needs OpenSSH 8.2+ with an Include of sshd_config.d)", err)
+		}
+		dm := s.Domains
+		s.SFTP = &sftp.Manager{
+			Group: *sftpGroup, Service: *sshService, TestCmd: testCmd, Passwords: *sftpPasswords,
+			DropIn:  filepath.Join(etc, "ssh", "sshd_config.d", "mycpanel-sftp.conf"),
+			KeysDir: filepath.Join(etc, "ssh", "mycpanel-keys"), HomeBase: dm.HomeBase,
+			Run: run, RunIn: runIn, Users: dm.Users,
+			Accounts: func() ([]string, error) {
+				recs, err := dm.List()
+				seen := map[string]bool{}
+				var out []string
+				for _, r := range recs {
+					if !seen[r.User] {
+						seen[r.User] = true
+						out = append(out, r.User)
+					}
+				}
+				return out, err
+			},
+		}
+		dm.UserRemoved = s.SFTP.Forget
+		log.Printf("SFTP enabled for members of %s", *sftpGroup)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

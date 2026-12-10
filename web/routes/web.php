@@ -23,6 +23,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/audit', 'pages::admin.audit')->name('admin.audit');
         Route::livewire('admin/domains', 'pages::admin.domains')->name('admin.domains');
         Route::livewire('admin/databases', 'pages::admin.databases')->name('admin.databases');
+        Route::livewire('admin/sftp', 'pages::admin.sftp')->name('admin.sftp');
     });
 });
 
