@@ -25,6 +25,9 @@
                         <flux:sidebar.item icon="server-stack" :href="route('admin.domains')" :current="request()->routeIs('admin.domains')" wire:navigate>
                             {{ __('Domains') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="circle-stack" :href="route('admin.databases')" :current="request()->routeIs('admin.databases')" wire:navigate>
+                            {{ __('Databases') }}
+                        </flux:sidebar.item>
                         <flux:sidebar.item icon="users" :href="route('admin.users')" :current="request()->routeIs('admin.users')" wire:navigate>
                             {{ __('Users') }}
                         </flux:sidebar.item>

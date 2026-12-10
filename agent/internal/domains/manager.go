@@ -28,9 +28,12 @@ type Manager struct {
 	BackupDir string // normally /var/lib/mycpanel/backups
 	// LogrotateDir is normally /etc/logrotate.d; empty disables log rotation config.
 	LogrotateDir string
-	Users        Users
-	Run          execx.Runner
-	Now          func() time.Time
+	// UserInUse lists other resources (e.g. databases) still owned by a
+	// system user; the account is kept while it returns anything.
+	UserInUse func(user string) ([]string, error)
+	Users     Users
+	Run       execx.Runner
+	Now       func() time.Time
 
 	mu sync.Mutex // one mutation at a time
 }
@@ -712,6 +715,7 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 			res.Notes = append(res.Notes, fmt.Sprintf("system user %q was not created by mycpanel; kept", rec.User))
 		case other != nil:
 			res.Notes = append(res.Notes, fmt.Sprintf("system user %q is still used by %s; kept", rec.User, other.Domain))
+		case m.usedElsewhere(rec.User, res):
 		default:
 			// Irreversible, so it runs last, after everything else has succeeded.
 			steps = append(steps, mutate.Step{
@@ -733,6 +737,24 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 	}
 	res.Status = "deleted"
 	return res, nil
+}
+
+// usedElsewhere adds a note and reports true if the account still owns
+// resources outside the domains package (an error also keeps the account).
+func (m *Manager) usedElsewhere(user string, res *Result) bool {
+	if m.UserInUse == nil {
+		return false
+	}
+	used, err := m.UserInUse(user)
+	if err != nil {
+		res.Notes = append(res.Notes, fmt.Sprintf("could not check what else system user %q owns (%v); kept", user, err))
+		return true
+	}
+	if len(used) > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("system user %q still owns %s; kept (delete those first)", user, strings.Join(used, ", ")))
+		return true
+	}
+	return false
 }
 
 func (m *Manager) saveRecord(r Record) error {

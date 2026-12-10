@@ -9,7 +9,11 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --socket-gid WEB_GROUP_GID \
   --allowed-uids 0,WEB_USER_UID \
   --webserver nginx \
-  --web-group www-data
+  --web-group www-data \
+  --databases mysql,postgresql
+# --databases: list only the servers installed. The agent connects as MySQL
+# root via socket auth and runs psql/pg_dump as "postgres" (runuser), so no
+# database credentials are stored. Dumps go to the StateDirectory.
 RuntimeDirectory=mycpanel
 RuntimeDirectoryMode=0750
 LogsDirectory=mycpanel

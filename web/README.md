@@ -40,6 +40,10 @@ AGENT_SOCKET=/tmp/a.sock php8.5 artisan serve            # agent running separat
 
 Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in production). Agent 4xx answers (invalid, conflict, config rejected) fail the job immediately with the reason shown on the page; agent downtime is retried. One system account never holds two owners' sites.
 
+## Databases
+
+`/admin/databases`: pick a server (only configured and reachable ones are offered), a hosting account (the system user of an active site) and a name; the database and its login are both called `<account>_<name>`. **Preview**, then **Create**: the generated password is shown once and stored nowhere, not even in Laravel. **Reset password** (admins, and owners on `/sites` for their own databases) asks for the account password if it was not confirmed recently. **Delete** asks for the name to be typed; a `DeleteDatabase` job (needs the queue worker) dumps the database on the server first, then drops it.
+
 ## Audit log
 
 Append-only `audit_logs` table, viewable at `/admin/audit` (search by email/IP/detail, category, date range; "View activity" from the users page).

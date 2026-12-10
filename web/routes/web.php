@@ -22,6 +22,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('admin/logs/{unit}/download', LogDownloadController::class)->name('admin.logs.download');
         Route::livewire('admin/audit', 'pages::admin.audit')->name('admin.audit');
         Route::livewire('admin/domains', 'pages::admin.domains')->name('admin.domains');
+        Route::livewire('admin/databases', 'pages::admin.databases')->name('admin.databases');
     });
 });
 

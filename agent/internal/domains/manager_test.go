@@ -361,3 +361,19 @@ func TestReusedUserIsRemovedWhicheverSiteIsDeletedLast(t *testing.T) {
 		t.Fatal("mycpanel-created user must be removed with the last site, in either order")
 	}
 }
+
+func TestAccountOwningDatabasesIsKept(t *testing.T) {
+	m, _, _ := newManager(t, "nginx")
+	m.UserInUse = func(u string) ([]string, error) { return []string{"mysql:" + u + "_wp"}, nil }
+	m.Create(CreateSpec{Domain: "shop.com", User: "shop"})
+	res, err := m.Delete(DeleteSpec{Domain: "shop.com", RemoveUser: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := m.Users.Exists("shop"); !ok {
+		t.Fatal("account deleted while it still owns databases")
+	}
+	if !strings.Contains(strings.Join(res.Notes, " "), "still owns mysql:shop_wp") {
+		t.Errorf("notes %v", res.Notes)
+	}
+}

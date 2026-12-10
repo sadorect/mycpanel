@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
@@ -24,7 +25,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 type ctxKey struct{}
 
@@ -33,6 +34,8 @@ type Server struct {
 	Procs *processes.Lister
 	// Domains is nil when domain management is disabled.
 	Domains *domains.Manager
+	// Databases is nil when database management is disabled.
+	Databases *databases.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -112,6 +115,57 @@ func (s *Server) Handler() http.Handler {
 			return spec, nil, errNotConfigured
 		}
 		res, err := s.Domains.Update(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/databases/engines", s.op("databases.engines", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if s.Databases == nil {
+			return nil, nil, errNotConfigured
+		}
+		return nil, s.Databases.EngineInfo(), nil
+	}))
+	mux.HandleFunc("/v1/databases", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			s.opFor(http.MethodPost, "databases.create", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+				var spec databases.CreateSpec
+				if err := decodeJSON(w, r, &spec); err != nil {
+					return nil, nil, err
+				}
+				if s.Databases == nil {
+					return spec.Redacted(), nil, errNotConfigured
+				}
+				res, err := s.Databases.Create(spec)
+				return spec.Redacted(), res, err
+			})(w, r)
+			return
+		}
+		s.op("databases.list", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+			if s.Databases == nil {
+				return nil, nil, errNotConfigured
+			}
+			l, err := s.Databases.List()
+			return nil, l, err
+		})(w, r)
+	})
+	mux.HandleFunc("/v1/databases/password", s.opFor(http.MethodPost, "databases.password", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec databases.PasswordSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Databases == nil {
+			return spec.Redacted(), nil, errNotConfigured
+		}
+		res, err := s.Databases.SetPassword(spec)
+		return spec.Redacted(), res, err
+	}))
+	mux.HandleFunc("/v1/databases/delete", s.opFor(http.MethodPost, "databases.delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec databases.DeleteSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Databases == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Databases.Delete(spec)
 		return spec, res, err
 	}))
 	mux.HandleFunc("/v1/php", s.op("php.versions", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
@@ -244,6 +298,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 		var bad badRequestError
 		var cte *domains.ConfigTestError
 		var me *mutate.Error
+		var sqle *databases.SQLError
 		entry := audit.Entry{Op: name, Args: args, UID: uid}
 		fail := func(result string, code int, body any) {
 			entry.Result, entry.Error = result, err.Error()
@@ -273,6 +328,9 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 				"output":              cte.Output,
 				"rollback_incomplete": mutate.IsIncomplete(err),
 			})
+		case errors.As(err, &sqle) && !errors.As(err, &me):
+			// The database server itself refused or is down (message has secrets removed).
+			fail("error", http.StatusBadGateway, map[string]any{"error": "the database server returned an error", "detail": sqle.Msg})
 		case errors.As(err, &me):
 			// A step failed and was rolled back; which step is admin-facing detail.
 			fail("error", http.StatusInternalServerError, map[string]any{

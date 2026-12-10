@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/sadorect/mycpanel/agent/internal/audit"
+	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
@@ -32,6 +33,12 @@ func main() {
 	stateDir := flag.String("state-dir", "/var/lib/mycpanel", "where the agent records what it created")
 	webGroup := flag.String("web-group", "www-data", "group the web server runs as; it is given access to each site's PHP-FPM socket")
 	phpChildren := flag.Int("php-max-children", 5, "per-owner cap on concurrent PHP workers (pm.max_children)")
+	dbEngines := flag.String("databases", "", "enable database management for these servers: mysql, postgresql or both comma-separated (needs --webserver)")
+	mysqlSocket := flag.String("mysql-socket", "", "MySQL/MariaDB socket (default: the client's built-in default); the agent connects as root via socket auth")
+	pgHost := flag.String("pg-host", "", "PostgreSQL socket directory (default: the client's built-in default)")
+	pgSuper := flag.String("pg-superuser", "postgres", "PostgreSQL superuser role the agent acts as")
+	pgRunAs := flag.String("pg-runas", "postgres", "OS user to run psql/pg_dump as for peer authentication (empty: run as the agent's own user)")
+	dbMaxConn := flag.Int("db-max-connections", 30, "per-database-login cap on concurrent connections")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -101,6 +108,74 @@ func main() {
 			StateDir: filepath.Join(state, "domains"), BackupDir: filepath.Join(state, "backups"),
 			LogrotateDir: filepath.Join(etc, "logrotate.d"),
 		}
+	}
+
+	if *dbEngines != "" {
+		if s.Domains == nil {
+			log.Fatal("--databases needs --webserver: databases belong to the system users of mycpanel sites")
+		}
+		if *dbMaxConn < 1 || *dbMaxConn > 1000 {
+			log.Fatalf("--db-max-connections must be 1-1000, got %d", *dbMaxConn)
+		}
+		state := *stateDir
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			state = filepath.Join(root, "var/lib/mycpanel")
+			log.Printf("SANDBOX MODE: database statements run for real against the servers given by --mysql-socket/--pg-host; point them at throwaway instances")
+		}
+		engines := map[string]databases.Engine{}
+		for _, kind := range strings.Split(*dbEngines, ",") {
+			switch strings.TrimSpace(kind) {
+			case "mysql":
+				base := []string{"--no-defaults", "-u", "root"}
+				if *mysqlSocket != "" {
+					base = append(base, "-S", *mysqlSocket)
+				}
+				engines["mysql"] = &databases.MySQL{CLI: databases.CLI{
+					Cmd:     append([]string{"mysql"}, append(append([]string{}, base...), "-N", "-B")...),
+					DumpCmd: append([]string{"mysqldump"}, append(append([]string{}, base...), "--single-transaction", "--quick", "--routines", "--triggers", "--events")...),
+				}}
+			case "postgresql":
+				conn := []string{"-U", *pgSuper}
+				if *pgHost != "" {
+					conn = append(conn, "-h", *pgHost)
+				}
+				wrap := func(cmd ...string) []string {
+					if *pgRunAs == "" {
+						return cmd
+					}
+					return append([]string{"runuser", "-u", *pgRunAs, "--"}, cmd...)
+				}
+				engines["postgresql"] = &databases.Postgres{CLI: databases.CLI{
+					Cmd:     wrap(append([]string{"psql", "-X", "-q", "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-d", "postgres"}, conn...)...),
+					DumpCmd: wrap(append([]string{"pg_dump", "-Fc"}, conn...)...),
+				}}
+			default:
+				log.Fatalf("--databases: unknown engine %q (use mysql, postgresql)", kind)
+			}
+		}
+		dm := &databases.Manager{
+			Engines: engines, MaxConnections: *dbMaxConn,
+			StateDir: filepath.Join(state, "databases"), BackupDir: filepath.Join(state, "backups", "databases"),
+			OwnerKnown: func(user string) (bool, error) {
+				recs, err := s.Domains.List()
+				for _, r := range recs {
+					if r.User == user {
+						return true, err
+					}
+				}
+				return false, err
+			},
+		}
+		for _, info := range dm.EngineInfo() {
+			if info.Error != "" {
+				log.Printf("database %s: NOT reachable yet: %s", info.Engine, info.Error)
+			} else {
+				log.Printf("database %s %s", info.Engine, info.Version)
+			}
+		}
+		s.Databases = dm
+		s.Domains.UserInUse = dm.OwnedBy
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -35,3 +35,9 @@ func KindOf(err error) Kind {
 	}
 	return 0
 }
+
+// Exported constructors so sibling packages (databases) share the same
+// error kinds and HTTP status mapping.
+func Invalid(msg string) error  { return invalid(msg) }
+func Conflict(msg string) error { return conflict(msg) }
+func NotFound(msg string) error { return notFound(msg) }

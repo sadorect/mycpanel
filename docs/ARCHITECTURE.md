@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.4.0: monitoring, processes, logs, domain management and per-owner PHP-FPM (first write operations). Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.5.0: monitoring, processes, logs, domain management, per-owner PHP-FPM and MySQL/MariaDB + PostgreSQL databases. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -52,6 +52,13 @@ and will be retired once auth and files are ported.
 | `POST /v1/domains` `{"domain","user","php","web_dir","dry_run"}` | create a site: system user (no shell), docroot, optional PHP-FPM pool, log rotation, vhost, config tests, reloads. `php` is `""` (static) or an installed version; `web_dir` is a folder inside `public_html` such as `public` (Laravel). Dry run returns the plan, rendered vhost and pool. Repeating a satisfied request returns `unchanged` |
 | `POST /v1/domains/update` `{"domain","php","web_dir","dry_run"}` | change a live site's PHP version (or turn PHP on/off) and web directory; the full desired state is sent. Rolled back as a whole if any test fails, so the site stays up on its old settings |
 | `GET /v1/php` | installed PHP-FPM versions (`/etc/php/X.Y/fpm`), oldest first |
+| `GET /v1/databases/engines` | configured database servers, their versions, or why they do not answer |
+| `GET /v1/databases` | managed databases with owner and current size (approximate for InnoDB) |
+| `POST /v1/databases` `{"engine","owner","name","password","dry_run"}` | create database + login `name` (must be `<owner>_...`, owner must be the system user of a mycpanel site). The password is generated when empty and returned **once**; it is never stored or logged |
+| `POST /v1/databases/password` `{"engine","name","password"}` | set a new password (generated when empty), returned once |
+| `POST /v1/databases/delete` `{"engine","name","dry_run"}` | dump, then drop database and login; retry-safe |
+
+Errors from the database server itself (down, refused) are 502 with its message in `detail` (passwords scrubbed).
 | `POST /v1/domains/delete` `{"domain","remove_user","dry_run"}` | back up and remove the vhost, test, reload; files kept unless `remove_user` and no other site uses that account (then the account and home go, as the last, irreversible step) |
 
 Domain management is enabled with `--webserver nginx|apache` (`--home-base`, `--state-dir` adjust paths; `--web-group` (default `www-data`) is given access to PHP sockets; `--php-max-children` caps PHP workers per owner; `--sandbox DIR` for development). Write requests must be `application/json`, at most 64 KiB, with no unknown fields; 409 means a conflict with something mycpanel did not create, 422 means the web server rejected the config (its own output is returned and the change was rolled back).
@@ -128,6 +135,43 @@ sent cache headers. `apache2 -t`, both installed `php-fpm -t` and
 `logrotate -d` accept the templates in the test suite. The nginx template is
 covered by unit tests only until nginx is installed on a test machine.
 
+### What a database gets (step 5)
+
+- **One database, one login of the same name**, named `<system user>_<name>`
+  (32 characters max), so names never collide between owners and ownership
+  is visible in the name. Databases belong to hosting accounts: the owner
+  must be the system user of a mycpanel site, and deleting a site's account
+  is refused while it still owns databases.
+- **Scoped privileges**: MySQL `GRANT ALL ON \`shop\_wp\`.*` with `_`
+  escaped (unescaped, `_` is a wildcard and `shop_wp` would also grant
+  `shopXwp`; verified against a real server). PostgreSQL: the login owns its
+  database, `CONNECT` is revoked from `PUBLIC`, no superuser/createdb/
+  createrole. Logins are local only (`'name'@'localhost'`, socket).
+- **Connection cap** per login (`--db-max-connections`, default 30:
+  `MAX_USER_CONNECTIONS` / `CONNECTION LIMIT`) so one site cannot exhaust the
+  server. UTF-8 everywhere (`utf8mb4`; `ENCODING 'UTF8'` from `template0`).
+- **Passwords**: 24 random characters (~140 bits) unless one is given;
+  returned once, never stored by the agent or Laravel, removed from the
+  agent's audit log and from any server error text. SQL goes to the clients
+  on stdin, never in arguments. PostgreSQL receives a SCRAM-SHA-256 verifier
+  computed by the agent, so the plaintext never reaches the server or its
+  logs. Resetting a password in the panel requires a recently confirmed
+  account password.
+- **Delete** dumps first (`mysqldump --single-transaction` gzipped,
+  `pg_dump -Fc`) to `/var/lib/mycpanel/backups/databases`, newest 3 kept per
+  database; nothing is dropped if the dump fails. PostgreSQL drops `WITH
+  (FORCE)` so a connected site does not block it. Drops are `IF EXISTS`, so
+  a retry after a partial failure completes.
+- The agent connects as MySQL/MariaDB `root` through socket authentication
+  (the Debian/Ubuntu default) and to PostgreSQL as `postgres` via `runuser`
+  (peer authentication): no stored server credentials.
+
+`agent/scripts/test-db-servers.sh` starts throwaway MySQL and PostgreSQL
+instances as the current user and runs the real-server tests: site logins
+with the issued passwords, wrong passwords refused, no access to another
+owner's database, the GRANT wildcard, connection caps, SCRAM storage,
+password reset, deletion with an open connection, restorable dumps.
+
 For development, `--sandbox DIR` roots every path under `DIR` and simulates
 the privileged commands (useradd, config test, reload), so the full flow runs
 without root and without touching the real host.
@@ -142,10 +186,10 @@ without root and without touching the real host.
 | 3 (done, polling) | monitoring page (`wire:poll` every 3 s), log viewer with filters, auto-refresh and download | metrics, process list, service list, log tail (read-only). **Deferred:** WebSocket/SSE push (Reverb) and start/stop/restart, which need per-unit action policy (never allow stopping `ssh` or the agent) and dry-run |
 | 4 (done) | domains page: preview (dry run) then create, live status, retry/discard, delete with typed confirmation and optional account removal; "My sites" for owners; queued jobs; audit entries | per-site system users, nginx and Apache vhosts, config test before reload, rollback, ownership records, sandbox mode |
 | 4b (done) | PHP version (default newest) and web directory on create; Settings dialog to switch PHP version / turn PHP on or off with its own preview; `UpdateDomain` job | per-owner PHP-FPM pools, update operation, gzip/caching/dotfile rules, log rotation, backup pruning. See "What a site gets" |
-| 5 | databases UI | MySQL/MariaDB and PostgreSQL: create/drop database and user, grants scoped to the owner, password reset; connection details on "My sites" |
+| 5 (done) | databases page: preview then create, password shown once, reset (with password confirmation), delete with typed confirmation (queued dump + drop), sizes; "My sites" lists own databases with connection details and self-service password reset | MySQL/MariaDB and PostgreSQL engines, scoped grants, connection caps, SCRAM verifiers, dump before drop, ownership records, account-deletion guard. **One login per database**: extra logins or read-only users per database are part of step 8 |
 | 6 | HTTPS | Let's Encrypt via certbot/lego per site (HTTP-01 through the existing `.well-known` exception), HTTPS vhost variants, HTTP→HTTPS redirect, HSTS option, HTTP/2, renewal timer and expiry monitoring |
 | 7 | file access for owners | SFTP chroot per system user (OpenSSH `Match User`, internal-sftp) with keys or password, so owners can deploy; web file manager port reuses the same scoping |
-| 8 | per-site PHP settings | `memory_limit`, `upload_max_filesize`/`post_max_size` (kept in step with `client_max_body_size`), `max_execution_time`, per-pool `max_children` override; installed extensions list; per-owner cron jobs |
+| 8 | per-site PHP settings and extra database logins | additional/read-only logins per database, remote access by IP allowlist; `memory_limit`, `upload_max_filesize`/`post_max_size` (kept in step with `client_max_body_size`), `max_execution_time`, per-pool `max_children` override; installed extensions list; per-owner cron jobs |
 | 9 | service control and live updates | start/stop/restart with a per-unit allowlist (never `ssh` or the agent) and dry run; Reverb/SSE push instead of polling |
 | 10 | backups and restore | per-site files + databases to local/S3, schedules, retention, restore with dry run |
 | 11 | resource limits | disk quotas per owner, cgroup CPU/memory limits per user slice, usage on "My sites" |
