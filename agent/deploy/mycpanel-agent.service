@@ -13,7 +13,13 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --databases mysql,postgresql \
   --acme-email admin@example.com \
   --sftp \
-  --cron
+  --cron \
+  --backups
+# --backups: site backups and restores. Local ones go to
+# /var/lib/mycpanel/backups/sites (same disk as the sites: configure the S3
+# destination in the panel for off-site copies; its credentials are stored
+# in /var/lib/mycpanel/backup-s3.json, mode 0600). Site files are archived
+# and unpacked as the site's own user (runuser).
 # --cron: per-owner cron jobs (needs the cron package).
 # --sftp: jailed SFTP for site owners via /etc/ssh/sshd_config.d (OpenSSH
 # 8.2+, whose sshd_config must Include that directory, as Debian/Ubuntu do).

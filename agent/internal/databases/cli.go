@@ -15,6 +15,9 @@ import (
 type CLI struct {
 	Cmd     []string // e.g. mysql --no-defaults -u root -N -B
 	DumpCmd []string // the database name is appended
+	// LoadCmd reads a dump on stdin into a database; the engine appends
+	// its own arguments (the database name, and the role for pg_restore).
+	LoadCmd []string
 }
 
 // SQLError is a statement the server rejected. Msg has secrets removed.
@@ -60,6 +63,29 @@ func (c CLI) Dump(ctx context.Context, db string, w io.Writer) error {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return &SQLError{Msg: fmt.Sprintf("%s failed: %s", c.DumpCmd[0], strings.TrimSpace(stderr.String()))}
+		}
+		return err
+	}
+	return nil
+}
+
+// Load streams r into LoadCmd with extra appended.
+func (c CLI) Load(ctx context.Context, r io.Reader, extra ...string) error {
+	if len(c.LoadCmd) == 0 {
+		return errors.New("no restore command configured")
+	}
+	args := append(append([]string{}, c.LoadCmd[1:]...), extra...)
+	cmd := exec.CommandContext(ctx, c.LoadCmd[0], args...)
+	var stderr bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = r, io.Discard, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 2000 {
+			msg = msg[len(msg)-2000:]
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return &SQLError{Msg: fmt.Sprintf("%s failed: %s", c.LoadCmd[0], msg)}
 		}
 		return err
 	}

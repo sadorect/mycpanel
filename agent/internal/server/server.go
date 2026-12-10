@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/sadorect/mycpanel/agent/internal/backup"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,7 +29,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 )
 
-const Version = "0.9.0"
+const Version = "0.10.0"
 
 type ctxKey struct{}
 
@@ -43,6 +44,8 @@ type Server struct {
 	SFTP *sftp.Manager
 	// Cron is nil when cron management is disabled.
 	Cron *cron.Manager
+	// Backups is nil when backups are disabled.
+	Backups *backup.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -306,6 +309,7 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.Domains.Delete(spec)
 		return spec, res, err
 	}))
+	s.backupRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
 	return mux
@@ -435,6 +439,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 		var me *mutate.Error
 		var sqle *databases.SQLError
 		var svcErr *services.ActionError
+		var s3e *backup.S3Error
 		entry := audit.Entry{Op: name, Args: args, UID: uid}
 		fail := func(result string, code int, body any) {
 			entry.Result, entry.Error = result, err.Error()
@@ -465,7 +470,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]
@@ -477,6 +482,8 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 				"output":              cte.Output,
 				"rollback_incomplete": mutate.IsIncomplete(err),
 			})
+		case errors.As(err, &s3e) && !errors.As(err, &me):
+			fail("error", http.StatusBadGateway, map[string]any{"error": "the backup destination returned an error", "detail": s3e.Error()})
 		case errors.As(err, &sqle) && !errors.As(err, &me):
 			// The database server itself refused or is down (message has secrets removed).
 			fail("error", http.StatusBadGateway, map[string]any{"error": "the database server returned an error", "detail": sqle.Msg})

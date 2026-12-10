@@ -46,6 +46,14 @@ Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in produc
 
 **Live updates** use Laravel Reverb: with `BROADCAST_CONNECTION=reverb` and the `REVERB_*` settings, run `php8.5 artisan reverb:start` and `php8.5 artisan mycpanel:broadcast-monitoring`. The publisher reads the agent only while someone has the page open, and pushes a sample every few seconds on a private, admins-only channel. Without Reverb the page polls every 3 s; if pushes stop reaching a browser, the page says so and refreshes by itself every 10 s. `web/deploy/` has systemd units for the queue worker, scheduler, Reverb and the publisher. In production, put Reverb behind the same TLS proxy as the panel (`REVERB_SCHEME=https`).
 
+## Backups
+
+`/backups` (owners: their own sites; admins: all) lists a site's backups on this server or off-site, makes one now, downloads the files archive or any database dump (streamed from the agent, any size), and restores. A restore first runs a check: the agent verifies the backup's checksums (downloading it from S3 if needed) and inspects the archive. You see what will be replaced, choose files and/or databases, and type the domain to confirm. Each database is dumped before it is replaced. The previous files are kept beside the site until the next restore, and a failure rolls everything back. Admins can delete backups.
+
+`/admin/backups`: the S3 destination (AWS or any S3-compatible service; the agent writes, reads, lists and deletes a test object before saving, and never returns the secret), schedules (daily or weekly, one site or all, keep N, with or without databases) and every site's recent runs.
+
+Backups and restores run on their own queue so they never hold up site changes. They need a dedicated worker, `php8.5 artisan queue:work backups --queue=backups --timeout=22000` (`web/deploy/mycpanel-queue-backups.service`), plus the scheduler. The agent needs `--backups`.
+
 ## HTTPS
 
 **HTTPS** on a live site (in `/admin/domains`) previews and then queues a `ConfigureHttps` job: the agent checks DNS, gets a Let's Encrypt certificate and switches the site to HTTPS with HTTP redirecting. HSTS is opt-in. The agent renews certificates itself; run the scheduler (`php8.5 artisan schedule:work`, or `schedule:run` from cron every minute) so the hourly `mycpanel:sync-certificates` shows expiry and renewal problems on the domains page and "My sites".

@@ -13,6 +13,14 @@ return [
         'port' => (int) env('SFTP_PORT', 22),
     ],
 
+    'backups' => [
+        // Queue connection for backup/restore jobs (see config/queue.php).
+        'connection' => env('BACKUP_QUEUE_CONNECTION', 'backups'),
+        'default_keep' => 7,
+        // Owners may keep at most this many backups per site.
+        'max_keep' => 60,
+    ],
+
     'audit' => [
         // Entries older than this are removed by the daily `model:prune` run.
         'retention_days' => (int) env('AUDIT_RETENTION_DAYS', 365),

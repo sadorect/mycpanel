@@ -44,6 +44,19 @@ return [
             'after_commit' => false,
         ],
 
+        // Backups and restores run for up to hours: their own queue, with a
+        // retry_after longer than the job's timeout so no second worker picks
+        // up a job that is still running. Worker:
+        //   php artisan queue:work backups --queue=backups --timeout=22000
+        'backups' => [
+            'driver' => 'database',
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => env('DB_QUEUE_TABLE', 'jobs'),
+            'queue' => 'backups',
+            'retry_after' => 22200,
+            'after_commit' => false,
+        ],
+
         'beanstalkd' => [
             'driver' => 'beanstalkd',
             'host' => env('BEANSTALKD_QUEUE_HOST', 'localhost'),

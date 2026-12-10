@@ -69,7 +69,7 @@ sleep 1
 # --- agent
 rm -f "$STATE/agent.sock"
 "$ROOT/agent/bin/mycpanel-agent" -socket "$STATE/agent.sock" -allowed-uids "$(id -u)" -audit-log "$STATE/agent-audit.log" \
-  -webserver apache -sandbox "$STATE/sb" -sftp -cron \
+  -webserver apache -sandbox "$STATE/sb" -sftp -cron -backups \
   -acme-email dev@example.test -acme-directory https://127.0.0.1:14000/dir -acme-ca-roots "$STATE/devca-root.pem" \
   "${DBFLAGS[@]}" > "$STATE/agent.log" 2>&1 &
 pids+=($!)
@@ -80,6 +80,8 @@ cd "$ROOT/web"
 export AGENT_SOCKET="$STATE/agent.sock" APP_URL="http://localhost:$PORT"
 php8.5 artisan serve --host=127.0.0.1 --port="$PORT" > "$STATE/web.log" 2>&1 & pids+=($!)
 php8.5 artisan queue:work --tries=3 > "$STATE/queue.log" 2>&1 & pids+=($!)
+# backups and restores: their own worker, so a long backup never holds up site changes
+php8.5 artisan queue:work backups --queue=backups --timeout=22000 > "$STATE/queue-backups.log" 2>&1 & pids+=($!)
 php8.5 artisan schedule:work > "$STATE/schedule.log" 2>&1 & pids+=($!)
 # live monitoring: WebSocket server + the publisher that feeds it
 if [ "$(grep -E '^BROADCAST_CONNECTION=' .env | cut -d= -f2)" = reverb ]; then

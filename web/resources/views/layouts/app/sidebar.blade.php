@@ -21,6 +21,9 @@
                     <flux:sidebar.item icon="globe-alt" :href="route('sites')" :current="request()->routeIs('sites')" wire:navigate>
                         {{ __('My sites') }}
                     </flux:sidebar.item>
+                    <flux:sidebar.item icon="archive-box" :href="route('backups')" :current="request()->routeIs('backups')" wire:navigate>
+                        {{ __('Backups') }}
+                    </flux:sidebar.item>
                 </flux:sidebar.group>
 
                 @if (auth()->user()->isAdmin())
@@ -33,6 +36,9 @@
                         </flux:sidebar.item>
                         <flux:sidebar.item icon="folder-arrow-down" :href="route('admin.sftp')" :current="request()->routeIs('admin.sftp')" wire:navigate>
                             {{ __('SFTP access') }}
+                        </flux:sidebar.item>
+                        <flux:sidebar.item icon="archive-box-arrow-down" :href="route('admin.backups')" :current="request()->routeIs('admin.backups')" wire:navigate>
+                            {{ __('Backup settings') }}
                         </flux:sidebar.item>
                         <flux:sidebar.item icon="users" :href="route('admin.users')" :current="request()->routeIs('admin.users')" wire:navigate>
                             {{ __('Users') }}

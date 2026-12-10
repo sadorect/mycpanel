@@ -7,6 +7,8 @@ package databases
 //   else scram-sha-256 in pg_hba.conf)
 
 import (
+	"github.com/sadorect/mycpanel/agent/internal/mutate"
+
 	"compress/gzip"
 	"context"
 	"io"
@@ -26,6 +28,7 @@ func mysqlEngine(t *testing.T) (*MySQL, string) {
 	return &MySQL{CLI: CLI{
 		Cmd:     []string{"mysql", "--no-defaults", "-S", sock, "-u", "root", "-N", "-B"},
 		DumpCmd: []string{"mysqldump", "--no-defaults", "-S", sock, "-u", "root", "--single-transaction", "--quick", "--routines", "--triggers", "--events"},
+		LoadCmd: []string{"mysql", "--no-defaults", "-S", sock, "-u", "root"},
 	}}, sock
 }
 
@@ -37,6 +40,7 @@ func pgEngine(t *testing.T) (*Postgres, string) {
 	return &Postgres{CLI: CLI{
 		Cmd:     []string{"psql", "-X", "-q", "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", "postgres", "-d", "postgres"},
 		DumpCmd: []string{"pg_dump", "-Fc", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", "postgres"},
+		LoadCmd: []string{"pg_restore", "--no-owner", "--exit-on-error", "-h", host, "-p", os.Getenv("MYCPANEL_TEST_PG_PORT"), "-U", "postgres"},
 	}}, host
 }
 
@@ -361,5 +365,112 @@ func TestPostgresLoginsAndRemoteForReal(t *testing.T) {
 	hba, _ := e.one(ctx, "SHOW hba_file;")
 	if b, _ := os.ReadFile(filepath.Join(filepath.Dir(hba), hbaFile)); strings.Contains(string(b), "itest_pg") {
 		t.Errorf("remote rule left behind:\n%s", b)
+	}
+}
+
+func TestMySQLRestoreForReal(t *testing.T) {
+	e, sock := mysqlEngine(t)
+	m := realManager(t, "mysql", e)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		e.DropDatabase(ctx, "itest_rs")
+		e.DropUser(ctx, "itest_rs")
+		e.DropUser(ctx, "itest_rsro")
+	})
+	main, err := m.Create(CreateSpec{Engine: "mysql", Owner: "itest", Name: "itest_rs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro, err := m.CreateLogin(LoginSpec{Engine: "mysql", Name: "itest_rs", Login: "itest_rsro", ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := mysqlAs(sock, "itest_rs", main.Password, "itest_rs", "CREATE TABLE t (n int); INSERT INTO t VALUES (1),(2);"); err != nil {
+		t.Fatal(out)
+	}
+	dump := filepath.Join(t.TempDir(), "db.sql.gz")
+	if err := m.DumpTo(ctx, "mysql", "itest_rs", "itest", dump); err != nil {
+		t.Fatal(err)
+	}
+	mysqlAs(sock, "itest_rs", main.Password, "itest_rs", "DELETE FROM t; CREATE TABLE added_later (x int);")
+
+	steps, err := m.RestoreSteps(ctx, RestoreSpec{Engine: "mysql", Name: "itest_rs", Owner: "itest", Source: dump})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mutate.Apply(steps); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := mysqlAs(sock, "itest_rs", main.Password, "itest_rs", "SELECT GROUP_CONCAT(n ORDER BY n) FROM t; SHOW TABLES LIKE 'added_later';"); err != nil || out != "1,2" {
+		t.Fatalf("after restore (tables made later must be gone): %v %q", err, out)
+	}
+	if out, err := mysqlAs(sock, "itest_rsro", ro.Password, "itest_rs", "SELECT COUNT(*) FROM t;"); err != nil || out != "2" {
+		t.Fatalf("read-only login after restore: %v %s", err, out)
+	}
+	if _, err := mysqlAs(sock, "itest_rsro", ro.Password, "itest_rs", "INSERT INTO t VALUES (9);"); err == nil {
+		t.Fatal("read-only login can write after restore")
+	}
+
+	// a broken dump: the load fails and the database is rebuilt from the safety dump
+	bad := filepath.Join(t.TempDir(), "bad.sql")
+	os.WriteFile(bad, []byte("CREATE TABLE x (;\n"), 0o600)
+	steps, _ = m.RestoreSteps(ctx, RestoreSpec{Engine: "mysql", Name: "itest_rs", Owner: "itest", Source: bad})
+	if err := mutate.Apply(steps); err == nil || mutate.IsIncomplete(err) {
+		t.Fatalf("broken dump: %v", err)
+	}
+	if out, err := mysqlAs(sock, "itest_rs", main.Password, "itest_rs", "SELECT GROUP_CONCAT(n ORDER BY n) FROM t;"); err != nil || out != "1,2" {
+		t.Fatalf("after rollback: %v %q", err, out)
+	}
+}
+
+func TestPostgresRestoreForReal(t *testing.T) {
+	e, host := pgEngine(t)
+	m := realManager(t, "postgresql", e)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		e.DropDatabase(ctx, "itest_prs")
+		for _, u := range []string{"itest_prs", "itest_prsro", "itest_prsrw"} {
+			e.DropUser(ctx, u)
+		}
+	})
+	main, err := m.Create(CreateSpec{Engine: "postgresql", Owner: "itest", Name: "itest_prs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro, _ := m.CreateLogin(LoginSpec{Engine: "postgresql", Name: "itest_prs", Login: "itest_prsro", ReadOnly: true})
+	rw, _ := m.CreateLogin(LoginSpec{Engine: "postgresql", Name: "itest_prs", Login: "itest_prsrw"})
+	if out, err := pgAs(host, "itest_prs", main.Password, "itest_prs", "CREATE TABLE t (n int); INSERT INTO t VALUES (1),(2);"); err != nil {
+		t.Fatal(out)
+	}
+	if out, err := pgAs(host, "itest_prsrw", rw.Password, "itest_prs", "CREATE TABLE by_rw (x int);"); err != nil {
+		t.Fatal(out)
+	}
+	dump := filepath.Join(t.TempDir(), "db.dump")
+	if err := m.DumpTo(ctx, "postgresql", "itest_prs", "itest", dump); err != nil {
+		t.Fatal(err)
+	}
+	pgAs(host, "itest_prs", main.Password, "itest_prs", "DELETE FROM t; CREATE TABLE added_later (x int);")
+
+	steps, err := m.RestoreSteps(ctx, RestoreSpec{Engine: "postgresql", Name: "itest_prs", Owner: "itest", Source: dump})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mutate.Apply(steps); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := pgAs(host, "itest_prs", main.Password, "itest_prs", "SELECT string_agg(n::text, ',' ORDER BY n) FROM t; SELECT count(*) FROM pg_tables WHERE tablename = 'added_later';"); err != nil || out != "1,2\n0" {
+		t.Fatalf("after restore: %v %q", err, out)
+	}
+	if out, err := pgAs(host, "itest_prs", main.Password, "itest_prs", "SELECT tableowner FROM pg_tables WHERE tablename = 'by_rw';"); err != nil || out != "itest_prs" {
+		t.Fatalf("objects must belong to the database's login: %v %q", err, out)
+	}
+	if out, err := pgAs(host, "itest_prsro", ro.Password, "itest_prs", "SELECT count(*) FROM t;"); err != nil || out != "2" {
+		t.Fatalf("read-only login after restore: %v %s", err, out)
+	}
+	if _, err := pgAs(host, "itest_prsro", ro.Password, "itest_prs", "INSERT INTO t VALUES (9);"); err == nil {
+		t.Fatal("read-only login can write after restore")
+	}
+	if out, err := pgAs(host, "itest_prsrw", rw.Password, "itest_prs", "INSERT INTO t VALUES (3); SELECT count(*) FROM t;"); err != nil || out != "3" {
+		t.Fatalf("read-write login after restore: %v %s", err, out)
 	}
 }

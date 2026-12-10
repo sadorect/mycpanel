@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.9.0: service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.10.0: site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -60,6 +60,12 @@ and will be retired once auth and files are ported.
 | `POST /v1/databases/logins` `{"engine","name","login","read_only","dry_run"}` | add a login to a database (full, or read-only); password returned once. `/v1/databases/logins/delete` removes one (objects it created go to the main login) |
 | `POST /v1/databases/hosts` `{"engine","name","login","hosts","dry_run"}` | remote addresses allowed for a login (empty = local only). MySQL: one account per address, so a new password is generated and returned once; PostgreSQL: `mycpanel_hba.conf`, password unchanged. `/v1/databases/password` takes `login` too |
 | `GET /v1/cron?user=` / `POST /v1/cron` `{"user","jobs","dry_run"}` | an account's cron jobs (`schedule`, `command`, `timeout_min`, `allow_overlap`, `enabled`); POST replaces the list, new jobs get an id |
+| `GET /v1/backups?domain=&destination=` | complete backups of a site at `local` or `s3`, newest first (manifests: files and database dumps with sizes and SHA-256) |
+| `POST /v1/backups` `{"domain","destination","databases","keep","dry_run"}` | back up a site: files archived as the site's user (logs excluded), the owner's databases dumped (`databases: null` = all, `[]` = none), stored, then the newest `keep` kept |
+| `POST /v1/backups/restore` `{"domain","id","destination","files","databases","dry_run"}` | verify checksums (downloading from S3 first), check the archive, then restore files and/or databases; the dry run returns the plan and numbers |
+| `POST /v1/backups/delete` | delete one backup |
+| `GET/POST /v1/backups/destinations` | the S3 destination (secret never returned); saving tests write/read/list/delete first; `{"remove":true}` removes it |
+| `GET /v1/backups/download?domain=&id=&destination=&file=` | streams one file of a backup (`application/octet-stream`, Content-Length from the manifest; only files listed in the manifest) |
 | `GET /v1/services/details` | installed allowlisted units: state, since, main PID, memory, enabled, and the actions their policy allows (reload only where systemd says the unit can) |
 | `POST /v1/services/action` `{"name","action","dry_run"}` | start/stop/restart/reload: config test first (`nginx -t`, `apache2ctl configtest`, `php-fpmX.Y -t`, `sshd -t`), then systemctl, then a check that the unit reached the expected state; failures return the test output (422) or the last journal lines (500). The preview lists what goes offline |
 | `GET /v1/php` | installed PHP-FPM versions (`/etc/php/X.Y/fpm`), oldest first |
@@ -190,6 +196,68 @@ challenge path still reachable, TLS 1.2 with an ECDHE-GCM cipher → the
 renewal loop replaced the certificate on its own → deletion removed it.
 Not yet exercised against Let's Encrypt itself: do a first run with
 `--acme-directory` set to Let's Encrypt staging.
+
+### Backups and restore (step 10)
+
+- **What a backup is** (`internal/backup`): one directory per backup,
+  `DOMAIN/ID/` with `files.tar.gz` (the site directory, `logs/`
+  excluded), one dump per database (`db-mysql-NAME.sql.gz`, pg_dump
+  custom format `db-postgresql-NAME.dump`) and `manifest.json` (sizes,
+  SHA-256, the site's owner, PHP version and web directory). The manifest
+  is written last, so a backup without one is incomplete and is removed by
+  the next run. Local backups live in `/var/lib/mycpanel/backups/sites`;
+  S3 backups are staged there and uploaded (multipart above 32 MiB, so
+  memory stays bounded whatever the size), then removed locally.
+- **Files as the owner**: `tar` runs via `runuser -u OWNER`, for both
+  backup and restore. The owner cannot plant a symlink to make root read
+  or write anything outside their own permissions. Files the owner cannot
+  read become warnings on the backup, not a failure, and the archive is
+  read back in full before the backup counts as good.
+- **Restore** verifies every chosen file against its checksum first (S3:
+  downloads it, then keeps the copy for the real run), then checks the
+  archive (no absolute names, `..`, devices; it says if the site's web
+  directory is missing). Files unpack beside the site as the owner, then
+  the directories are swapped; the live `logs/` moves into the restored
+  tree, so the web server's open log files keep working. The previous
+  files stay as `.DOMAIN.pre-restore-TIME` until the next restore.
+  Databases get a safety dump, then drop, re-create and load; if the load
+  fails, the database is rebuilt from the safety dump and the file swap is
+  undone too (one rollback for the whole restore). Logins, passwords and
+  remote access survive; PostgreSQL's database-level grants for extra
+  logins are applied again, and objects end up owned by the database's
+  login (`pg_restore --no-owner --role`).
+- **One at a time**: the agent runs one backup or restore at a time (409
+  otherwise); the queued job waits its turn.
+- **S3**: a dependency-free SigV4 client (PUT, multipart with abort on
+  failure, GET, ListObjectsV2, DELETE) for AWS and S3-compatible storage
+  (path-style option, optional SSE). Saving a destination writes, reads,
+  lists and deletes a test object first. The secret is stored 0600 and
+  never returned.
+- **Retention** is per site and destination: the newest `keep` complete
+  backups. Schedules (daily/weekly at an hour, one site or all, keep N,
+  with or without databases) live in Laravel; `mycpanel:run-backup-schedules`
+  queues due ones every five minutes, once per slot.
+- **Laravel**: jobs on their own `backups` queue connection
+  (`retry_after` longer than the 6 h job timeout, own worker), so a long
+  backup never holds up site changes. Restore checks are jobs too (an S3
+  download can take minutes); the restore applies exactly what was checked,
+  after the domain name is typed. Downloads stream from the agent to the
+  browser through curl's write callback, never buffered.
+- **Who**: owners back up, download and restore their own sites (keep at
+  most `mycpanel.backups.max_keep`); admins also delete backups, set the
+  S3 destination and schedules.
+
+Verified: backup/restore unit tests with real `tar` (symlinks, logs left
+in place, unreadable files, tampered archives refused, failed database
+load undoing the file swap, retention, interrupted backups cleaned up);
+database restores against real MySQL 8.4 and PostgreSQL 18 (data back,
+later tables gone, extra and read-only logins still working, a broken dump
+rolled back to the safety dump); the S3 signer against AWS's published
+signatures and the AWS CLI (an independent implementation) talking to our
+fake S3; and an end-to-end backup, damage, preview and restore of a site
+with a MySQL database through the Laravel jobs and the sandboxed agent,
+with streamed downloads matching their checksums. Not run here: `runuser`
+(needs root) and a real S3 provider.
 
 ### Service control and live updates (step 9)
 
@@ -354,7 +422,7 @@ without root and without touching the real host.
 | 7 (done) | admin "SFTP access" page (enable/disable with preview); "My sites": connection command, add/remove keys, set password shown once (with password confirmation); audit entries | `Match Group` drop-in tested before reload, chroot-ready homes, root-owned key files with validation, `chpasswd` via stdin, session termination on disable, key cleanup on account deletion |
 | 8 (done) | PHP limits and extensions list in the Settings dialog; "Logins & remote access" page per database (admins and owners: add/delete logins, remote addresses with preview, password resets shown once after password confirmation); "Cron jobs" page (owners for their accounts, admins for all); audit entries | per-site pools with limits (body limit and timeouts follow), legacy pool migration, extra logins, remote allowlists (MySQL accounts, PostgreSQL hba include validated before reload), cron with timeout/flock/logging |
 | 9 (done) | service table on the monitoring page with previewed actions (typed name for critical stops, test output or journal on failure), audit entries; live monitoring over Reverb with a publisher that works only while someone watches, polling fallback | per-unit policies (SSH reload-only, agent never), config test before start/restart/reload, state confirmation, impact preview, auto-allowlisted PHP-FPM and web server units, sandboxed systemd |
-| 10 | backups and restore | per-site files + databases to local/S3, schedules, retention, restore with dry run |
+| 10 (done) | Backups page for owners and admins: back up now, list, streamed downloads, restore after a verified check and typed confirmation; admin backup settings: S3 destination (tested on save), schedules, recent runs; separate backups queue | per-site archives (as the owner) plus database dumps, manifest with checksums, local and S3 (SigV4, multipart), retention, verified restore with safety copies and full rollback |
 | 11 | resource limits | disk quotas per owner, cgroup CPU/memory limits per user slice, usage on "My sites" |
 | 12 | Virtualmin import wizard | backup parser: dry-run analysis, apply, rollback log |
 | 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |

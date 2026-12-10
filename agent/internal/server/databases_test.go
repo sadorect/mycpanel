@@ -27,7 +27,9 @@ func (e *memEngine) DropUser(context.Context, string) error                   { 
 func (e *memEngine) SetPassword(context.Context, string, string) error {
 	return &databases.SQLError{Msg: "ERROR 2002: Can't connect to local MySQL server"}
 }
-func (e *memEngine) Sizes(context.Context) (map[string]int64, error) { return map[string]int64{}, nil }
+func (e *memEngine) Sizes(context.Context) (map[string]int64, error)          { return map[string]int64{}, nil }
+func (e *memEngine) Load(context.Context, string, string, io.Reader) error    { return nil }
+func (e *memEngine) Regrant(context.Context, string, []databases.Login) error { return nil }
 func (e *memEngine) Dump(_ context.Context, n string, w io.Writer) error {
 	_, err := io.WriteString(w, "-- "+n)
 	return err

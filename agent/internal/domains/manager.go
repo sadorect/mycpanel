@@ -918,3 +918,21 @@ func removeIfExists(p string) error {
 }
 
 func joinCmd(c []string) string { return strings.Join(c, " ") }
+
+// Get returns the record of a managed site, or a not-found error.
+func (m *Manager) Get(domain string) (*Record, error) {
+	if err := ValidateDomain(domain); err != nil {
+		return nil, err
+	}
+	rec, err := m.load(domain)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, notFound(domain + " is not managed by mycpanel")
+	}
+	return rec, nil
+}
+
+// SiteDir is where a site's files live: ~user/domains/DOMAIN.
+func (m *Manager) SiteDir(r Record) string { return m.siteDir(r.Domain, r.User) }

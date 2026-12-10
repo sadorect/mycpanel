@@ -21,6 +21,12 @@ type Engine interface {
 	Sizes(ctx context.Context) (map[string]int64, error)
 	Dump(ctx context.Context, name string, w io.Writer) error
 	DumpExt() string
+	// Load reads a dump made by Dump into the (empty, existing) database,
+	// creating objects as owner.
+	Load(ctx context.Context, name, owner string, r io.Reader) error
+	// Regrant re-applies what a drop and re-create loses for extra logins
+	// (PostgreSQL: CONNECT and the read-only grants; MySQL keeps grants).
+	Regrant(ctx context.Context, db string, logins []Login) error
 
 	// CreateLogin adds a local login for db: full access, or read-only.
 	CreateLogin(ctx context.Context, db, login, password string, readOnly bool, maxConn int) error

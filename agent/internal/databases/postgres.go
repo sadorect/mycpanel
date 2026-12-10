@@ -97,6 +97,33 @@ func (p *Postgres) Dump(ctx context.Context, name string, w io.Writer) error {
 	return p.CLI.Dump(ctx, name, w)
 }
 
+// Load restores a pg_dump -Fc archive; --no-owner with --role makes the
+// database's own login own every object, whoever owned them before.
+func (p *Postgres) Load(ctx context.Context, name, owner string, r io.Reader) error {
+	return p.CLI.Load(ctx, r, "--role="+owner, "-d", name)
+}
+
+// Regrant: database-level CONNECT is not part of a pg_dump archive.
+func (p *Postgres) Regrant(ctx context.Context, db string, logins []Login) error {
+	for _, l := range logins {
+		if _, err := p.CLI.Run(ctx, fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s;", pgIdent(db), pgIdent(l.Name))); err != nil {
+			return err
+		}
+		sql := fmt.Sprintf("GRANT %s TO %s;", pgIdent(db), pgIdent(l.Name))
+		if l.ReadOnly {
+			sql = fmt.Sprintf(`GRANT USAGE ON SCHEMA public TO %[2]s;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO %[2]s;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO %[2]s;
+ALTER DEFAULT PRIVILEGES FOR ROLE %[1]s IN SCHEMA public GRANT SELECT ON TABLES TO %[2]s;
+ALTER DEFAULT PRIVILEGES FOR ROLE %[1]s IN SCHEMA public GRANT SELECT ON SEQUENCES TO %[2]s;`, pgIdent(db), pgIdent(l.Name))
+		}
+		if _, err := p.CLI.RunDB(ctx, db, sql); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CreateLogin: read-write logins become members of the database's main
 // login (its privileges, now and later); read-only ones get SELECT on the
 // public schema, including tables the main login creates later.

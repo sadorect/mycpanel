@@ -12,3 +12,6 @@ Artisan::command('inspire', function () {
 
 // Certificate expiry / renewal errors from the agent (it renews by itself).
 \Illuminate\Support\Facades\Schedule::command('mycpanel:sync-certificates')->hourly();
+
+// Scheduled site backups (admin → Backups).
+\Illuminate\Support\Facades\Schedule::command('mycpanel:run-backup-schedules')->everyFiveMinutes()->withoutOverlapping();

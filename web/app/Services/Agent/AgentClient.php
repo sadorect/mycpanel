@@ -205,6 +205,81 @@ class AgentClient
         return $this->post('/v1/databases/delete', ['engine' => $engine, 'name' => $name, 'dry_run' => $dryRun], $dryRun ? 120 : 1900);
     }
 
+    /** Complete backups of a site at a destination (local or s3), newest first. */
+    public function backups(string $domain, string $destination): array
+    {
+        return $this->get('/v1/backups', ['domain' => $domain, 'destination' => $destination], 120)['backups'] ?? [];
+    }
+
+    /**
+     * @param  list<array{engine: string, name: string}>|null  $databases  null = all the owner's databases
+     */
+    public function backup(string $domain, string $destination, int $keep, ?array $databases = null, bool $dryRun = false): array
+    {
+        return $this->post('/v1/backups', ['domain' => $domain, 'destination' => $destination, 'keep' => $keep,
+            'databases' => $databases, 'dry_run' => $dryRun], $dryRun ? 120 : self::LONG);
+    }
+
+    /** @param  list<array{engine: string, name: string}>  $databases */
+    public function restore(string $domain, string $id, string $destination, bool $files, array $databases, bool $dryRun = false): array
+    {
+        return $this->post('/v1/backups/restore', ['domain' => $domain, 'id' => $id, 'destination' => $destination,
+            'files' => $files, 'databases' => $databases, 'dry_run' => $dryRun], self::LONG);
+    }
+
+    public function deleteBackup(string $domain, string $id, string $destination): array
+    {
+        return $this->post('/v1/backups/delete', ['domain' => $domain, 'id' => $id, 'destination' => $destination], 600);
+    }
+
+    public function backupDestinations(): array
+    {
+        return $this->get('/v1/backups/destinations');
+    }
+
+    /** Saves (after the agent has tested it) or removes the S3 destination. */
+    public function setBackupDestination(?array $s3, bool $remove = false): array
+    {
+        return $this->post('/v1/backups/destinations', $remove ? ['remove' => true] : ['s3' => $s3], 90);
+    }
+
+    /**
+     * Streams one file of a backup to $write, chunk by chunk, without
+     * holding it in memory or on disk. Returns false if the transfer broke
+     * off (the agent aborts a failed stream).
+     *
+     * @param  callable(string): void  $write
+     */
+    public function streamBackupFile(string $domain, string $id, string $destination, string $file, callable $write): bool
+    {
+        $ch = curl_init('http://agent/v1/backups/download?'.http_build_query(compact('domain', 'id', 'destination', 'file')));
+        $status = 0;
+        curl_setopt_array($ch, [
+            CURLOPT_UNIX_SOCKET_PATH => $this->socket,
+            CURLOPT_TIMEOUT => self::LONG,
+            CURLOPT_HEADERFUNCTION => function ($ch, string $h) use (&$status) {
+                if (preg_match('#^HTTP/\S+ (\d{3})#', $h, $m)) {
+                    $status = (int) $m[1];
+                }
+
+                return strlen($h);
+            },
+            CURLOPT_WRITEFUNCTION => function ($ch, string $data) use (&$status, $write) {
+                if ($status === 200) {
+                    $write($data);
+                }
+
+                return strlen($data);
+            },
+        ]);
+        $ok = curl_exec($ch) && $status === 200;
+
+        return $ok;
+    }
+
+    /** Backups and restores may run for hours; the agent bounds them at 6 h. */
+    private const LONG = 6 * 3600 + 300;
+
     private function post(string $path, array $body, int $timeout = 120): array
     {
         try {

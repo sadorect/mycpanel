@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"flag"
 	"fmt"
+	"github.com/sadorect/mycpanel/agent/internal/backup"
 	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"log"
 	"net/http"
@@ -56,6 +57,7 @@ func main() {
 	sftpPasswords := flag.Bool("sftp-passwords", true, "allow password logins for SFTP users (keys always work)")
 	sshService := flag.String("ssh-service", "ssh", "systemd unit of the SSH server (ssh on Debian/Ubuntu, sshd elsewhere)")
 	cronOn := flag.Bool("cron", false, "enable per-owner cron jobs (needs --webserver)")
+	backupsOn := flag.Bool("backups", false, "enable site backups and restores, locally and to S3 (needs --webserver)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -205,6 +207,7 @@ func main() {
 				engines["mysql"] = &databases.MySQL{CLI: databases.CLI{
 					Cmd:     append([]string{"mysql"}, append(append([]string{}, base...), "-N", "-B")...),
 					DumpCmd: append([]string{"mysqldump"}, append(append([]string{}, base...), "--single-transaction", "--quick", "--routines", "--triggers", "--events")...),
+					LoadCmd: append([]string{"mysql"}, base...),
 				}}
 			case "postgresql":
 				conn := []string{"-U", *pgSuper}
@@ -220,6 +223,7 @@ func main() {
 				engines["postgresql"] = &databases.Postgres{CLI: databases.CLI{
 					Cmd:     wrap(append([]string{"psql", "-X", "-q", "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-d", "postgres"}, conn...)...),
 					DumpCmd: wrap(append([]string{"pg_dump", "-Fc"}, conn...)...),
+					LoadCmd: wrap(append([]string{"pg_restore", "--no-owner", "--exit-on-error"}, conn...)...),
 				}}
 			default:
 				log.Fatalf("--databases: unknown engine %q (use mysql, postgresql)", kind)
@@ -328,6 +332,27 @@ func main() {
 			}}
 		dm.BeforeUserRemove = s.Cron.Forget
 		log.Printf("cron jobs enabled")
+	}
+
+	if *backupsOn {
+		if s.Domains == nil {
+			log.Fatal("--backups needs --webserver: backups are of mycpanel sites")
+		}
+		state := *stateDir
+		asUser := func(user string, argv []string) []string {
+			return append([]string{"runuser", "-u", user, "--"}, argv...)
+		}
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			state = filepath.Join(root, "var/lib/mycpanel")
+			// sandbox accounts are not real users: tar runs as the agent's user
+			asUser = func(_ string, argv []string) []string { return argv }
+		} else if _, err := exec.LookPath("runuser"); err != nil {
+			log.Fatal("--backups: runuser not found (util-linux)")
+		}
+		s.Backups = &backup.Manager{Sites: s.Domains, DBs: s.Databases, AsUser: asUser, Agent: server.Version,
+			Dir: filepath.Join(state, "backups", "sites"), ConfigPath: filepath.Join(state, "backup-s3.json")}
+		log.Printf("backups enabled (local: %s)", s.Backups.Dir)
 	}
 
 	// Service control: the web server and installed PHP-FPMs are always

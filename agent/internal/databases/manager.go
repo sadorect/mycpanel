@@ -510,6 +510,14 @@ func (m *Manager) dump(ctx context.Context, e Engine, rec *Record, path string) 
 	if err := os.MkdirAll(m.BackupDir, 0o700); err != nil {
 		return err
 	}
+	if err := writeDump(ctx, e, rec.Name, path); err != nil {
+		return err
+	}
+	return m.prune(rec)
+}
+
+// writeDump dumps database name to path (gzip if it ends in .gz), atomically.
+func writeDump(ctx context.Context, e Engine, name, path string) error {
 	tmp := path + ".partial"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -522,7 +530,7 @@ func (m *Manager) dump(ctx context.Context, e Engine, rec *Record, path string) 
 		gz = gzip.NewWriter(f)
 		w = gz
 	}
-	err = e.Dump(ctx, rec.Name, w)
+	err = e.Dump(ctx, name, w)
 	if gz != nil {
 		if cerr := gz.Close(); err == nil {
 			err = cerr
@@ -537,10 +545,7 @@ func (m *Manager) dump(ctx context.Context, e Engine, rec *Record, path string) 
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return m.prune(rec)
+	return os.Rename(tmp, path)
 }
 
 func (m *Manager) prune(rec *Record) error {

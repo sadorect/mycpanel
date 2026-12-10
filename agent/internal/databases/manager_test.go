@@ -20,6 +20,7 @@ type fakeEngine struct {
 	failOn     string // method name that fails
 	remote     map[string][]string
 	calls      []string
+	content    map[string]string // what each database holds (dump/load)
 }
 
 func newFake() *fakeEngine {
@@ -50,6 +51,9 @@ func (f *fakeEngine) CreateDatabase(_ context.Context, n, _ string) error {
 		return err
 	}
 	f.dbs[n] = true
+	if f.content != nil {
+		f.content[n] = ""
+	}
 	return nil
 }
 func (f *fakeEngine) DropDatabase(_ context.Context, n string) error {
@@ -108,9 +112,21 @@ func (f *fakeEngine) Dump(_ context.Context, n string, w io.Writer) error {
 	if err := f.call("Dump"); err != nil {
 		return err
 	}
-	_, err := io.WriteString(w, "-- dump of "+n+"\n")
+	_, err := io.WriteString(w, "-- dump of "+n+"\n"+f.content[n])
 	return err
 }
+func (f *fakeEngine) Load(_ context.Context, n, _ string, r io.Reader) error {
+	if err := f.call("Load"); err != nil {
+		return err
+	}
+	b, _ := io.ReadAll(r)
+	if f.content == nil {
+		f.content = map[string]string{}
+	}
+	f.content[n] = strings.SplitN(string(b), "\n", 2)[1]
+	return nil
+}
+func (f *fakeEngine) Regrant(context.Context, string, []Login) error { return f.call("Regrant") }
 
 func newManager(t *testing.T) (*Manager, *fakeEngine) {
 	t.Helper()

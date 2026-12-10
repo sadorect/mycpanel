@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\BackupDownloadController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LogDownloadController;
 use App\Http\Controllers\UsernameAvailabilityController;
@@ -17,6 +18,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // admins, or the database's / account's owner (checked in the pages)
     Route::livewire('databases/{database}/access', 'pages::database-access')->name('databases.access');
     Route::livewire('cron', 'pages::cron')->name('cron');
+    Route::livewire('backups', 'pages::backups')->name('backups');
+    Route::get('backups/{domain}/{backupId}/download', BackupDownloadController::class)->name('backups.download');
 
     Route::middleware('admin')->group(function () {
         Route::livewire('admin/users', 'pages::admin.users')->name('admin.users');
@@ -27,6 +30,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/domains', 'pages::admin.domains')->name('admin.domains');
         Route::livewire('admin/databases', 'pages::admin.databases')->name('admin.databases');
         Route::livewire('admin/sftp', 'pages::admin.sftp')->name('admin.sftp');
+        Route::livewire('admin/backups', 'pages::admin.backups')->name('admin.backups');
     });
 });
 

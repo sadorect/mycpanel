@@ -172,3 +172,10 @@ func (m *MySQL) Sizes(ctx context.Context) (map[string]int64, error) {
 func (m *MySQL) Dump(ctx context.Context, name string, w io.Writer) error {
 	return m.CLI.Dump(ctx, name, w)
 }
+
+func (m *MySQL) Load(ctx context.Context, name, _ string, r io.Reader) error {
+	return m.CLI.Load(ctx, r, name)
+}
+
+// Regrant: MySQL keeps database-level grants across DROP/CREATE DATABASE.
+func (m *MySQL) Regrant(context.Context, string, []Login) error { return nil }
