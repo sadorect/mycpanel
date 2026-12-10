@@ -22,6 +22,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::livewire('files', 'pages::files')->name('files');
     Route::get('files/download', FileDownloadController::class)->name('files.download');
     Route::livewire('backups', 'pages::backups')->name('backups');
+    Route::livewire('mail', 'pages::mail')->name('mail');
+    Route::livewire('dns', 'pages::dns')->name('dns');
     Route::get('backups/{domain}/{backupId}/download', BackupDownloadController::class)->name('backups.download');
 
     Route::middleware('admin')->group(function () {
@@ -36,6 +38,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/limits', 'pages::admin.limits')->name('admin.limits');
         Route::livewire('admin/backups', 'pages::admin.backups')->name('admin.backups');
         Route::livewire('admin/import', 'pages::admin.import')->name('admin.import');
+        Route::livewire('admin/mail-dns', 'pages::admin.mail-dns')->name('admin.mail-dns');
     });
 });
 

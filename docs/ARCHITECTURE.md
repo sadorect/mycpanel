@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.13.0: Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.14.0: DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -71,6 +71,18 @@ and will be retired once auth and files are ported.
 | `POST /v1/imports/analyze` `{"id"}` | reads the whole backup and stores the plan: accounts, sites (server, sub-server, subdomain, alias), proposed system users and database names, files, databases, certificates, cron jobs, notes on what is not carried over |
 | `POST /v1/imports/apply` `{"id","accounts":[{"virtualmin_user","user"}],"domains":[{"domain","import","php","web_dir"}],"dry_run"}` | carries out the plan (dry run: the steps); journaled, and undone completely if any step fails (the import is then ready to apply again) |
 | `POST /v1/imports/rollback` `{"id"}` / `/v1/imports/delete` `{"id"}` | undo an applied import from its journal / remove the import's files (an applied import can then no longer be rolled back) |
+| `GET /v1/dns` | DNS settings, whether they are complete (`configured`), the zones (domain, owner, DNSSEC, serial, record count) and the record types |
+| `GET /v1/dns/zone?domain=` | one zone: custom records (with ids), managed records (`managed`: `nameservers` or `mail`), name servers, DS records for the registrar (or why there are none yet) |
+| `POST /v1/dns/zones` `{"domain","dnssec","dry_run"}` / `/v1/dns/zones/delete` `{"domain","dry_run"}` | serve a site domain's zone (default records: the site's addresses at `@` and `www`) / stop serving it (files moved aside, newest 5 kept) |
+| `POST /v1/dns/records` `{"domain","records","dry_run"}` | replace a zone's custom records (A, AAAA, CNAME, MX, TXT, SRV, CAA, NS; at most 500); a record with the same name and type as a managed one replaces it |
+| `POST /v1/dns/dnssec` `{"domain","enable","dry_run"}` | sign a zone with BIND's default policy / move it to `insecure` (keys kept until the DS record is gone) |
+| `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
+| `GET /v1/mail` | mail setup (host name, certificate site, size limit), Dovecot version, mail domains with counts |
+| `GET /v1/mail/domain?domain=` / `GET /v1/mail/check?domain=` | one mail domain: mailboxes with usage, aliases, the DNS records it needs, whether its zone is hosted here / MX, SPF, DKIM, DMARC and reverse DNS as public DNS answers |
+| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist) |
+| `POST /v1/mail/domains` `{"domain","dry_run"}` / `/v1/mail/domains/delete` | turn mail on for a site domain (DKIM key, records published into a hosted zone) / off (refused while mailboxes exist) |
+| `POST /v1/mail/mailboxes` `{"domain","local","quota_mb","password","dry_run"}` | create a mailbox; a generated password is returned once (never logged). `/update` (quota), `/password` (new password returned once), `/delete` (the mail goes too; refused while a forwarder points at it) |
+| `POST /v1/mail/aliases` `{"domain","aliases":[{"local","to"}],"dry_run"}` | replace a domain's forwarders; `local: "*"` is the catch-all |
 | `GET /v1/limits?user=` | defaults, whether disk quotas are enforced (and why not), and each account's limits (`custom` or following the defaults) with usage: disk bytes/files (from the quota system, or the last scan), memory, processes and total CPU time of its slices |
 | `POST /v1/limits` `{"user","custom","limits":{"cpu_percent","memory_mb","tasks","disk_mb"},"dry_run"}` | set an account's limits (0 = no limit); `custom:false` returns it to the defaults |
 | `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
@@ -401,6 +413,68 @@ exit code and error; in the preview, an upload, its download (same
 SHA-256), compress and extract round-trip. Not exercised here (needs
 root): `--uid` to another account.
 
+### DNS hosting (step 13)
+
+`--dns` (`--dns-service`, default `named`). Only BIND, as primary: zone
+files in `/var/lib/bind/mycpanel/DOMAIN.zone`, the zone list in
+`/etc/bind/named.conf.mycpanel`, included once from `named.conf.local`.
+Zones exist only for site domains, owned like the site; deleting a site
+deletes its zone (the step is part of the site deletion plan).
+
+Every change writes the files, runs `named-checkzone -k fail` on each
+zone and `named-checkconf` on the whole configuration, then
+`rndc reconfig` / `rndc reload ZONE` when BIND is running; any failure
+restores the previous files. Serials are `YYYYMMDDnn`. The panel keeps
+some records itself: NS records for the configured name servers, glue
+addresses for name servers inside the zone, and mail's MX, SPF, DKIM and
+DMARC. A custom record with the same name and type replaces a managed one
+(for TXT: the same `v=` tag), as does a CNAME at that name. DNSSEC uses
+BIND's `dnssec-policy default` with inline signing; DS records are
+computed from the public keys (retiring keys skipped); turning it off
+moves the zone to `dnssec-policy insecure` so resolvers are not left
+with a dangling DS. Secondary servers get `allow-transfer` and
+`also-notify`.
+
+Verified against the real `named-checkzone`, `named-checkconf`,
+`named-compilezone` (records round-trip) and `dnssec-keygen` /
+`dnssec-dsfromkey` (DS records match).
+
+### Mail (step 13)
+
+`--mail`. Postfix receives for virtual domains (texthash tables in
+`/etc/postfix/mycpanel`: domains, mailboxes, aliases, sender logins) and
+delivers over LMTP to Dovecot; submission on 587 (STARTTLS) and 465
+(TLS) needs a login (SASL through Dovecot) and the sender must be one of
+the login's addresses. Dovecot reads `/etc/dovecot/mycpanel/passwd`
+(SHA512-CRYPT, computed in the agent) through our drop-ins
+`05-mycpanel-auth.conf` and `99-mycpanel.conf`, written for the
+installed 2.3 or 2.4. Mail is stored in
+`/home/USER/mailboxes/DOMAIN/LOCAL/Maildir`, owned by the account, so it
+counts toward the account's disk quota and goes with it; mailbox quotas
+are Dovecot's. `name+tag@` arrives in `name@`. OpenDKIM runs as our own
+unit `mycpanel-opendkim` (port 8891) with one RSA-2048 key per domain
+(selector `mcYYYYMM`).
+
+Setup records the original `main.cf` values and teardown restores them;
+setup refuses Dovecot files or master.cf services that are not ours. The
+certificate is the HTTPS certificate of a site that covers the mail host
+name (self-signed otherwise): renewing it reloads Postfix and Dovecot,
+and that site cannot drop HTTPS or be deleted while mail uses it. A site
+cannot be deleted while it has mail. When the domain's zone is hosted
+here, its records are published automatically; otherwise the mail page
+lists them. Every mailbox also gets an alias entry for itself, so a
+catch-all never swallows real mailboxes. Passwords are returned once and
+redacted from the audit log; Laravel requires a recently confirmed
+account password before a reset.
+
+Verified: `postconf -c` on a copy of the configuration accepts the
+settings and master entries and teardown restores `main.cf` byte for
+byte; `postmap -q` resolves the tables; `doveconf` 2.3 and 2.4 accept the
+drop-ins; real Dovecot 2.3.21 and 2.4 (sandboxed with bwrap) log in with
+the agent's hash, deliver over LMTP into the account home, report and
+enforce quotas; `opendkim -n` accepts the configuration. Not exercised
+here (needs root and port 25): mail between servers.
+
 ### Virtualmin import (step 12)
 
 `--imports` (`--import-dir`, default `STATE/imports/incoming`, must be on
@@ -612,10 +686,12 @@ without root and without touching the real host.
 | 10 (done) | Backups page for owners and admins: back up now, list, streamed downloads, restore after a verified check and typed confirmation; admin backup settings: S3 destination (tested on save), schedules, recent runs; separate backups queue | per-site archives (as the owner) plus database dumps, manifest with checksums, local and S3 (SigV4, multipart), retention, verified restore with safety copies and full rollback |
 | 11 (done) | admin "Resource limits" page (defaults and per-account limits with preview, usage, quota status, rescan); usage on "My sites"; audit entries | per-account slices and login-slice drop-ins (CPU, memory, processes), disk quotas with a scan fallback, per-account PHP-FPM masters in the slice (with migration), cron through `systemd-run` in the slice (with migration), dynamic service allowlist |
 | 12 (done) | admin "Import from Virtualmin" wizard: upload or incoming folder, analysis, choices (system users, owners, sites, PHP, web directory), preview, apply, rollback; imported sites and databases in the panel; audit entries | backup reader (both layouts, gzip/bzip2/zstd/zip), analysis, journaled apply through the site/database/cron managers with automatic undo, foreign-dump filtering, in-stream config rewrites, rollback |
-| 13 | mail and DNS | wrap Postfix/Dovecot and BIND/PowerDNS |
-| 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80, needs step 13's DNS), uploading an existing certificate |
+| 13 (done) | DNS page (owners and admins: host a zone, records editor, DNSSEC with DS records, typed deletion); Mail page (turn mail on, mailboxes with passwords shown once, quotas and usage, forwarders and catch-all, records to publish, public DNS check, client settings); admin "Mail & DNS settings" (name servers and glue, server addresses, secondaries, mail host name, certificate, size limit, teardown); audit entries | BIND primary zones checked before reload, managed records, DNSSEC, secondaries; Postfix virtual domains with LMTP to Dovecot 2.3/2.4, authenticated submission, OpenDKIM, quotas, aliases; site deletion and certificate hooks. **BIND only** (see Decisions) |
+| 14 | certificates beyond HTTP-01 | DNS-01 (wildcards, servers without port 80) through step 13's zones, uploading an existing certificate, per-domain mail certificates (SNI in Postfix and Dovecot, so clients can use mail.THEIRDOMAIN) |
 | 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
 | 16 | domain aliases (extra names served by a site, e.g. Virtualmin alias domains and ServerAlias entries the import reports) | ServerAlias/server_name entries per site, certificates covering them, import of Virtualmin aliases |
+| 17 | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
+| 18 | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything
@@ -630,4 +706,5 @@ left as a footnote.
 - **Polling instead of WebSockets for now.** One agent call per 3 s per open monitoring page is cheap and needs no extra daemon. Revisit with SSE from the agent plus Reverb when many admins watch at once.
 - **Go 1.21 compatible** (no 1.22 routing features) so it builds with the
   toolchain tarball already on this machine.
+- **BIND only for DNS.** PowerDNS adds a database or its own backend and API to run; BIND reads plain zone files we can check with its own tools before every reload, and is packaged everywhere. Supporting a second server would double the tests for no feature users see.
 - **Allowlists over blocklists** for services, paths and operations.

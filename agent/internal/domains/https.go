@@ -109,6 +109,9 @@ func (m *Manager) SetHTTPS(spec HTTPSSpec) (*Result, error) {
 			res.Status, res.Steps = "unchanged", []string{}
 			return res, nil
 		}
+		if m.CertInUse != nil && m.CertInUse(rec.Domain) {
+			return nil, conflict("the certificate of " + rec.Domain + " is used for mail (Postfix and Dovecot); choose another one in the mail settings first")
+		}
 		updated.HTTPS = nil
 		config, err := m.renderRecord(updated)
 		if err != nil {
@@ -266,6 +269,11 @@ func (m *Manager) RenewDue(now time.Time) (renewed []string, failed map[string]e
 	if len(renewed) > 0 {
 		if _, err := m.Web.Reload(m.Run); err != nil {
 			failed["reload"] = errors.New("certificates renewed but reloading " + m.Web.Service + " failed: " + err.Error())
+		}
+		if m.CertsRenewed != nil {
+			if err := m.CertsRenewed(renewed); err != nil {
+				failed["reload-other"] = errors.New("certificates renewed but reloading the services using them failed: " + err.Error())
+			}
 		}
 	}
 	return renewed, failed

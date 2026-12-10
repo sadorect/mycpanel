@@ -37,6 +37,9 @@ var (
 // (each tested before a start, restart or reload).
 var AccountFPMConfDir = "/etc/mycpanel/php-fpm"
 
+// DKIMConf is the configuration of mycpanel's OpenDKIM service.
+var DKIMConf = "/etc/mycpanel/opendkim/opendkim.conf"
+
 // PolicyFor is the built-in policy. SSH may only be reloaded after sshd -t:
 // stopping or restarting it is how an administrator locks themselves out.
 // The agent itself is never controllable from the API it serves.
@@ -59,6 +62,14 @@ func PolicyFor(unit string) Policy {
 		return Policy{Actions: all, Test: []string{"php-fpm" + m[1], "-t", "-y", AccountFPMConfDir + "/" + m[1] + "/" + m[2] + ".conf"}, Critical: true}
 	case unit == "mysql" || unit == "mariadb" || unit == "postgresql" || strings.HasPrefix(unit, "postgresql@"):
 		return Policy{Actions: all, Critical: true}
+	case unit == "postfix":
+		return Policy{Actions: all, Test: []string{"postfix", "check"}, Critical: true, Note: "stopped, no mail is received or sent"}
+	case unit == "dovecot":
+		return Policy{Actions: all, Test: []string{"doveconf", "-n"}, Critical: true, Note: "stopped, mail is not delivered to mailboxes and nobody can read it"}
+	case unit == "named" || unit == "bind9":
+		return Policy{Actions: all, Test: []string{"named-checkconf"}, Critical: true, Note: "stopped, the zones hosted here stop answering"}
+	case unit == "mycpanel-opendkim":
+		return Policy{Actions: all, Test: []string{"opendkim", "-n", "-x", DKIMConf}, Note: "stopped, outgoing mail is sent unsigned"}
 	}
 	return Policy{Actions: all}
 }

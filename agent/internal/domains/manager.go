@@ -41,8 +41,20 @@ type Manager struct {
 	// UserCreated runs right after a new account is created (e.g. to give
 	// it the default resource limits); undone with UserRemoved.
 	UserCreated func(user string) error
-	Users       Users
-	Run         execx.Runner
+	// DomainInUse lists what blocks deleting a site (e.g. its mail domain
+	// with mailboxes, or its certificate serving mail).
+	DomainInUse func(domain string) ([]string, error)
+	// DomainRemoveSteps are extra steps of a site's deletion (e.g. removing
+	// its DNS zone); they run before the ownership record is forgotten.
+	DomainRemoveSteps func(domain string) ([]mutate.Step, error)
+	// CertInUse reports a certificate other services use (HTTPS cannot be
+	// turned off while it does).
+	CertInUse func(domain string) bool
+	// CertsRenewed runs after renewed certificates were installed (e.g. to
+	// reload Postfix and Dovecot).
+	CertsRenewed func(domains []string) error
+	Users        Users
+	Run          execx.Runner
 	// Certs is nil when HTTPS is not configured.
 	Certs CertIssuer
 	// Resolve looks up a host name (net.LookupHost if nil); used to check
@@ -790,6 +802,15 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 	if rec == nil {
 		return nil, notFound(spec.Domain + " is not managed by mycpanel")
 	}
+	if m.DomainInUse != nil {
+		used, err := m.DomainInUse(rec.Domain)
+		if err != nil {
+			return nil, err
+		}
+		if len(used) > 0 {
+			return nil, conflict(rec.Domain + " still has " + strings.Join(used, ", ") + "; remove that first")
+		}
+	}
 	siteDir := m.siteDir(rec.Domain, rec.User)
 	conf, link := m.confPaths(rec.Domain)
 	res := &Result{Domain: rec.Domain, User: rec.User, PHP: rec.PHP, Status: "planned"}
@@ -833,6 +854,13 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 	}
 	if other == nil {
 		steps = append(steps, m.logrotateRemoveSteps(rec.User)...)
+	}
+	if m.DomainRemoveSteps != nil {
+		extra, err := m.DomainRemoveSteps(rec.Domain)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, extra...)
 	}
 	steps = append(steps, mutate.Step{
 		Desc: "forget ownership record",

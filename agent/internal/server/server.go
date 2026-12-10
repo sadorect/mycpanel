@@ -20,10 +20,12 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/audit"
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
+	"github.com/sadorect/mycpanel/agent/internal/dns"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/files"
 	"github.com/sadorect/mycpanel/agent/internal/limits"
+	"github.com/sadorect/mycpanel/agent/internal/mail"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
@@ -32,7 +34,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
-const Version = "0.13.0"
+const Version = "0.14.0"
 
 type ctxKey struct{}
 
@@ -55,6 +57,12 @@ type Server struct {
 	Files *files.Manager
 	// Imports is nil when Virtualmin import is disabled.
 	Imports *vimport.Manager
+	// DNS is nil when DNS hosting is disabled.
+	DNS *dns.Manager
+	// DNSService is BIND's unit (for the impact preview).
+	DNSService string
+	// Mail is nil when mail is disabled.
+	Mail *mail.Manager
 	// Sample is the window used to compute CPU percentages.
 	Sample   time.Duration
 	Services *services.Manager
@@ -365,6 +373,8 @@ func (s *Server) Handler() http.Handler {
 	s.backupRoutes(mux)
 	s.fileRoutes(mux)
 	s.importRoutes(mux)
+	s.dnsRoutes(mux)
+	s.mailRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
 	return mux
@@ -525,7 +535,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]

@@ -72,6 +72,9 @@ func main() {
 	backupsOn := flag.Bool("backups", false, "enable site backups and restores, locally and to S3 (needs --webserver)")
 	importsOn := flag.Bool("imports", false, "enable importing Virtualmin backups (needs --webserver)")
 	importDir := flag.String("import-dir", "", "folder admins copy Virtualmin backups to for import (default: STATE/imports/incoming; same filesystem as the state directory)")
+	dnsOn := flag.Bool("dns", false, "enable DNS hosting: BIND primary zones for site domains (needs --webserver)")
+	dnsService := flag.String("dns-service", "named", "systemd unit of BIND (named on current Debian/Ubuntu, bind9 on older ones)")
+	mailOn := flag.Bool("mail", false, "enable e-mail for site domains: Postfix, Dovecot and OpenDKIM (needs --webserver)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -540,6 +543,19 @@ func main() {
 		log.Printf("Virtualmin import enabled (incoming folder: %s)", im.Incoming)
 	}
 
+	if *dnsOn {
+		if s.Domains == nil {
+			log.Fatal("--dns needs --webserver: zones exist for the domains of mycpanel sites")
+		}
+		setupDNS(s, *stateDir, *sandbox, *dnsService)
+	}
+	if *mailOn {
+		if s.Domains == nil {
+			log.Fatal("--mail needs --webserver: mail exists for the domains of mycpanel sites")
+		}
+		setupMail(s, *stateDir, *sandbox)
+	}
+
 	// Service control: the web server and installed PHP-FPMs are always
 	// listed; the impact preview counts what a stop or restart affects.
 	if *sandbox != "" {
@@ -548,6 +564,14 @@ func main() {
 	}
 	if s.Domains != nil {
 		s.Services.Allow(s.Domains.Web.Service)
+		if s.DNS != nil {
+			s.Services.Allow(s.DNSService)
+		}
+		if s.Mail != nil {
+			for _, u := range []string{"postfix", "dovecot", "mycpanel-opendkim"} {
+				s.Services.Allow(u)
+			}
+		}
 		for _, v := range s.Domains.PHP.List() {
 			s.Services.Allow("php" + v + "-fpm")
 		}
@@ -628,6 +652,17 @@ func impact(s *server.Server, unit, action string) []string {
 		}
 		if php > 0 {
 			out = append(out, fmt.Sprintf("%d PHP site(s) on %s will %s", php, unit, verb))
+		}
+	}
+	if s.Mail != nil && (unit == "postfix" || unit == "dovecot") {
+		if o, err := s.Mail.Overview(); err == nil && len(o.Domains) > 0 {
+			what := map[string]string{"postfix": "receive or send mail", "dovecot": "get mail delivered or read it"}[unit]
+			out = append(out, fmt.Sprintf("%d mail domain(s) cannot %s", len(o.Domains), what))
+		}
+	}
+	if s.DNS != nil && unit == s.DNSService {
+		if zs, err := s.DNS.Zones(); err == nil && len(zs) > 0 {
+			out = append(out, fmt.Sprintf("%d DNS zone(s) will %s (secondary servers keep answering for a while)", len(zs), verb))
 		}
 	}
 	if s.Databases != nil {

@@ -17,7 +17,20 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --limits \
   --files \
   --backups \
-  --imports
+  --imports \
+  --dns \
+  --mail
+# --dns: BIND primary zones for site domains (apt install bind9 bind9-utils;
+# the unit is named, or pass --dns-service bind9 on older releases). Zones
+# live in /var/lib/bind/mycpanel, listed in /etc/bind/named.conf.mycpanel
+# (included from named.conf.local). Set the name servers in the panel
+# (Mail & DNS settings) before hosting zones; open port 53 (UDP and TCP).
+# --mail: e-mail for site domains (apt install postfix dovecot-core
+# dovecot-imapd dovecot-pop3d dovecot-lmtpd opendkim; Dovecot 2.3 or 2.4).
+# Set it up in the panel (Mail & DNS settings): main.cf values it changes
+# are recorded and restored when mail is turned off. Mail is stored in
+# /home/USER/mailboxes; DKIM keys in /etc/mycpanel/opendkim. Open ports 25,
+# 465, 587, 993 and 995, and set the server's reverse DNS to the mail host.
 # --imports: Virtualmin import. Backups are kept in
 # /var/lib/mycpanel/imports/ID until removed in the panel; bigger ones can
 # be copied (as root) to /var/lib/mycpanel/imports/incoming. Files are

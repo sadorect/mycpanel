@@ -27,6 +27,12 @@
                     <flux:sidebar.item icon="archive-box" :href="route('backups')" :current="request()->routeIs('backups')" wire:navigate>
                         {{ __('Backups') }}
                     </flux:sidebar.item>
+                    <flux:sidebar.item icon="envelope" :href="route('mail')" :current="request()->routeIs('mail')" wire:navigate>
+                        {{ __('Mail') }}
+                    </flux:sidebar.item>
+                    <flux:sidebar.item icon="globe-europe-africa" :href="route('dns')" :current="request()->routeIs('dns')" wire:navigate>
+                        {{ __('DNS') }}
+                    </flux:sidebar.item>
                 </flux:sidebar.group>
 
                 @if (auth()->user()->isAdmin())
@@ -48,6 +54,9 @@
                         </flux:sidebar.item>
                         <flux:sidebar.item icon="arrow-down-on-square-stack" :href="route('admin.import')" :current="request()->routeIs('admin.import')" wire:navigate>
                             {{ __('Import from Virtualmin') }}
+                        </flux:sidebar.item>
+                        <flux:sidebar.item icon="at-symbol" :href="route('admin.mail-dns')" :current="request()->routeIs('admin.mail-dns')" wire:navigate>
+                            {{ __('Mail & DNS settings') }}
                         </flux:sidebar.item>
                         <flux:sidebar.item icon="users" :href="route('admin.users')" :current="request()->routeIs('admin.users')" wire:navigate>
                             {{ __('Users') }}

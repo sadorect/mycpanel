@@ -1,0 +1,564 @@
+<?php
+
+use App\Audit\AuditLogger;
+use App\Models\Domain;
+use App\Services\Agent\AgentClient;
+use App\Services\Agent\AgentException;
+use Flux\Flux;
+use Illuminate\Support\Facades\Auth;
+use Livewire\Attributes\Title;
+use Livewire\Attributes\Url;
+use Livewire\Component;
+
+/**
+ * E-mail for a site's domain: mailboxes (stored in the owning account's
+ * home), forwarders and catch-all, and the DNS records mail needs. Owners
+ * manage their domains; admins any. Passwords are shown once.
+ */
+new #[Title('Mail')] class extends Component {
+    #[Url]
+    public string $domain = '';
+
+    public string $newLocal = '';
+    public int $newQuota = 1024;
+
+    public ?string $quotaFor = null;
+    public int $quota = 0;
+
+    public ?string $deleting = null;
+    public string $confirmAddress = '';
+
+    public ?string $aliasOriginal = null; // '' = new alias
+    public string $aliasLocal = '';
+    public string $aliasTo = '';
+
+    /** domain-level action awaiting confirmation: enable | disable */
+    public ?string $action = null;
+    public ?array $preview = null;
+
+    /** @var array{address: string, password: string}|null shown once */
+    public ?array $revealed = null;
+    public ?array $checks = null;
+    public ?string $error = null;
+
+    /** @return list<string> */
+    public function domains(): array
+    {
+        $q = Domain::query()->whereIn('status', ['active', 'updating']);
+        if (! Auth::user()->isAdmin()) {
+            $q->where('owner_id', Auth::id());
+        }
+
+        return $q->orderBy('domain')->pluck('domain')->all();
+    }
+
+    public function mount(): void
+    {
+        $list = $this->domains();
+        if (! in_array($this->domain, $list, true)) {
+            $this->domain = $list[0] ?? '';
+        }
+    }
+
+    public function updatedDomain(): void
+    {
+        $this->reset('checks', 'error', 'revealed');
+    }
+
+    private function authorizeDomain(): Domain
+    {
+        abort_unless($this->domain !== '' && in_array($this->domain, $this->domains(), true), 403);
+
+        return Domain::where('domain', $this->domain)->firstOrFail();
+    }
+
+    private function agentError(AgentException $e): string
+    {
+        report($e);
+
+        return $e->isPermanent() || in_array($e->getCode(), [422, 500, 502], true) ? $e->detail() : __('The host agent is not reachable.');
+    }
+
+    private function mailView(): ?array
+    {
+        try {
+            return app(AgentClient::class)->mailDomain($this->domain);
+        } catch (AgentException $e) {
+            if ($e->getCode() === 404) {
+                return null;
+            }
+            throw $e;
+        }
+    }
+
+    private function audit(string $event, array $meta = []): void
+    {
+        AuditLogger::record($event, $this->authorizeDomain()->owner, ['domain' => $this->domain] + $meta);
+    }
+
+    // ---- turning mail on and off ----
+
+    public function ask(string $action): void
+    {
+        $this->authorizeDomain();
+        abort_unless(in_array($action, ['enable', 'disable'], true), 400);
+        $this->action = $action;
+        $this->reset('preview', 'error');
+        try {
+            $agent = app(AgentClient::class);
+            $this->preview = $action === 'enable' ? $agent->enableMailDomain($this->domain, true) : $agent->disableMailDomain($this->domain, true);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+        }
+        Flux::modal('mail-action')->show();
+    }
+
+    public function applyAction(): void
+    {
+        $this->authorizeDomain();
+        abort_unless($this->action && $this->preview, 422);
+        $this->error = null;
+        try {
+            $agent = app(AgentClient::class);
+            $this->action === 'enable' ? $agent->enableMailDomain($this->domain) : $agent->disableMailDomain($this->domain);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return;
+        }
+        $this->audit($this->action === 'enable' ? 'mail.domain_enabled' : 'mail.domain_disabled');
+        Flux::modal('mail-action')->close();
+        Flux::toast(variant: 'success', text: $this->action === 'enable' ? __('Mail is on for :d.', ['d' => $this->domain]) : __('Mail is off for :d.', ['d' => $this->domain]));
+        $this->reset('action', 'preview', 'checks');
+    }
+
+    // ---- mailboxes ----
+
+    public function createMailbox(): void
+    {
+        $this->authorizeDomain();
+        $this->newLocal = strtolower(trim($this->newLocal));
+        $this->validate([
+            'newLocal' => ['required', 'string', 'max:64', 'regex:/^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$/', 'not_regex:/\.\./'],
+            'newQuota' => ['integer', 'min:0', 'max:1048576'],
+        ], ['newLocal.regex' => __('Use lowercase letters, digits, dots, hyphens or underscores.')]);
+        $this->error = null;
+        try {
+            $res = app(AgentClient::class)->createMailbox($this->domain, $this->newLocal, $this->newQuota);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return;
+        }
+        $this->audit('mail.mailbox_created', ['address' => $this->newLocal.'@'.$this->domain, 'quota_mb' => $this->newQuota]);
+        $this->reveal($this->newLocal.'@'.$this->domain, $res['password'] ?? '');
+        $this->reset('newLocal');
+    }
+
+    private function passwordRecentlyConfirmed(): bool
+    {
+        $at = (int) session('auth.password_confirmed_at', 0);
+
+        return $at > 0 && time() - $at < (int) config('auth.password_timeout', 10800);
+    }
+
+    public function resetPassword(string $local): mixed
+    {
+        $this->authorizeDomain();
+        // a stolen session must not quietly obtain mailbox credentials
+        if (! $this->passwordRecentlyConfirmed()) {
+            session()->put('url.intended', route('mail', ['domain' => $this->domain]));
+
+            return $this->redirectRoute('password.confirm');
+        }
+        $this->error = null;
+        try {
+            $res = app(AgentClient::class)->resetMailboxPassword($this->domain, $local);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return null;
+        }
+        $this->audit('mail.password_reset', ['address' => $local.'@'.$this->domain]);
+        $this->reveal($local.'@'.$this->domain, $res['password'] ?? '');
+
+        return null;
+    }
+
+    private function reveal(string $address, string $password): void
+    {
+        $this->revealed = ['address' => $address, 'password' => $password];
+        Flux::modal('mail-password')->show();
+    }
+
+    public function forgetPassword(): void
+    {
+        $this->revealed = null;
+        Flux::modal('mail-password')->close();
+    }
+
+    public function editQuota(string $local): void
+    {
+        $this->authorizeDomain();
+        $box = collect($this->mailView()['mailboxes'] ?? [])->firstWhere('local', $local);
+        abort_unless($box, 404);
+        $this->quotaFor = $local;
+        $this->quota = $box['quota_mb'];
+        $this->resetErrorBag();
+        Flux::modal('mail-quota')->show();
+    }
+
+    public function saveQuota(): void
+    {
+        $this->authorizeDomain();
+        $this->validate(['quota' => ['integer', 'min:0', 'max:1048576']]);
+        $this->error = null;
+        try {
+            app(AgentClient::class)->updateMailbox($this->domain, $this->quotaFor, $this->quota);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return;
+        }
+        $this->audit('mail.mailbox_updated', ['address' => $this->quotaFor.'@'.$this->domain, 'quota_mb' => $this->quota]);
+        Flux::modal('mail-quota')->close();
+        $this->quotaFor = null;
+    }
+
+    public function askDelete(string $local): void
+    {
+        $this->authorizeDomain();
+        $this->deleting = $local;
+        $this->reset('confirmAddress', 'error');
+        Flux::modal('mail-delete')->show();
+    }
+
+    public function deleteMailbox(): void
+    {
+        $this->authorizeDomain();
+        $address = $this->deleting.'@'.$this->domain;
+        $this->resetErrorBag();
+        if ($this->confirmAddress !== $address) {
+            $this->addError('confirmAddress', __('Type the address to confirm.'));
+
+            return;
+        }
+        $this->error = null;
+        try {
+            app(AgentClient::class)->deleteMailbox($this->domain, $this->deleting);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return;
+        }
+        $this->audit('mail.mailbox_deleted', ['address' => $address]);
+        Flux::modal('mail-delete')->close();
+        Flux::toast(variant: 'success', text: __(':a and its mail were deleted.', ['a' => $address]));
+        $this->reset('deleting', 'confirmAddress');
+    }
+
+    // ---- forwarders ----
+
+    public function editAlias(string $local = ''): void
+    {
+        $this->authorizeDomain();
+        $alias = collect($this->mailView()['aliases'] ?? [])->firstWhere('local', $local);
+        $this->aliasOriginal = $alias ? $local : '';
+        $this->aliasLocal = $alias['local'] ?? '';
+        $this->aliasTo = implode("\n", $alias['to'] ?? []);
+        $this->resetErrorBag();
+        $this->error = null;
+        Flux::modal('mail-alias')->show();
+    }
+
+    private function saveAliases(array $aliases, array $meta): bool
+    {
+        $this->error = null;
+        try {
+            app(AgentClient::class)->setMailAliases($this->domain, $aliases);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return false;
+        }
+        $this->audit('mail.aliases_changed', $meta);
+
+        return true;
+    }
+
+    public function saveAlias(): void
+    {
+        $this->authorizeDomain();
+        $this->aliasLocal = strtolower(trim($this->aliasLocal));
+        $this->validate([
+            'aliasLocal' => ['required', 'string', 'max:64', 'regex:/^(\*|[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?)$/'],
+            'aliasTo' => ['required', 'string', 'max:5000'],
+        ]);
+        $to = array_values(array_filter(array_map('trim', preg_split('/[\s,;]+/', strtolower($this->aliasTo)))));
+        $aliases = collect($this->mailView()['aliases'] ?? [])->reject(fn ($a) => $a['local'] === $this->aliasOriginal || $a['local'] === $this->aliasLocal)
+            ->push(['local' => $this->aliasLocal, 'to' => $to])->values()->all();
+        if ($this->saveAliases($aliases, ['alias' => $this->aliasLocal, 'to' => $to])) {
+            Flux::modal('mail-alias')->close();
+            $this->aliasOriginal = null;
+        }
+    }
+
+    public function deleteAlias(string $local): void
+    {
+        $this->authorizeDomain();
+        $aliases = collect($this->mailView()['aliases'] ?? [])->reject(fn ($a) => $a['local'] === $local)->values()->all();
+        $this->saveAliases($aliases, ['alias' => $local, 'removed' => true]);
+    }
+
+    public function check(): void
+    {
+        $this->authorizeDomain();
+        try {
+            $this->checks = app(AgentClient::class)->mailCheck($this->domain);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+        }
+    }
+
+    public function with(): array
+    {
+        $view = null;
+        $overview = null;
+        $agentError = null;
+        if ($this->domain !== '') {
+            $this->authorizeDomain();
+            try {
+                $overview = app(AgentClient::class)->mailOverview();
+                $view = $this->mailView();
+            } catch (AgentException $e) {
+                if ($e->getCode() !== 503) {
+                    report($e);
+                }
+                $agentError = $e->getCode() === 503 ? __('Mail is not enabled on the agent (start it with --mail).') : __('The host agent is not reachable.');
+            }
+        }
+
+        return ['view' => $view, 'setup' => $overview['setup'] ?? null, 'domainList' => $this->domains(), 'agentError' => $agentError];
+    }
+};
+?>
+
+@php
+    $human = fn (int $b) => $b >= 1073741824 ? round($b / 1073741824, 1).' GB' : ($b >= 1048576 ? round($b / 1048576, 1).' MB' : round($b / 1024).' KB');
+    $recordValue = fn (array $r) => match ($r['type']) { 'MX' => ($r['priority'] ?? 0).' '.$r['value'], default => $r['value'] };
+    $fullName = fn (array $r) => $r['name'] === '@' ? $domain : $r['name'].'.'.$domain;
+@endphp
+
+<div class="flex h-full w-full flex-1 flex-col gap-4">
+    <flux:heading size="xl">{{ __('Mail') }}</flux:heading>
+    @if (! $domainList)
+        <flux:text>{{ __('You have no sites yet.') }}</flux:text>
+    @else
+        @if (count($domainList) > 1)
+            <flux:select wire:model.live="domain" :label="__('Domain')" class="max-w-xs">
+                @foreach ($domainList as $d)
+                    <flux:select.option :value="$d">{{ $d }}</flux:select.option>
+                @endforeach
+            </flux:select>
+        @endif
+        @if ($error)
+            <flux:callout variant="danger" icon="exclamation-triangle"><pre class="whitespace-pre-wrap text-xs">{{ $error }}</pre></flux:callout>
+        @endif
+        @if ($agentError)
+            <flux:callout variant="warning" icon="exclamation-triangle">{{ $agentError }}</flux:callout>
+        @elseif (! ($setup['enabled'] ?? false))
+            <flux:callout icon="information-circle">{{ __('Mail is not set up on this server yet: an administrator sets it up in Mail & DNS settings.') }}</flux:callout>
+        @elseif (! $view)
+            <flux:card class="space-y-3">
+                <flux:heading>{{ __('Mail is off for :d', ['d' => $domain]) }}</flux:heading>
+                <flux:text>{{ __('Turn it on to create mailboxes and forwarders. Mail is stored in the account\'s home and counts toward its disk space.') }}</flux:text>
+                <div><flux:button variant="primary" icon="envelope" wire:click="ask('enable')">{{ __('Turn on mail for :d', ['d' => $domain]) }}</flux:button></div>
+            </flux:card>
+        @else
+            <flux:card class="space-y-1">
+                <flux:heading>{{ __('Connection settings for mail programs') }}</flux:heading>
+                <flux:text size="sm">{{ __('Server for incoming and outgoing mail: :h. User name: the full address.', ['h' => $view['hostname']]) }}</flux:text>
+                <flux:text size="sm">{{ __('IMAP: port 993 (SSL/TLS). POP3: port 995 (SSL/TLS). Sending (SMTP): port 465 (SSL/TLS) or 587 (STARTTLS), with login.') }}</flux:text>
+                <flux:text size="sm">{{ __('Messages up to :n MB. Sub-addresses work: name+anything@:d arrives in name@:d.', ['n' => $view['size_limit_mb'], 'd' => $domain]) }}</flux:text>
+            </flux:card>
+
+            <flux:heading size="lg">{{ __('Mailboxes') }}</flux:heading>
+            <form wire:submit="createMailbox" class="flex flex-wrap items-end gap-3">
+                <flux:input.group :label="__('New mailbox')" class="max-w-sm">
+                    <flux:input wire:model="newLocal" placeholder="info" />
+                    <flux:input.group.suffix>{{ '@'.$domain }}</flux:input.group.suffix>
+                </flux:input.group>
+                <flux:input type="number" wire:model="newQuota" :label="__('Quota (MB, 0 = none)')" min="0" class="max-w-40" />
+                <flux:button type="submit" variant="primary" icon="plus">{{ __('Create') }}</flux:button>
+            </form>
+            @error('newLocal') <flux:text class="text-red-600">{{ $message }}</flux:text> @enderror
+            <flux:table>
+                <flux:table.columns>
+                    <flux:table.column>{{ __('Address') }}</flux:table.column>
+                    <flux:table.column>{{ __('Used') }}</flux:table.column>
+                    <flux:table.column></flux:table.column>
+                </flux:table.columns>
+                <flux:table.rows>
+                    @forelse ($view['mailboxes'] as $m)
+                        @php
+                            $used = $m['used_bytes'] ?? null;
+                            $pct = $m['quota_mb'] > 0 && $used !== null ? min(100, (int) round($used * 100 / ($m['quota_mb'] * 1048576))) : null;
+                        @endphp
+                        <flux:table.row :key="$m['local']" data-test="mailbox">
+                            <flux:table.cell class="font-mono">{{ $m['address'] }}</flux:table.cell>
+                            <flux:table.cell class="min-w-48">
+                                <div class="text-sm">{{ $used !== null ? $human($used) : '?' }} {{ $m['quota_mb'] > 0 ? __('of :q', ['q' => $human($m['quota_mb'] * 1048576)]) : __('(no quota)') }}</div>
+                                @if ($pct !== null)
+                                    <div class="mt-1 h-1.5 w-full rounded bg-zinc-200 dark:bg-zinc-700"><div class="h-1.5 rounded {{ $pct >= 90 ? 'bg-red-500' : ($pct >= 75 ? 'bg-amber-500' : 'bg-green-500') }}" style="width: {{ $pct }}%"></div></div>
+                                @endif
+                            </flux:table.cell>
+                            <flux:table.cell>
+                                <div class="flex justify-end gap-2">
+                                    <flux:button size="sm" wire:click="resetPassword('{{ $m['local'] }}')">{{ __('New password') }}</flux:button>
+                                    <flux:button size="sm" wire:click="editQuota('{{ $m['local'] }}')">{{ __('Quota') }}</flux:button>
+                                    <flux:button size="sm" variant="danger" wire:click="askDelete('{{ $m['local'] }}')">{{ __('Delete') }}</flux:button>
+                                </div>
+                            </flux:table.cell>
+                        </flux:table.row>
+                    @empty
+                        <flux:table.row><flux:table.cell colspan="3">{{ __('No mailboxes yet.') }}</flux:table.cell></flux:table.row>
+                    @endforelse
+                </flux:table.rows>
+            </flux:table>
+
+            <div class="flex items-end justify-between">
+                <flux:heading size="lg">{{ __('Forwarders') }}</flux:heading>
+                <flux:button icon="plus" wire:click="editAlias('')">{{ __('Add forwarder') }}</flux:button>
+            </div>
+            <flux:table>
+                <flux:table.rows>
+                    @forelse ($view['aliases'] as $a)
+                        <flux:table.row :key="'a-'.$a['local']" data-test="alias">
+                            <flux:table.cell class="font-mono">{{ $a['local'] === '*' ? __('everything else (catch-all)') : $a['local'].'@'.$domain }}</flux:table.cell>
+                            <flux:table.cell class="font-mono text-xs">→ {{ implode(', ', $a['to']) }}</flux:table.cell>
+                            <flux:table.cell>
+                                <div class="flex justify-end gap-2">
+                                    <flux:button size="sm" wire:click="editAlias('{{ $a['local'] }}')">{{ __('Edit') }}</flux:button>
+                                    <flux:button size="sm" variant="danger" wire:click="deleteAlias('{{ $a['local'] }}')" wire:confirm="{{ __('Delete this forwarder?') }}">{{ __('Delete') }}</flux:button>
+                                </div>
+                            </flux:table.cell>
+                        </flux:table.row>
+                    @empty
+                        <flux:table.row><flux:table.cell>{{ __('No forwarders.') }}</flux:table.cell></flux:table.row>
+                    @endforelse
+                </flux:table.rows>
+            </flux:table>
+
+            <div class="flex items-end justify-between">
+                <flux:heading size="lg">{{ __('DNS records for mail') }}</flux:heading>
+                <flux:button size="sm" icon="magnifying-glass" wire:click="check">{{ __('Check public DNS') }}</flux:button>
+            </div>
+            <flux:text size="sm">
+                {{ $view['zone_hosted'] ? __('This server hosts the zone of :d: these records are published automatically. A record of your own with the same name and type (on the DNS page) replaces the panel\'s.', ['d' => $domain]) : __('Publish these records where the DNS of :d is hosted:', ['d' => $domain]) }}
+            </flux:text>
+            <flux:table>
+                <flux:table.rows>
+                    @foreach ($view['records'] as $r)
+                        <flux:table.row data-test="mail-record">
+                            <flux:table.cell class="font-mono text-xs">{{ $fullName($r) }}</flux:table.cell>
+                            <flux:table.cell>{{ $r['type'] }}</flux:table.cell>
+                            <flux:table.cell class="max-w-lg"><flux:input :value="$recordValue($r)" readonly copyable size="sm" class="font-mono text-xs" /></flux:table.cell>
+                        </flux:table.row>
+                    @endforeach
+                </flux:table.rows>
+            </flux:table>
+            @if ($checks)
+                <div class="space-y-1" data-test="mail-checks">
+                    @foreach ($checks as $c)
+                        <div class="flex items-start gap-2 text-sm">
+                            <flux:badge size="sm" :color="$c['ok'] ? 'green' : 'amber'">{{ $c['name'] }}</flux:badge>
+                            <span>{{ $c['detail'] }}</span>
+                        </div>
+                    @endforeach
+                </div>
+            @endif
+
+            @if (! $view['mailboxes'])
+                <div><flux:button size="sm" variant="danger" wire:click="ask('disable')">{{ __('Turn off mail for :d', ['d' => $domain]) }}</flux:button></div>
+            @endif
+        @endif
+    @endif
+
+    <flux:modal name="mail-action" class="max-w-2xl">
+        <div class="space-y-4">
+            <flux:heading size="lg">{{ $action === 'enable' ? __('Turn on mail for :d', ['d' => $domain]) : __('Turn off mail for :d', ['d' => $domain]) }}</flux:heading>
+            @if ($preview)
+                <ol class="list-decimal space-y-1 ps-5 text-sm">
+                    @foreach ($preview['steps'] ?? [] as $s)
+                        <li>{{ $s }}</li>
+                    @endforeach
+                </ol>
+                @foreach ($preview['notes'] ?? [] as $n)
+                    <flux:callout icon="information-circle">{{ $n }}</flux:callout>
+                @endforeach
+            @endif
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                @if ($preview)
+                    <flux:button :variant="$action === 'disable' ? 'danger' : 'primary'" wire:click="applyAction">{{ __('Apply') }}</flux:button>
+                @endif
+            </div>
+        </div>
+    </flux:modal>
+
+    <flux:modal name="mail-password" class="max-w-lg" :dismissible="false" :closable="false">
+        @if ($revealed)
+            <div class="space-y-4" data-test="mail-password">
+                <flux:heading size="lg">{{ __('Password for :a', ['a' => $revealed['address']]) }}</flux:heading>
+                <flux:callout variant="warning" icon="key">{{ __('Copy it now. It is not stored anywhere and cannot be shown again; you can only set a new one.') }}</flux:callout>
+                <flux:input :value="$revealed['password']" readonly copyable class="font-mono" :label="__('Password')" />
+                <div class="flex justify-end"><flux:button variant="primary" wire:click="forgetPassword">{{ __('I have saved it') }}</flux:button></div>
+            </div>
+        @endif
+    </flux:modal>
+
+    <flux:modal name="mail-quota" class="max-w-md">
+        <form wire:submit="saveQuota" class="space-y-4">
+            <flux:heading size="lg">{{ __('Quota for :a', ['a' => $quotaFor.'@'.$domain]) }}</flux:heading>
+            <flux:input type="number" wire:model="quota" :label="__('MB (0 = no quota)')" min="0" />
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary">{{ __('Save') }}</flux:button>
+            </div>
+        </form>
+    </flux:modal>
+
+    <flux:modal name="mail-delete" class="max-w-md">
+        <form wire:submit="deleteMailbox" class="space-y-4">
+            <flux:heading size="lg">{{ __('Delete :a', ['a' => $deleting.'@'.$domain]) }}</flux:heading>
+            <flux:callout variant="danger" icon="exclamation-triangle">{{ __('All mail in it is deleted. This cannot be undone.') }}</flux:callout>
+            <flux:input wire:model="confirmAddress" :label="__('Type :a to confirm', ['a' => $deleting.'@'.$domain])" />
+            @if ($error)
+                <flux:callout variant="danger" icon="exclamation-triangle">{{ $error }}</flux:callout>
+            @endif
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="danger">{{ __('Delete') }}</flux:button>
+            </div>
+        </form>
+    </flux:modal>
+
+    <flux:modal name="mail-alias" class="max-w-lg">
+        <form wire:submit="saveAlias" class="space-y-4">
+            <flux:heading size="lg">{{ $aliasOriginal ? __('Edit forwarder') : __('New forwarder') }}</flux:heading>
+            <flux:input.group :label="__('Address')">
+                <flux:input wire:model="aliasLocal" placeholder="sales" />
+                <flux:input.group.suffix>{{ '@'.$domain }}</flux:input.group.suffix>
+            </flux:input.group>
+            <flux:text size="sm">{{ __('Use * for a catch-all: mail to any address without a mailbox or forwarder of its own. To keep a copy in a mailbox of the same name, include its address.') }}</flux:text>
+            <flux:textarea wire:model="aliasTo" rows="3" class="font-mono" :label="__('Deliver to (one address per line)')" />
+            @if ($error)
+                <flux:callout variant="danger" icon="exclamation-triangle">{{ $error }}</flux:callout>
+            @endif
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary">{{ __('Save') }}</flux:button>
+            </div>
+        </form>
+    </flux:modal>
+</div>
