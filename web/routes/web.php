@@ -1,8 +1,8 @@
 <?php
 
 use App\Http\Controllers\BackupDownloadController;
-use App\Http\Controllers\FileDownloadController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\FileDownloadController;
 use App\Http\Controllers\LogDownloadController;
 use App\Http\Controllers\UsernameAvailabilityController;
 use Illuminate\Support\Facades\Route;
@@ -35,6 +35,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/sftp', 'pages::admin.sftp')->name('admin.sftp');
         Route::livewire('admin/limits', 'pages::admin.limits')->name('admin.limits');
         Route::livewire('admin/backups', 'pages::admin.backups')->name('admin.backups');
+        Route::livewire('admin/import', 'pages::admin.import')->name('admin.import');
     });
 });
 

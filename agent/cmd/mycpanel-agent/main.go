@@ -35,6 +35,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sftp"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
+	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
 func main() {
@@ -69,6 +70,8 @@ func main() {
 	filesOn := flag.Bool("files", false, "enable the web file manager for site owners (needs --webserver)")
 	limitsOn := flag.Bool("limits", false, "enable per-account CPU, memory, process and disk limits (needs --webserver)")
 	backupsOn := flag.Bool("backups", false, "enable site backups and restores, locally and to S3 (needs --webserver)")
+	importsOn := flag.Bool("imports", false, "enable importing Virtualmin backups (needs --webserver)")
+	importDir := flag.String("import-dir", "", "folder admins copy Virtualmin backups to for import (default: STATE/imports/incoming; same filesystem as the state directory)")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -467,6 +470,74 @@ func main() {
 		s.Backups = &backup.Manager{Sites: s.Domains, DBs: s.Databases, AsUser: asUser, Agent: server.Version,
 			Dir: filepath.Join(state, "backups", "sites"), ConfigPath: filepath.Join(state, "backup-s3.json")}
 		log.Printf("backups enabled (local: %s)", s.Backups.Dir)
+	}
+
+	if *importsOn {
+		if s.Domains == nil {
+			log.Fatal("--imports needs --webserver: an import creates mycpanel sites")
+		}
+		state := *stateDir
+		asUser := func(user string, argv []string) []string {
+			return append([]string{"runuser", "-u", user, "--"}, argv...)
+		}
+		dm := s.Domains
+		siteUser := func(u string) bool {
+			recs, _ := dm.List()
+			for _, r := range recs {
+				if r.User == u {
+					return true
+				}
+			}
+			return false
+		}
+		userTaken := func(u string) bool {
+			if _, err := user.Lookup(u); err == nil {
+				return true
+			}
+			return siteUser(u)
+		}
+		if *sandbox != "" {
+			root, _ := filepath.Abs(*sandbox)
+			state = filepath.Join(root, "var/lib/mycpanel")
+			asUser = func(_ string, argv []string) []string { return argv }
+			userTaken = siteUser // sandbox accounts are not real users
+		} else if _, err := exec.LookPath("runuser"); err != nil {
+			log.Fatal("--imports: runuser not found (util-linux)")
+		}
+		im := &vimport.Manager{Dir: filepath.Join(state, "imports"), Incoming: *importDir, Sites: dm, UserTaken: userTaken,
+			PHP: func() string {
+				l := dm.PHP.List()
+				if len(l) == 0 {
+					return ""
+				}
+				return l[len(l)-1]
+			},
+			AsUser: asUser}
+		if im.Incoming == "" {
+			im.Incoming = filepath.Join(im.Dir, "incoming")
+		}
+		if err := os.MkdirAll(im.Incoming, 0o700); err != nil {
+			log.Fatalf("--imports: %v", err)
+		}
+		// interfaces must stay nil when a feature is off
+		if s.Databases != nil {
+			db := s.Databases
+			im.DBs = db
+			im.DBTaken = func(engine, name string) bool {
+				recs, _ := db.List()
+				for _, r := range recs {
+					if r.Engine == engine && r.Name == name {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		if s.Cron != nil {
+			im.Cron = s.Cron
+		}
+		s.Imports = im
+		log.Printf("Virtualmin import enabled (incoming folder: %s)", im.Incoming)
 	}
 
 	// Service control: the web server and installed PHP-FPMs are always

@@ -2,6 +2,7 @@
 
 namespace App\Services\Agent;
 
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
@@ -16,8 +17,7 @@ class AgentClient
         private readonly Factory $http,
         private readonly string $socket,
         private readonly int $timeout = 5,
-    ) {
-    }
+    ) {}
 
     public function health(): array
     {
@@ -233,7 +233,7 @@ class AgentClient
     public function writeFile(string $user, string $path, mixed $content, bool $overwrite = false, ?int $expectMtime = null): array
     {
         $query = http_build_query(array_filter(['user' => $user, 'path' => $path, 'overwrite' => $overwrite ? '1' : null, 'expect_mtime' => $expectMtime], fn ($v) => $v !== null));
-        $body = is_string($content) ? $content : \GuzzleHttp\Psr7\Utils::streamFor($content);
+        $body = is_string($content) ? $content : Utils::streamFor($content);
         try {
             $response = $this->request()->timeout(self::LONG)->withBody($body, 'application/octet-stream')->post('http://agent/v1/files/write?'.$query);
         } catch (ConnectionException $e) {
@@ -380,6 +380,65 @@ class AgentClient
     }
 
     /** Backups and restores may run for hours; the agent bounds them at 6 h. */
+    /** Virtualmin imports, the backups waiting in the incoming folder, and the folder. */
+    public function imports(): array
+    {
+        return $this->get('/v1/imports', [], 60);
+    }
+
+    /** One import with its analysis, result and journal. */
+    public function import(string $id): array
+    {
+        return $this->get('/v1/imports', ['id' => $id], 60);
+    }
+
+    /** Streams a Virtualmin backup to the agent; returns the new import. */
+    public function uploadImport(string $name, mixed $stream): array
+    {
+        try {
+            $response = $this->request()->timeout(self::LONG)->withBody(Utils::streamFor($stream), 'application/octet-stream')
+                ->post('http://agent/v1/imports/upload?'.http_build_query(['name' => $name]));
+        } catch (ConnectionException $e) {
+            throw new AgentException('Host agent unreachable: '.$e->getMessage(), 0, $e);
+        }
+        if ($response->failed()) {
+            $json = $response->json() ?? [];
+            throw new AgentException('Agent error on /v1/imports/upload: '.($json['error'] ?? 'HTTP '.$response->status()), $response->status(), body: is_array($json) ? $json : []);
+        }
+
+        return $response->json() ?? [];
+    }
+
+    /** Takes a backup from the incoming folder into a new import. */
+    public function adoptImport(string $name): array
+    {
+        return $this->post('/v1/imports/adopt', ['name' => $name], 600);
+    }
+
+    public function analyzeImport(string $id): array
+    {
+        return $this->post('/v1/imports/analyze', ['id' => $id], self::LONG);
+    }
+
+    /**
+     * @param  list<array{virtualmin_user: string, user: string}>  $accounts
+     * @param  list<array{domain: string, import: bool, php?: string, web_dir?: string}>  $domains
+     */
+    public function applyImport(string $id, array $accounts, array $domains, bool $dryRun = false): array
+    {
+        return $this->post('/v1/imports/apply', ['id' => $id, 'accounts' => $accounts, 'domains' => $domains, 'dry_run' => $dryRun], self::LONG);
+    }
+
+    public function rollbackImport(string $id): array
+    {
+        return $this->post('/v1/imports/rollback', ['id' => $id], self::LONG);
+    }
+
+    public function deleteImport(string $id): array
+    {
+        return $this->post('/v1/imports/delete', ['id' => $id], 600);
+    }
+
     private const LONG = 6 * 3600 + 300;
 
     private function post(string $path, array $body, int $timeout = 120): array

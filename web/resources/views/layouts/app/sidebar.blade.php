@@ -46,6 +46,9 @@
                         <flux:sidebar.item icon="archive-box-arrow-down" :href="route('admin.backups')" :current="request()->routeIs('admin.backups')" wire:navigate>
                             {{ __('Backup settings') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="arrow-down-on-square-stack" :href="route('admin.import')" :current="request()->routeIs('admin.import')" wire:navigate>
+                            {{ __('Import from Virtualmin') }}
+                        </flux:sidebar.item>
                         <flux:sidebar.item icon="users" :href="route('admin.users')" :current="request()->routeIs('admin.users')" wire:navigate>
                             {{ __('Users') }}
                         </flux:sidebar.item>
