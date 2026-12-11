@@ -345,6 +345,18 @@ class AgentClient
     }
 
     /** A real delete dumps the database first, which can take long for big ones. */
+    /**
+     * Installs WordPress into a site's empty web folder, with a database
+     * the panel created. Returns the admin password once.
+     *
+     * @param  array{name: string, user: string, password: string, host?: string}  $db
+     * @return array{domain: string, version: string, url: string, admin_url: string, admin: string, password: string}
+     */
+    public function installWordPress(string $domain, string $title, string $admin, string $email, array $db): array
+    {
+        return $this->post('/v1/wordpress/install', ['domain' => $domain, 'title' => $title, 'admin' => $admin, 'email' => $email, 'db' => $db], 900);
+    }
+
     public function deleteDatabase(string $engine, string $name, bool $dryRun = false): array
     {
         return $this->post('/v1/databases/delete', ['engine' => $engine, 'name' => $name, 'dry_run' => $dryRun], $dryRun ? 120 : 1900);

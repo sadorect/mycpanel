@@ -1092,3 +1092,40 @@ func (m *Manager) LogDir(domain string) (string, error) {
 	}
 	return m.logDir(rec.Domain, rec.User), nil
 }
+
+// SitePaths are where a site lives: absolute paths, and the web folder as
+// its account sees it (from the home, for the file manager).
+type SitePaths struct {
+	Record  *Record
+	Home    string
+	DocRoot string
+	// DocRootRel: "/domains/DOMAIN/public_html[/WEBDIR]"
+	DocRootRel string
+	SiteRel    string // "/domains/DOMAIN"
+}
+
+func (m *Manager) Paths(domain string) (*SitePaths, error) {
+	rec, err := m.Get(domain)
+	if err != nil {
+		return nil, err
+	}
+	site := "/domains/" + rec.Domain
+	rel := site + "/public_html"
+	if rec.WebDir != "" {
+		rel += "/" + rec.WebDir
+	}
+	return &SitePaths{Record: rec, Home: m.home(rec.User), DocRoot: m.docRoot(rec.Domain, rec.User, rec.WebDir), DocRootRel: rel, SiteRel: site}, nil
+}
+
+// URL is the site's address: https when it has a certificate, and the
+// preferred host when one is set.
+func (r *Record) URL() string {
+	scheme, host := "http://", r.Domain
+	if r.HTTPS != nil {
+		scheme = "https://"
+	}
+	if r.Rules != nil && r.Rules.Canonical == "www" {
+		host = "www." + r.Domain
+	}
+	return scheme + host
+}

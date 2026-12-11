@@ -38,6 +38,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sitelogs"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
+	"github.com/sadorect/mycpanel/agent/internal/wordpress"
 )
 
 func main() {
@@ -473,6 +474,24 @@ func main() {
 				return out, err
 			}}
 		log.Printf("file manager enabled")
+
+		// WordPress, installed as the account with the site's command-line PHP
+		phpAsUser := func(user, home string, argv []string) []string {
+			return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password",
+				"--uid=" + user, "--gid=" + user, "--slice=" + domains.Slice(user), "--working-directory=" + home,
+				"--property=RuntimeMaxSec=600", "--description=mycpanel WordPress installer for " + user, "--"}, argv...)
+		}
+		phpBin := func(v string) (string, error) { return exec.LookPath("php" + v) }
+		if *sandbox != "" {
+			phpAsUser = func(_, _ string, argv []string) []string { return argv }
+			phpBin = func(v string) (string, error) {
+				if p, err := exec.LookPath("php" + v); err == nil {
+					return p, nil
+				}
+				return exec.LookPath("php")
+			}
+		}
+		s.WordPress = &wordpress.Installer{Sites: dm, Files: s.Files, StateDir: *stateDir, AsUser: phpAsUser, PHP: phpBin}
 	}
 
 	if *backupsOn {

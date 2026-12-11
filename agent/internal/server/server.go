@@ -39,6 +39,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 	"github.com/sadorect/mycpanel/agent/internal/update"
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
+	"github.com/sadorect/mycpanel/agent/internal/wordpress"
 )
 
 const Version = "0.23.0"
@@ -72,6 +73,8 @@ type Server struct {
 	Apps *apps.Manager
 	// Panel serves the panel itself (nil without --panel-root).
 	Panel *panelsite.Site
+	// WordPress installs WordPress into empty sites (nil without --files).
+	WordPress *wordpress.Installer
 	// Stats are sites' visitor statistics (nil without --webserver).
 	Stats *sitelogs.Stats
 	// Updates installs new releases (nil without --updates).
@@ -446,6 +449,7 @@ func (s *Server) Handler() http.Handler {
 	s.panelRoutes(mux)
 	s.updateRoutes(mux)
 	s.siteLogRoutes(mux)
+	s.wordpressRoutes(mux)
 	s.mailRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
@@ -611,7 +615,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff) || errors.Is(err, errAppsOff) || errors.Is(err, errPanelOff) || errors.Is(err, errUpdatesOff):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff) || errors.Is(err, errAppsOff) || errors.Is(err, errPanelOff) || errors.Is(err, errUpdatesOff) || errors.Is(err, errWordPressOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]

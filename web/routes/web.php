@@ -22,6 +22,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::livewire('apps', 'pages::apps')->name('apps');
     Route::livewire('site-rules', 'pages::site-rules')->name('site-rules');
     Route::livewire('site-logs', 'pages::site-logs')->name('site-logs');
+    Route::livewire('wordpress', 'pages::wordpress')->name('wordpress');
     Route::livewire('files', 'pages::files')->name('files');
     Route::get('files/download', FileDownloadController::class)->name('files.download');
     Route::livewire('backups', 'pages::backups')->name('backups');

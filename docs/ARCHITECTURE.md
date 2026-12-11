@@ -94,6 +94,7 @@ manager were ported (removed in step 22; it is in git history, and
 | `POST /v1/domains/rules` | a site's preferred host, redirects, protected folders (passwords hashed, never logged) and error pages |
 | `GET /v1/sites/logs` | the last lines of a site's access, error, PHP error or slow log, optionally filtered |
 | `GET /v1/sites/stats` | a site's visitor statistics per day for up to 90 days, from its access logs |
+| `POST /v1/wordpress/install` | installs the current WordPress into an empty PHP site with a given database; returns the admin password once |
 | `GET /v1/update` | installed and latest version, settings, the last update (`--updates`) |
 | `POST /v1/update/check` · `/v1/update/settings` · `/v1/update/apply` | look for releases now; automatic updates and channel; download, check and install a release |
 | `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
@@ -1203,6 +1204,36 @@ not mass-assignable). Customers without a plan have no limits.
 - Assigning, creating, changing and deleting plans, and applying limits,
   are recorded in the audit log.
 
+### One-click WordPress (step 26d)
+
+The page **WordPress** installs WordPress into one of the customer's PHP
+sites whose web folder is empty (the welcome page a new site gets is
+allowed and replaced):
+
+1. The `InstallWordPress` job (long-job queue, run once) checks the
+   owner's plan allows another database, creates a MySQL database
+   `SYSUSER_wp` (`_wp2`, ... when taken) and records it.
+2. `POST /v1/wordpress/install` (agent package `wordpress`):
+   - asks wordpress.org's version API for the current release and
+     downloads it over HTTPS from wordpress.org only, checked against the
+     SHA-1 published beside it; kept in `/var/lib/mycpanel/wordpress/`
+     for the next install;
+   - as the site's account (the file manager's helper): writes and
+     extracts the archive next to the site, moves WordPress into the web
+     folder and writes `wp-config.php` (mode 0600, fresh random keys,
+     `FS_METHOD direct` since PHP runs as the account);
+   - runs WordPress's own installer in the site's command-line PHP as the
+     account (`systemd-run`), with the details on stdin and a random admin
+     password. `install.php` is never left open for someone else to reach
+     first.
+   - Any failure after the files arrive takes the web folder back to its
+     welcome page; the panel then drops the database it created.
+3. The admin password is kept encrypted in `wordpress_installs` only until
+   the owner shows it once; neither password is logged.
+
+`scripts/test/wordpress-test.sh` installs the real release into MariaDB
+with PHP 8.4 on Debian 13, then signs in with the returned password.
+
 ### Self-update (step 25)
 
 - **Finding releases**: with `--updates` the agent lists GitHub's releases
@@ -1326,7 +1357,7 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), database web UI, one-click WordPress, API tokens | matching agent operations |
+| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything
