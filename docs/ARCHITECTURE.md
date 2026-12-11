@@ -1076,6 +1076,46 @@ boundaries, forwarded headers, WebSocket echo, whole-site app), and the
 unit checked by `systemd-analyze verify`, which caught a quoted
 `WorkingDirectory=` systemd does not accept.
 
+### Installer and releases (step 24)
+
+- **Releases** (`scripts/build-release.sh`, CI on a `v*` tag): static agent
+  binaries (amd64, arm64), the panel with `vendor/` and built assets, the
+  installer, `SHA256SUMS` and its Ed25519 signature (`SHA256SUMS.sig`,
+  checked with plain `openssl pkeyutl`). The public key is in
+  `scripts/release-pubkey.pem` and is copied into the released `install.sh`;
+  a release whose signature or checksums do not match is refused. The
+  browser reads Reverb's key from a `<meta>` tag, so one build of the assets
+  serves every host.
+- **Supported**: Debian 13+ and Ubuntu 26.04+, because the locked
+  dependencies (Symfony 8) need PHP 8.4.1.
+- **Layout**: `/usr/local/bin/mycpanel-agent`; the panel in
+  `/var/www/mycpanel/releases/VERSION/web` with `current` pointing at the
+  live one (switched in one rename), and what outlives releases in
+  `/var/www/mycpanel/shared` (`.env`, `storage/`, the SQLite database).
+  The panel runs on the distribution's PHP-FPM as `www-data`, whose uid and
+  gid the agent's socket allows. `/etc/mycpanel/install.conf` keeps the
+  choices of the first run, so running the installer again upgrades with
+  them (and repairs what is missing).
+- **The agent serves the panel** (`--panel-root`, `--panel-host`,
+  `--panel-port` 8443): its own vhost on 8443 with `/app` passed to the
+  panel's Reverb, and a port-80 server for the hostname that answers
+  Let's Encrypt's checks and redirects to the panel. Self-signed until a
+  certificate can be had, then Let's Encrypt's, retried every 6 hours and
+  renewed with the sites'.
+- **Units**: the agent's unit is generated with the flags of the chosen
+  features and `ReadWritePaths` for what they write (`/etc`, `/home`,
+  `/var/www`, `/var/mail`, plus `/var/lib/bind`, Postfix/rspamd/postsrsd
+  state for mail); the panel's queue workers, scheduler, Reverb and
+  monitoring broadcaster run as `www-data`.
+- **First admin**: `mycpanel:make-admin EMAIL --setup-link` creates the
+  account with an unknown password and prints a one-time password link;
+  two-factor is set up at the first login.
+- **Setup page** (`/admin/setup`): agent reachable and of the same release,
+  panel certificate (with "Get certificate now"), scheduler and both queue
+  workers (heartbeats the scheduler writes and queues every minute), Reverb,
+  mail for alerts, two-factor, firewall, disk quotas, outgoing port 25 and
+  reverse DNS when mail is on, off-site backups.
+
 ### Firewall and fail2ban (step 21)
 
 The `firewall` package keeps its rules in one nftables table,
@@ -1161,8 +1201,9 @@ Tested:
 | 21 (done) | firewall, brute-force protection, two-factor for admins | firewall page (ports per feature), fail2ban jails, admins must set up two-factor | nftables/ufw rules, fail2ban jails for SSH, mail and the panel |
 | 22 (done) | remove the Node/React prototype | README around the current setup | — |
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
-| 24 | installer | first-run checks page | `install.sh` for Debian 12 / Ubuntu 24.04: packages per feature, agent unit, panel vhost with its certificate, database, workers, firewall |
-| 25 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
+| 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
+| 25 | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
+| 26 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

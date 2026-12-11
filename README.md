@@ -58,7 +58,29 @@ fail2ban…) when they are available; see docs/ARCHITECTURE.md.
 
 ## Installing on a server
 
-There is no installer yet (roadmap step 24). Until then, follow
-`agent/deploy/mycpanel-agent.service` (the agent's flags and the packages
-each feature needs), `web/deploy/` (queue workers, scheduler, Reverb) and
-the setup steps in web/README.md.
+On a fresh Debian 13+ or Ubuntu 26.04+ server (the panel needs PHP 8.4), as root:
+
+```
+curl -fsSLO https://github.com/sadorect/mycpanel/releases/latest/download/install.sh
+bash install.sh --hostname panel.example.com --admin-email you@example.com
+```
+
+It checks the server, shows what it will install and asks once, then
+installs the packages for the chosen features (`--features`, default
+`sftp,cron,files,limits,backups,imports,apps,firewall,databases=mysql`; add
+`mail`, `dns`, `databases=mysql+postgresql`), the agent and the panel from a
+signed release, and turns on the firewall and automatic security updates.
+The panel is at `https://HOSTNAME:8443/` (443 stays free for hosted sites)
+with a Let's Encrypt certificate once the hostname points to the server, a
+self-signed one until then. It prints a one-time link to set the first
+administrator's password; the panel's **Setup** page lists what is left to do
+(reverse DNS for mail, off-site backups, disk quotas...).
+
+Running `install.sh` again upgrades to the newest release with the same
+settings (`--add-feature mail` adds features); `--uninstall` removes the panel
+and the agent but keeps sites, databases, mail and `/home`.
+
+Releases: `scripts/release-key.sh` creates the signing key once; pushing a
+tag `vX.Y.Z` makes CI test, build (`scripts/build-release.sh`), sign and
+publish it. `scripts/test/install-test.sh` installs a release into a
+Debian or Ubuntu container running systemd and checks the result.

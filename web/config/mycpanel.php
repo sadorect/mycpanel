@@ -48,6 +48,9 @@ return [
 
     // Where browsers reach Reverb when not at the panel's own address
     // (which passes /app to it); empty values mean the panel's address.
+    // the release (VERSION is written by scripts/build-release.sh)
+    'version' => is_file(base_path('VERSION')) ? trim((string) file_get_contents(base_path('VERSION'))) : 'dev',
+
     'reverb_public' => [
         'host' => env('REVERB_PUBLIC_HOST'),
         'port' => env('REVERB_PUBLIC_PORT'),

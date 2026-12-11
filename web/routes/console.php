@@ -1,9 +1,11 @@
 <?php
 
+use App\Jobs\Heartbeat;
 use App\Models\Alert;
 use App\Models\AuditLog;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
@@ -18,6 +20,13 @@ Schedule::command('mycpanel:sync-certificates')->hourly();
 
 // Server problems (agent, disks, services, account disk limits) become alerts.
 Schedule::command('mycpanel:check-health')->everyFiveMinutes()->withoutOverlapping();
+
+// Signs of life of the scheduler and both queue workers (the setup page shows them).
+Schedule::call(function () {
+    Cache::put('heartbeat.scheduler', now()->timestamp, 86400);
+    Heartbeat::dispatch('default');
+    Heartbeat::dispatch('backups')->onConnection('backups')->onQueue('backups');
+})->everyMinute()->name('heartbeat');
 
 // Scheduled site backups (admin → Backups).
 Schedule::command('mycpanel:run-backup-schedules')->everyFiveMinutes()->withoutOverlapping();

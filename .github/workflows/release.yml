@@ -1,0 +1,45 @@
+name: Release
+# Push a tag vX.Y.Z (matching the agent's server.Version) to build, sign and
+# publish a release. Needs the RELEASE_SIGNING_KEY secret (the private key
+# from scripts/release-key.sh) and scripts/release-pubkey.pem committed.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_sqlite, intl, mbstring
+          tools: composer
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tests
+        run: |
+          (cd agent && go test ./...)
+          (cd web && composer install --no-interaction --no-progress && npm ci && npm run build && cp .env.example .env && php artisan key:generate && php artisan test)
+      - name: Build and sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          test -f scripts/release-pubkey.pem || { echo "scripts/release-pubkey.pem is missing"; exit 1; }
+          umask 077
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          git -C web checkout -- . && rm -rf web/vendor web/node_modules web/public/build web/.env
+          SIGNING_KEY="$RUNNER_TEMP/key.pem" scripts/build-release.sh "${GITHUB_REF_NAME#v}"
+          rm -f "$RUNNER_TEMP/key.pem"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/"${GITHUB_REF_NAME#v}"/* --title "mycpanel $GITHUB_REF_NAME" --generate-notes

@@ -1,0 +1,11 @@
+# A fresh server with systemd as PID 1, for testing install.sh:
+#   docker build -f Dockerfile.systemd --build-arg BASE=debian:trixie -t mycpanel-test:debian13 .
+ARG BASE=debian:trixie
+FROM ${BASE}
+ENV container=docker
+RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+        systemd systemd-sysv dbus iproute2 procps ca-certificates curl openssh-server \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
+    && systemctl mask getty@.service systemd-logind.service console-getty.service 2>/dev/null || true
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

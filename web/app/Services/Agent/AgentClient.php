@@ -709,6 +709,18 @@ class AgentClient
         return $this->get('/v1/apps/logs', ['domain' => $domain, 'name' => $name, 'lines' => $lines], 30)['lines'] ?? [];
     }
 
+    /** The panel's own address and certificate (503 when the agent does not serve it). */
+    public function panel(): array
+    {
+        return $this->get('/v1/panel');
+    }
+
+    /** Get (or renew) the Let's Encrypt certificate for the panel's hostname now. */
+    public function panelCertificate(): array
+    {
+        return $this->post('/v1/panel/certificate', [], 300);
+    }
+
     private const LONG = 6 * 3600 + 300;
 
     private function post(string $path, array $body, int $timeout = 120): array

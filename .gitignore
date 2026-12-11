@@ -13,3 +13,7 @@ agent/bin/
 /backend/
 /frontend/
 /docker/
+
+# release builds and the private signing key
+/dist/
+release-key.pem

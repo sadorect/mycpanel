@@ -31,6 +31,10 @@ ExecStart=/usr/local/bin/mycpanel-agent \
 # open. Refuses to start filtering while ufw or firewalld is active. Add
 # --panel-port N when the panel is served on a port other than 443.
 # --panel-auth-log: the panel's failed-login log, for fail2ban's panel jail.
+# --panel-root DIR (with --panel-host NAME, --panel-port 8443): the agent
+# serves the panel itself on that port with its own certificate
+# (self-signed until Let's Encrypt's can be had). install.sh generates this
+# unit with the flags and ReadWritePaths of the features it installs.
 # --apps: the Apps page: queue workers, Horizon, Reverb, Octane and Go/Rust/
 # Node apps as mycpanel-app-*.service units in the accounts' slices, on
 # 127.0.0.1:20000-29999, proxied from a path of their site. On Apache:
@@ -97,6 +101,8 @@ PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths=/etc
 ReadWritePaths=/home -/var/mail
+# nginx -t / apache2ctl configtest open the logs; crontab writes its spool
+ReadWritePaths=-/var/log/nginx -/var/log/apache2 -/var/spool/cron
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
