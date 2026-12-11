@@ -20,6 +20,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // admins, or the database's / account's owner (checked in the pages)
     Route::livewire('databases/{database}/access', 'pages::database-access')->name('databases.access');
     Route::livewire('databases/{database}', 'pages::database-console')->name('databases.console');
+    Route::livewire('docs/{page?}', 'pages::docs')->where('page', '[a-z-]+')->name('docs');
     Route::livewire('cron', 'pages::cron')->name('cron');
     Route::livewire('apps', 'pages::apps')->name('apps');
     Route::livewire('site-rules', 'pages::site-rules')->name('site-rules');
