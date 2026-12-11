@@ -1,5 +1,6 @@
 <?php
 
+use App\Hosting\PlanLimits;
 use App\Audit\AuditLogger;
 use App\Models\Domain;
 use App\Services\Agent\AgentClient;
@@ -98,6 +99,19 @@ new #[Title('Cron jobs')] class extends Component {
         $job = ['id' => $this->editingId ?: '', 'schedule' => $this->schedule, 'command' => $this->command,
             'timeout_min' => $this->timeoutMin, 'allow_overlap' => $this->allowOverlap, 'enabled' => $this->enabled];
         $jobs = collect($this->jobs());
+        if (! $this->editingId) {
+            try {
+                $this->error = app(PlanLimits::class)->refusal(Domain::where('system_user', $this->account)->first()?->owner, 'cron_jobs');
+            } catch (AgentException $e) {
+                report($e);
+                $this->error = __('The host agent is not reachable.');
+            }
+            if ($this->error) {
+                Flux::modal('cron-job')->close();
+
+                return;
+            }
+        }
         $jobs = $this->editingId ? $jobs->map(fn ($j) => $j['id'] === $this->editingId ? $job : $j) : $jobs->push($job);
         if ($this->save($jobs->all(), $this->editingId ? 'cron.job_updated' : 'cron.job_added', ['schedule' => $this->schedule, 'command' => mb_substr($this->command, 0, 200)])) {
             Flux::modal('cron-job')->close();

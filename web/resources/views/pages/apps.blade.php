@@ -1,5 +1,6 @@
 <?php
 
+use App\Hosting\PlanLimits;
 use App\Audit\AuditLogger;
 use App\Models\Domain;
 use App\Services\Agent\AgentClient;
@@ -162,6 +163,18 @@ new #[Title('Apps')] class extends Component {
             $this->addError('name', __('An app cannot be renamed.'));
 
             return;
+        }
+        if ($this->editing === '') {
+            try {
+                $this->error = app(PlanLimits::class)->refusal(Domain::where('domain', $this->site)->first()?->owner, 'apps');
+            } catch (AgentException $e) {
+                $this->fail($e);
+            }
+            if ($this->error) {
+                Flux::modal('app')->close();
+
+                return;
+            }
         }
         $spec = ['domain' => $this->site, 'name' => $this->name, 'kind' => $this->kind, 'command' => $this->command,
             'dir' => $this->dir, 'path' => $this->path, 'env' => $env, 'memory_mb' => (int) $this->memoryMb, 'enabled' => $this->enabled];

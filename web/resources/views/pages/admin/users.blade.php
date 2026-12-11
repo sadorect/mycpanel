@@ -2,6 +2,8 @@
 
 use App\Audit\AuditLogger;
 use App\Enums\Role;
+use App\Jobs\ApplyPlanLimits;
+use App\Models\Plan;
 use App\Models\User;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
@@ -46,7 +48,7 @@ new #[Title('Users')] class extends Component {
             ->orderBy('id')
             ->paginate(15);
 
-        return ['users' => $users, 'roles' => Role::cases()];
+        return ['users' => $users, 'roles' => Role::cases(), 'plans' => Plan::orderBy('name')->pluck('name', 'id')];
     }
 
     public function toggleActive(int $id): void
@@ -111,6 +113,24 @@ new #[Title('Users')] class extends Component {
     }
 
     /** Load a user for a mutating action: admin only, never yourself. */
+    /** $planId '' removes the plan (no limits). Admins may change their own plan too. */
+    public function setPlan(int $id, string $planId): void
+    {
+        $this->authorizeAdmin();
+        $user = User::findOrFail($id);
+        $plan = $planId === '' ? null : Plan::findOrFail((int) $planId);
+        if ($user->plan_id === $plan?->id) {
+            return;
+        }
+        $old = $user->plan?->name;
+        $user->forceFill(['plan_id' => $plan?->id])->save();
+        AuditLogger::record('plan.assigned', $user, ['from' => $old, 'to' => $plan?->name]);
+        if ($plan?->limits) {
+            ApplyPlanLimits::dispatch($user->id);
+        }
+        Flux::toast(variant: 'success', text: $plan ? __(':u is now on :p.', ['u' => $user->name, 'p' => $plan->name]) : __(':u has no plan now.', ['u' => $user->name]));
+    }
+
     private function target(int $id): User
     {
         $this->authorizeAdmin();
@@ -155,6 +175,7 @@ new #[Title('Users')] class extends Component {
             <flux:table.column>{{ __('User') }}</flux:table.column>
             <flux:table.column>{{ __('Role') }}</flux:table.column>
             <flux:table.column>{{ __('Status') }}</flux:table.column>
+            <flux:table.column>{{ __('Plan') }}</flux:table.column>
             <flux:table.column>{{ __('Joined') }}</flux:table.column>
             <flux:table.column></flux:table.column>
         </flux:table.columns>
@@ -175,6 +196,15 @@ new #[Title('Users')] class extends Component {
                                 <flux:badge size="sm" color="amber">{{ __('Unverified') }}</flux:badge>
                             @endunless
                         </div>
+                    </flux:table.cell>
+                    <flux:table.cell>
+                        <select class="rounded-md border border-zinc-200 bg-white px-2 py-1 text-sm dark:border-zinc-600 dark:bg-zinc-800" aria-label="{{ __('Plan of :u', ['u' => $user->name]) }}"
+                            wire:change="setPlan({{ $user->id }}, $event.target.value)" wire:key="plan-{{ $user->id }}-{{ $user->plan_id }}">
+                            <option value="" @selected($user->plan_id === null)>{{ __('No plan') }}</option>
+                            @foreach ($plans as $pid => $pname)
+                                <option value="{{ $pid }}" @selected($user->plan_id === $pid)>{{ $pname }}</option>
+                            @endforeach
+                        </select>
                     </flux:table.cell>
                     <flux:table.cell>{{ $user->created_at?->diffForHumans() }}</flux:table.cell>
                     <flux:table.cell>
@@ -202,7 +232,7 @@ new #[Title('Users')] class extends Component {
                 </flux:table.row>
             @empty
                 <flux:table.row>
-                    <flux:table.cell colspan="5" class="text-center text-zinc-500">{{ __('No users match.') }}</flux:table.cell>
+                    <flux:table.cell colspan="6" class="text-center text-zinc-500">{{ __('No users match.') }}</flux:table.cell>
                 </flux:table.row>
             @endforelse
         </flux:table.rows>

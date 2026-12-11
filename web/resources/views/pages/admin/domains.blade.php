@@ -1,5 +1,6 @@
 <?php
 
+use App\Hosting\PlanLimits;
 use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Jobs\CreateDomain;
@@ -223,6 +224,9 @@ new #[Title('Domains')] class extends Component {
 
         $this->preview = null;
         $this->previewError = null;
+        if ($this->previewError = $this->planRefusal()) {
+            return;
+        }
         try {
             $this->preview = app(AgentClient::class)->createDomain($this->domain, $this->systemUser, $this->php ?: null, $this->webDir, dryRun: true);
         } catch (AgentException $e) {
@@ -236,6 +240,11 @@ new #[Title('Domains')] class extends Component {
         $this->authorizeAdmin();
         abort_unless($this->preview !== null, 422, __('Preview the change first.'));
         $this->validate();
+        if ($this->previewError = $this->planRefusal()) {
+            $this->preview = null;
+
+            return;
+        }
 
         $domain = Domain::create([
             'domain' => $this->domain, 'owner_id' => (int) $this->ownerId, 'system_user' => $this->systemUser,
@@ -248,6 +257,12 @@ new #[Title('Domains')] class extends Component {
 
         $this->reset('domain', 'ownerId', 'systemUser', 'userEdited', 'webDir', 'preview', 'previewError');
         Flux::toast(variant: 'success', text: __('Creating :domain…', ['domain' => $domain->domain]));
+    }
+
+    /** The owner's plan may cap their number of sites. */
+    private function planRefusal(): ?string
+    {
+        return app(PlanLimits::class)->refusal(User::find((int) $this->ownerId), 'sites');
     }
 
     public function retry(int $id): void

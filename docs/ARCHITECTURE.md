@@ -1178,6 +1178,31 @@ numbers, both read by the agent from the site's own log folder
 - No tracking script is involved: numbers come only from the web server's
   logs.
 
+### Hosting plans (step 26c)
+
+A plan (`plans` table, page **Hosting plans**) says what a customer may
+create; admins assign one per customer on the Users page (`users.plan_id`,
+not mass-assignable). Customers without a plan have no limits.
+
+- **Maximums** (empty = no limit): sites, databases, mailboxes, cron jobs,
+  apps, and the largest mailbox. They are checked in the panel where each
+  is created (`App\Hosting\PlanLimits`): sites and databases on preview and
+  again on create, mailboxes and their size, new cron jobs and new apps
+  (editing existing ones is always allowed). Counts the panel keeps (sites,
+  databases) come from its database; mailboxes, cron jobs and apps are
+  asked from the agent, only when the plan limits them. A failed site does
+  not count.
+- **Resource limits** (optional): CPU, memory, processes and disk for every
+  system account of the plan's customers, through the existing
+  `POST /v1/limits` (`ApplyPlanLimits` job, idempotent, retried while the
+  agent is down). They are applied when a plan is assigned, when a plan's
+  limits change, and when a customer's new site is created. A plan without
+  resource limits leaves accounts as they are.
+- A plan in use cannot be deleted. Customers see their plan and usage on
+  the dashboard (cached for a minute).
+- Assigning, creating, changing and deleting plans, and applying limits,
+  are recorded in the audit log.
+
 ### Self-update (step 25)
 
 - **Finding releases**: with `--updates` the agent lists GitHub's releases
@@ -1301,7 +1326,7 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), database web UI, one-click WordPress, hosting plans, API tokens | matching agent operations |
+| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), database web UI, one-click WordPress, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

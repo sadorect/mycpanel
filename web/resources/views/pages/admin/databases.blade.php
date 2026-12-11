@@ -1,5 +1,6 @@
 <?php
 
+use App\Hosting\PlanLimits;
 use App\Audit\AuditLogger;
 use App\Enums\DatabaseStatus;
 use App\Enums\DomainStatus;
@@ -102,11 +103,20 @@ new #[Title('Databases')] class extends Component {
         ];
     }
 
+    /** The owner's plan may cap their number of databases. */
+    private function planRefusal(): ?string
+    {
+        return app(PlanLimits::class)->refusal($this->accounts()->firstWhere('system_user', $this->account)?->owner, 'databases');
+    }
+
     public function previewCreate(): void
     {
         $this->authorizeAdmin();
         $this->validate();
         $this->reset('preview', 'previewError');
+        if ($this->previewError = $this->planRefusal()) {
+            return;
+        }
         try {
             $this->preview = app(AgentClient::class)->createDatabase($this->engine, $this->account, $this->fullName(), dryRun: true);
         } catch (AgentException $e) {
@@ -120,6 +130,11 @@ new #[Title('Databases')] class extends Component {
         $this->authorizeAdmin();
         abort_unless($this->preview !== null, 422, __('Preview the change first.'));
         $this->validate();
+        if ($this->previewError = $this->planRefusal()) {
+            $this->preview = null;
+
+            return;
+        }
 
         try {
             $res = app(AgentClient::class)->createDatabase($this->engine, $this->account, $this->fullName());

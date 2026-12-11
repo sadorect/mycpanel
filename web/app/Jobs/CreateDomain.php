@@ -51,6 +51,10 @@ class CreateDomain implements ShouldBeUnique, ShouldQueue
         }
 
         $domain->forceFill(['status' => DomainStatus::Active, 'last_error' => null])->save();
+        // a new account gets the resource limits of the owner's plan
+        if ($domain->owner?->plan?->limits) {
+            ApplyPlanLimits::dispatch($domain->owner_id);
+        }
         AuditLogger::record('domain.created', $domain->owner, [
             'domain' => $domain->domain, 'system_user' => $domain->system_user, 'php' => $domain->php_version, 'web_dir' => $domain->web_dir,
             'agent_status' => $result['status'] ?? null, 'notes' => $result['notes'] ?? [],

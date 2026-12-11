@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Hosting\PlanLimits;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
 use Illuminate\Http\Request;
@@ -23,6 +24,10 @@ class DashboardController extends Controller
             }
         }
 
-        return view('dashboard', ['info' => $info, 'agentError' => $agentError]);
+        // a customer sees what their plan allows and how much is in use
+        $plan = $request->user()->plan;
+        $usage = $plan ? cache()->remember('plan-usage:'.$request->user()->id, 60, fn () => app(PlanLimits::class)->usage($request->user())) : [];
+
+        return view('dashboard', ['info' => $info, 'agentError' => $agentError, 'plan' => $plan, 'usage' => $usage]);
     }
 }

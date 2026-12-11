@@ -1,5 +1,7 @@
 <?php
 
+use App\Models\User;
+use App\Hosting\PlanLimits;
 use App\Audit\AuditLogger;
 use App\Models\Domain;
 use App\Services\Agent\AgentClient;
@@ -83,6 +85,11 @@ new #[Title('Mail')] class extends Component {
         return Domain::where('domain', $this->domain)->firstOrFail();
     }
 
+    private function domainOwner(): ?User
+    {
+        return Domain::where('domain', $this->domain)->first()?->owner;
+    }
+
     private function agentError(AgentException $e): string
     {
         report($e);
@@ -154,7 +161,16 @@ new #[Title('Mail')] class extends Component {
             'newQuota' => ['integer', 'min:0', 'max:1048576'],
         ], ['newLocal.regex' => __('Use lowercase letters, digits, dots, hyphens or underscores.')]);
         $this->error = null;
+        $owner = $this->domainOwner();
+        if ($why = PlanLimits::mailboxQuotaRefusal($owner, $this->newQuota)) {
+            $this->addError('newQuota', $why);
+
+            return;
+        }
         try {
+            if ($this->error = app(PlanLimits::class)->refusal($owner, 'mailboxes')) {
+                return;
+            }
             $res = app(AgentClient::class)->createMailbox($this->domain, $this->newLocal, $this->newQuota);
         } catch (AgentException $e) {
             $this->error = $this->agentError($e);
@@ -223,6 +239,11 @@ new #[Title('Mail')] class extends Component {
     {
         $this->authorizeDomain();
         $this->validate(['quota' => ['integer', 'min:0', 'max:1048576']]);
+        if ($why = PlanLimits::mailboxQuotaRefusal($this->domainOwner(), $this->quota)) {
+            $this->addError('quota', $why);
+
+            return;
+        }
         $this->error = null;
         try {
             app(AgentClient::class)->updateMailbox($this->domain, $this->quotaFor, $this->quota);
