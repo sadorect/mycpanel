@@ -71,6 +71,9 @@
                         <flux:sidebar.item icon="clipboard-document-check" :href="route('admin.setup')" :current="request()->routeIs('admin.setup')" wire:navigate>
                             {{ __('Setup') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="arrow-up-circle" :href="route('admin.updates')" :current="request()->routeIs('admin.updates')" wire:navigate>
+                            {{ __('Updates') }}
+                        </flux:sidebar.item>
                         <flux:sidebar.item icon="shield-exclamation" :href="route('admin.firewall')" :current="request()->routeIs('admin.firewall')" wire:navigate>
                             {{ __('Firewall') }}
                         </flux:sidebar.item>

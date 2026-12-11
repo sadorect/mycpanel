@@ -76,7 +76,10 @@ self-signed one until then. It prints a one-time link to set the first
 administrator's password; the panel's **Setup** page lists what is left to do
 (reverse DNS for mail, off-site backups, disk quotas...).
 
-Running `install.sh` again upgrades to the newest release with the same
+Updates: the panel's **Updates** page shows new releases (checked daily),
+installs one with "Update now" or automatically if you turn that on, and goes
+back to the previous version by itself if the new one does not work. Running
+`install.sh` again also upgrades to the newest release with the same
 settings (`--add-feature mail` adds features); `--uninstall` removes the panel
 and the agent but keeps sites, databases, mail and `/home`.
 

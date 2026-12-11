@@ -90,6 +90,9 @@ manager were ported (removed in step 22; it is in git history, and
 | `POST /v1/apps/action` `{"domain","name","action"}` | start, stop (also at boot) or restart |
 | `POST /v1/apps/delete` `{"domain","name","dry_run"}` | gives its path back to the site, then stops and removes the service |
 | `GET /v1/apps/logs?domain=&name=&lines=` | the app's last lines in the journal |
+| `GET /v1/panel` · `POST /v1/panel/certificate` | the panel's own address and certificate; get Let's Encrypt's now |
+| `GET /v1/update` | installed and latest version, settings, the last update (`--updates`) |
+| `POST /v1/update/check` · `/v1/update/settings` · `/v1/update/apply` | look for releases now; automatic updates and channel; download, check and install a release |
 | `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
 | `POST /v1/firewall/unban` `{"address"}` | lifts a ban in every jail |
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
@@ -1116,6 +1119,42 @@ unit checked by `systemd-analyze verify`, which caught a quoted
   mail for alerts, two-factor, firewall, disk quotas, outgoing port 25 and
   reverse DNS when mail is on, off-site backups.
 
+### Self-update (step 25)
+
+- **Finding releases**: with `--updates` the agent lists GitHub's releases
+  (`--update-api`) on the chosen channel (stable: releases; beta:
+  pre-releases too), 10 minutes after starting and then daily, and on
+  "Check now". The answer is kept in `update-check.json`; the choices
+  (automatic or not, channel) in `update.json`, both in the state dir.
+- **Trust**: the Ed25519 release key is built into the agent at release
+  time (`-X main.releasePubKey`, the same key `install.sh` carries). The
+  agent downloads `SHA256SUMS` and its signature, refuses the release unless
+  the key signed it, then downloads `install.sh`, its agent binary and the
+  panel archive and refuses any file whose checksum differs. An agent built
+  without a key lists updates but installs none.
+- **Installing**: the agent starts the checked `install.sh --update
+  --from-dir DIR --pubkey KEY` as the transient unit `mycpanel-update`
+  (`systemd-run`): outside the agent's sandbox, and unaffected when the
+  installer restarts the agent. The installer reuses the saved settings,
+  checks the files again, and before changing anything backs up the agent
+  binary, the panel's units, `.env`, the SQLite database (`.backup`, consistent
+  while the panel runs), `/etc/mycpanel` and which release was current, to
+  `/var/lib/mycpanel/update-backups/` (newest 3 kept). It then installs as on
+  any rerun: packages a new version needs, agent, panel release, migrations,
+  workers, and checks the result (the agent reports the new version, the
+  panel answers `/up`).
+- **Rolling back**: any failure after the backup puts all of it back
+  (binary, units, `/etc/mycpanel`, `.env`, database, `current`), restarts
+  the services and reports `rolled-back` with the reason. Sites are never
+  touched by an update. Progress goes to `update-run` (state, from, to,
+  times, message), which the panel shows; a run whose unit disappeared
+  without reporting is shown as failed. Automatic updates do not retry a
+  version that failed.
+- **Panel**: Admin → Updates (installed/available version, release notes,
+  "Update now", automatic updates, channel, the last run; polls while an
+  update runs since the panel itself restarts); the Setup page shows an
+  available or failed update.
+
 ### Firewall and fail2ban (step 21)
 
 The `firewall` package keeps its rules in one nftables table,
@@ -1202,7 +1241,7 @@ Tested:
 | 22 (done) | remove the Node/React prototype | README around the current setup | — |
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
-| 25 | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
+| 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
 | 26 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests

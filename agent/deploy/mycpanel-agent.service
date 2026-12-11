@@ -35,6 +35,8 @@ ExecStart=/usr/local/bin/mycpanel-agent \
 # serves the panel itself on that port with its own certificate
 # (self-signed until Let's Encrypt's can be had). install.sh generates this
 # unit with the flags and ReadWritePaths of the features it installs.
+# --updates: the panel can install new signed releases (checked daily; see
+# "Self-update" in docs/ARCHITECTURE.md).
 # --apps: the Apps page: queue workers, Horizon, Reverb, Octane and Go/Rust/
 # Node apps as mycpanel-app-*.service units in the accounts' slices, on
 # 127.0.0.1:20000-29999, proxied from a path of their site. On Apache:

@@ -26,6 +26,7 @@ class SetupChecksTest extends TestCase
             'agent/v1/limits*' => Http::response(['accounts' => [], 'quota' => false, 'quota_note' => '/home has no usrquota']),
             'agent/v1/mail' => Http::response(['error' => 'mail is not enabled'], 503),
             'agent/v1/backups/destinations' => Http::response(['local' => '/var/lib/mycpanel/backups']),
+            'agent/v1/update' => Http::response(['current' => '0.22.0', 'available' => true, 'latest' => ['version' => '0.23.0'], 'settings' => ['auto' => false, 'channel' => 'stable'], 'log' => 'x']),
         ];
         Http::fake($routes);
     }
@@ -49,6 +50,7 @@ class SetupChecksTest extends TestCase
             ->assertSee('data-test="check-quotas" data-status="warn"', false)->assertSee('usrquota')
             ->assertSee('data-test="check-mail" data-status="off"', false)
             ->assertSee('data-test="check-backups" data-status="warn"', false)
+            ->assertSee('data-test="check-updates" data-status="warn"', false)->assertSee('Version 0.23.0 is available')
             ->assertSee('1 problem needs fixing.');
 
         Livewire::actingAs($admin)->test('pages::admin.setup')->call('getCertificate');

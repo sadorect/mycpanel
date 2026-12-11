@@ -42,6 +42,7 @@ class SetupChecks
         $this->quotas();
         $this->mail();
         $this->backups();
+        $this->updates();
 
         return $this->checks;
     }
@@ -236,6 +237,22 @@ class SetupChecks
                 __('Set the reverse DNS (PTR) of :ip to :h in your hosting provider\'s control panel.', ['ip' => $ip, 'h' => $host]));
         } else {
             $this->add('mail-ptr', __('Reverse DNS'), self::OK, __(':ip points back to :h.', ['ip' => $ip, 'h' => $host]));
+        }
+    }
+
+    private function updates(): void
+    {
+        $u = $this->call(fn ($a) => $a->updateStatus());
+        if ($u === null) {
+            $this->add('updates', __('Updates'), self::OFF, __('The agent does not install updates (--updates): rerun install.sh to update.'));
+        } elseif (in_array($u['last']['state'] ?? '', ['failed', 'rolled-back'], true)) {
+            $this->add('updates', __('Updates'), self::WARN, __('The update to :v did not work: :m', ['v' => $u['last']['to'], 'm' => $u['last']['message'] ?? '']), __('See :log, then try again under Updates.', ['log' => $u['log']]));
+        } elseif ($u['available'] ?? false) {
+            $this->add('updates', __('Updates'), self::WARN, __('Version :v is available (installed: :c).', ['v' => $u['latest']['version'], 'c' => $u['current']]), __('Install it under Updates.'));
+        } elseif (! empty($u['check_error'])) {
+            $this->add('updates', __('Updates'), self::WARN, __('Checking for updates failed: :e', ['e' => $u['check_error']]));
+        } else {
+            $this->add('updates', __('Updates'), self::OK, empty($u['checked_at']) ? __('Checked daily; not checked yet.') : __('Up to date (:v).', ['v' => $u['current']]));
         }
     }
 

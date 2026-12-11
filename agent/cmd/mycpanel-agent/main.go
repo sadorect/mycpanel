@@ -82,6 +82,9 @@ func main() {
 	panelRoot := flag.String("panel-root", "", "serve the panel: its public/ folder (e.g. /var/www/mycpanel/web/public); the agent writes its vhost and gets its certificate (needs --webserver)")
 	panelHost := flag.String("panel-host", "", "the panel's hostname (Let's Encrypt certificate with --acme-email); empty: reached by IP address with a self-signed certificate")
 	panelPHP := flag.String("panel-php-socket", "", "PHP-FPM socket the panel runs on (default: the newest /run/php/phpX.Y-fpm.sock)")
+	updatesOn := flag.Bool("updates", false, "let the panel install new signed releases (and install them automatically when that is turned on)")
+	updateAPI := flag.String("update-api", "https://api.github.com/repos/sadorect/mycpanel", "where releases are listed (GitHub's releases API)")
+	updatePub := flag.String("update-pubkey", "", "PEM Ed25519 key releases must be signed with (default: the key built into this agent)")
 	panelReverb := flag.Int("panel-reverb-port", 8081, "127.0.0.1 port of the panel's Reverb, passed through at /app (0: none)")
 	panelAuthLog := flag.String("panel-auth-log", "", "the panel's failed-login log (storage/logs/auth-failures.log) for fail2ban's panel jail")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
@@ -661,6 +664,11 @@ func main() {
 	}
 	if s.Limits != nil {
 		go s.Limits.RunScanner(ctx, 15*time.Minute)
+	}
+	if *updatesOn {
+		u := setupUpdates(s, *stateDir, *sandbox, *updateAPI, *updatePub)
+		// the first check 10 minutes after starting, then daily
+		go u.RunDaily(ctx, 10*time.Minute, 24*time.Hour, log.Printf)
 	}
 	log.Printf("mycpanel-agent %s listening on %s", server.Version, *sock)
 	if err := s.Serve(ctx, *sock, 0o660, *gid); err != nil {

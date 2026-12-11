@@ -32,6 +32,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/monitoring', 'pages::admin.monitoring')->name('admin.monitoring');
         Route::livewire('admin/alerts', 'pages::admin.alerts')->name('admin.alerts');
         Route::livewire('admin/setup', 'pages::admin.setup')->name('admin.setup');
+        Route::livewire('admin/updates', 'pages::admin.updates')->name('admin.updates');
         Route::livewire('admin/firewall', 'pages::admin.firewall')->name('admin.firewall');
         Route::livewire('admin/logs', 'pages::admin.logs')->name('admin.logs');
         Route::get('admin/logs/{unit}/download', LogDownloadController::class)->name('admin.logs.download');

@@ -5,6 +5,7 @@ use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
 use App\Services\Setup\SetupChecks;
 use Flux\Flux;
+use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
@@ -14,6 +15,7 @@ new #[Title('Setup')] class extends Component {
 
     public function getCertificate(): void
     {
+        abort_unless(Auth::user()?->isAdmin(), 403);
         $this->error = null;
         try {
             app(AgentClient::class)->panelCertificate();

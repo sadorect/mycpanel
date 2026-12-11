@@ -17,7 +17,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=${1:?usage: build-release.sh VERSION}
 OUT=$ROOT/dist/$VERSION
-PUBKEY=$ROOT/scripts/release-pubkey.pem
+PUBKEY=${PUBKEY:-$ROOT/scripts/release-pubkey.pem}  # PUBKEY=FILE: another key (test builds)
 
 agent_version=$(sed -n 's/^const Version = "\(.*\)"/\1/p' "$ROOT/agent/internal/server/server.go")
 if [[ "${VERSION%-dev*}" != "$agent_version" ]]; then
@@ -34,8 +34,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 echo "== agent"
+# the agent checks the releases it updates to with the same key
+keyflag=""
+if [[ -f "$PUBKEY" ]]; then keyflag="-X main.releasePubKey=$(base64 -w0 "$PUBKEY")"; fi
 for arch in amd64 arm64; do
-    (cd "$ROOT/agent" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
+    (cd "$ROOT/agent" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w $keyflag" \
         -o "$OUT/mycpanel-agent-linux-$arch" ./cmd/mycpanel-agent)
 done
 

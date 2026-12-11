@@ -721,12 +721,40 @@ class AgentClient
         return $this->post('/v1/panel/certificate', [], 300);
     }
 
+    // ---- updates ---------------------------------------------------------
+
+    /** @return array{current: string, latest?: array{version: string, prerelease: bool, published: string, notes?: string, url?: string}, available: bool, settings: array{auto: bool, channel: string}, checked_at?: string, check_error?: string, last?: array{state: string, from: string, to: string, started: string, finished?: string, message?: string}, log: string} */
+    public function updateStatus(): array
+    {
+        return $this->get('/v1/update');
+    }
+
+    public function checkForUpdate(): array
+    {
+        return $this->post('/v1/update/check', [], 120);
+    }
+
+    public function setUpdateSettings(bool $auto, string $channel): array
+    {
+        return $this->post('/v1/update/settings', ['auto' => $auto, 'channel' => $channel]);
+    }
+
+    /** Downloads and checks the release, then starts the installer; returns once it runs. */
+    public function applyUpdate(?string $version = null): array
+    {
+        return $this->post('/v1/update/apply', ['version' => (string) $version], 900);
+    }
+
     private const LONG = 6 * 3600 + 300;
 
     private function post(string $path, array $body, int $timeout = 120): array
     {
         try {
-            $response = $this->request()->timeout($timeout)->asJson()->post('http://agent'.$path, $body);
+            $request = $this->request()->timeout($timeout)->asJson();
+            // an empty PHP array would be sent as [], which the agent refuses as an object
+            $response = $body === []
+                ? $request->withBody('{}', 'application/json')->post('http://agent'.$path)
+                : $request->post('http://agent'.$path, $body);
         } catch (ConnectionException $e) {
             throw new AgentException('Host agent unreachable: '.$e->getMessage(), 0, $e);
         }

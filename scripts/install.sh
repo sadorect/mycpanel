@@ -45,6 +45,10 @@ ACME_DIRECTORY=""
 ASSUME_YES=""
 UNINSTALL=""
 SKIP_CHECKS=""
+UPDATE=""
+UPDATE_API=""
+# set by the agent when it runs this script to update (the panel shows it)
+UPDATE_STATE=${MYCPANEL_UPDATE_STATE:-}
 
 usage() {
     sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
@@ -65,6 +69,8 @@ Options:
   --pubkey FILE          the release signing key, when this script has none
   --acme-directory URL   another ACME CA (testing: Let's Encrypt staging)
   --yes                  do not ask before changing the system
+  --update               upgrade an installed server without questions (what the
+                         panel's "Update now" runs); a failed upgrade is rolled back
   --uninstall            remove the panel and the agent (sites, data and /home stay)
 EOF
 }
@@ -84,6 +90,8 @@ while [[ $# -gt 0 ]]; do
         --acme-directory) ACME_DIRECTORY=$2; shift ;;
         --yes|-y) ASSUME_YES=1 ;;
         --uninstall) UNINSTALL=1 ;;
+        --update) UPDATE=1; ASSUME_YES=1 ;;
+        --update-api) UPDATE_API=$2; shift ;; # testing, mirrors: where the agent finds releases
         --skip-checks) SKIP_CHECKS=1 ;; # testing only
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option $1 (see --help)" >&2; exit 2 ;;
@@ -99,7 +107,8 @@ step() { echo; echo "${B}== $*${N}"; log "== $*"; }
 say() { echo "   $*"; log "$*"; }
 ok() { echo "   ${G}ok${N}  $*"; log "ok $*"; }
 warn() { echo "   ${Y}warn${N} $*"; log "WARN $*"; WARNINGS+=("$*"); }
-die() { echo "${R}error:${N} $*" >&2; log "ERROR $*"; exit 1; }
+LAST_ERROR=""
+die() { LAST_ERROR="$*"; echo "${R}error:${N} $*" >&2; log "ERROR $*"; exit 1; }
 log() { if [[ -d $(dirname "$LOG") ]]; then echo "$(date -Is) $*" >> "$LOG"; fi; }
 # run a command, its output to the log (shown on failure)
 run() {
@@ -141,20 +150,52 @@ db_engines() {
 mkdir -p "$(dirname "$LOG")" && chmod 0755 "$(dirname "$LOG")"
 log "---- install.sh $* (pid $$)"
 
+# progress for the panel (key=value lines, read by the agent)
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+report() { # report STATE MESSAGE
+    [[ -n "$UPDATE_STATE" ]] || return 0
+    local fin=""
+    if [[ $1 != running ]]; then fin="finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; fi
+    printf 'state=%s\nfrom=%s\nto=%s\nstarted=%s\n%s\nmessage=%s\n' "$1" "${PREV_VERSION:-}" "${VERSION:-}" "$STARTED" "$fin" "${2//$'\n'/ }" \
+        > "$UPDATE_STATE.tmp" && mv -f "$UPDATE_STATE.tmp" "$UPDATE_STATE"
+}
+BACKUP=""
+FINISHED=""
+on_exit() {
+    local code=$?
+    [[ $code -ne 0 && -z "$FINISHED" ]] || return 0
+    if [[ -n "$BACKUP" ]]; then
+        echo "${R}the upgrade failed: going back to ${PREV_VERSION:-the previous version}${N}" >&2
+        if (rollback) >> "$LOG" 2>&1; then
+            report rolled-back "${LAST_ERROR:-the upgrade failed}; ${PREV_VERSION:-the previous version} is running again"
+            echo "   rolled back to ${PREV_VERSION:-the previous version} (backup: $BACKUP)" >&2
+        else
+            report failed "${LAST_ERROR:-the upgrade failed}, and going back failed too: restore from $BACKUP (see $LOG)"
+            echo "${R}going back failed too: restore from $BACKUP (see $LOG)${N}" >&2
+        fi
+    else
+        report failed "${LAST_ERROR:-the installer stopped (exit $code)}"
+    fi
+}
+trap on_exit EXIT
+
 INSTALLED=""
 if [[ -f "$CONF" ]]; then
     INSTALLED=1
     # shellcheck disable=SC1090
     PREV_VERSION=$(. "$CONF"; echo "${VERSION:-}")
-    eval "$(. "$CONF"; declare -p HOSTNAME_ ADMIN_EMAIL ACME_EMAIL WEBSERVER FEATURES PANEL_PORT ACME_DIRECTORY 2>/dev/null | sed 's/^declare -- /SAVED_/')"
+    eval "$(. "$CONF"; declare -p HOSTNAME_ ADMIN_EMAIL ACME_EMAIL WEBSERVER FEATURES PANEL_PORT ACME_DIRECTORY UPDATE_API 2>/dev/null | sed 's/^declare -- /SAVED_/')"
     HOSTNAME_=${HOSTNAME_:-${SAVED_HOSTNAME_:-}}
     ADMIN_EMAIL=${ADMIN_EMAIL:-${SAVED_ADMIN_EMAIL:-}}
     ACME_EMAIL=${ACME_EMAIL:-${SAVED_ACME_EMAIL:-}}
     WEBSERVER=${WEBSERVER:-${SAVED_WEBSERVER:-}}
     FEATURES=${FEATURES:-${SAVED_FEATURES:-}}
     ACME_DIRECTORY=${ACME_DIRECTORY:-${SAVED_ACME_DIRECTORY:-}}
+    UPDATE_API=${UPDATE_API:-${SAVED_UPDATE_API:-}}
     [[ $PANEL_PORT == 8443 && -n "${SAVED_PANEL_PORT:-}" ]] && PANEL_PORT=$SAVED_PANEL_PORT
 fi
+if [[ -n "$UPDATE" && -z "$INSTALLED" ]]; then die "--update: mycpanel is not installed here ($CONF)"; fi
+report running "checking the server"
 
 uninstall() {
     step "Removing mycpanel (sites, databases, mail and /home are kept)"
@@ -376,9 +417,65 @@ openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$DL/SHA256SUMS" -sigfil
 (cd "$DL" && grep -E " (mycpanel-agent-linux-$ARCH|$WEB_TGZ)\$" SHA256SUMS | sha256sum -c --quiet -) || die "a release file does not match its checksum"
 ok "release $VERSION, signature and checksums verified"
 
+# ---- backup (upgrades) ------------------------------------------------------
+
+UNITS="mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb mycpanel-broadcast"
+if [[ -n "$INSTALLED" ]]; then
+    step "Backing up ${PREV_VERSION:-the installed version}"
+    report running "backing up"
+    bk=$STATE/update-backups/$(date +%Y%m%d-%H%M%S)-${PREV_VERSION:-unknown}
+    mkdir -p "$bk/units" && chmod 0700 "$STATE/update-backups" "$bk"
+    cp -a /usr/local/bin/mycpanel-agent "$bk/mycpanel-agent"
+    for u in $UNITS; do
+        if [[ -f /etc/systemd/system/$u.service ]]; then cp -a "/etc/systemd/system/$u.service" "$bk/units/"; fi
+    done
+    readlink "$PREFIX/current" > "$bk/current"
+    cp -a "$PREFIX/shared/.env" "$bk/env"
+    db=$PREFIX/shared/database/database.sqlite
+    if [[ -s $db ]]; then
+        # a consistent copy while the panel runs
+        sqlite3 "$db" ".backup '$bk/database.sqlite'" || die "backing up the database failed"
+    fi
+    tar -czf "$bk/etc-mycpanel.tgz" -C /etc mycpanel
+    # the newest 3 backups are kept
+    ls -1dt "$STATE"/update-backups/*/ 2>/dev/null | tail -n +4 | xargs -r rm -rf
+    BACKUP=$bk
+    ok "$bk"
+fi
+
+# rollback (in a subshell, from on_exit): everything as it was before this run
+rollback() {
+    set -x
+    local bk=$BACKUP
+    install -m 0755 "$bk/mycpanel-agent" /usr/local/bin/mycpanel-agent.old && mv -f /usr/local/bin/mycpanel-agent.old /usr/local/bin/mycpanel-agent
+    cp -a "$bk"/units/*.service /etc/systemd/system/
+    rm -rf /etc/mycpanel.failed && mv /etc/mycpanel /etc/mycpanel.failed && tar -xzf "$bk/etc-mycpanel.tgz" -C /etc && rm -rf /etc/mycpanel.failed
+    cp -a "$bk/env" "$PREFIX/shared/.env"
+    if [[ -f $bk/database.sqlite ]]; then
+        install -o www-data -g www-data -m 0640 "$bk/database.sqlite" "$PREFIX/shared/database/database.sqlite.old"
+        mv -f "$PREFIX/shared/database/database.sqlite.old" "$PREFIX/shared/database/database.sqlite"
+        rm -f "$PREFIX/shared/database/database.sqlite-wal" "$PREFIX/shared/database/database.sqlite-shm"
+    fi
+    local old
+    # (errexit does not apply here: the steps that matter are checked)
+    old=$(cat "$bk/current")
+    [[ -d $old ]] || { echo "the previous release $old is gone"; return 1; }
+    ln -sfn "$old" "$PREFIX/current.old" && mv -Tf "$PREFIX/current.old" "$PREFIX/current"
+    systemctl daemon-reload
+    systemctl reload "php${PHP:-}-fpm" 2>/dev/null || systemctl reload 'php*-fpm' || true
+    for u in $UNITS; do systemctl restart "$u" || true; done
+    local i
+    for i in $(seq 1 60); do
+        curl -sf --unix-socket "$SOCK" http://agent/v1/health >/dev/null && break
+        sleep 0.5
+    done
+    curl -sf --unix-socket "$SOCK" http://agent/v1/health
+}
+
 # ---- 5. agent ------------------------------------------------------------
 
 step "Installing the agent"
+report running "installing $VERSION"
 install -m 0755 "$DL/mycpanel-agent-linux-$ARCH" /usr/local/bin/mycpanel-agent.new
 mv -f /usr/local/bin/mycpanel-agent.new /usr/local/bin/mycpanel-agent
 WEB_UID=$(id -u www-data)
@@ -390,9 +487,10 @@ chmod 0640 /var/log/mycpanel/panel-auth.log
 
 flags=(--socket "$SOCK" --socket-gid "$WEB_GID" --allowed-uids "0,$WEB_UID" --webserver "$WEBSERVER" --web-group www-data
     --acme-email "$ACME_EMAIL" --panel-root "$PREFIX/current/web/public" --panel-port "$PANEL_PORT"
-    --panel-php-socket "$PHP_SOCK" --panel-reverb-port 8081 --panel-auth-log /var/log/mycpanel/panel-auth.log)
+    --panel-php-socket "$PHP_SOCK" --panel-reverb-port 8081 --panel-auth-log /var/log/mycpanel/panel-auth.log --updates)
 if [[ -n "$HOSTNAME_" ]]; then flags+=(--panel-host "$HOSTNAME_"); fi
 if [[ -n "$ACME_DIRECTORY" ]]; then flags+=(--acme-directory "$ACME_DIRECTORY"); fi
+if [[ -n "$UPDATE_API" ]]; then flags+=(--update-api "$UPDATE_API"); fi
 # the web server's config test opens its logs; crontab writes its spool
 rw=(/etc /home -/var/mail -/var/www -/var/log/nginx -/var/log/apache2 -/var/spool/cron)
 for f in sftp cron files limits backups imports apps firewall mail dns; do
@@ -550,7 +648,9 @@ for u in mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler
 done
 for i in $(seq 1 60); do [[ -S $SOCK ]] && agent GET /v1/health >/dev/null 2>&1 && break; sleep 0.5; done
 agent GET /v1/health >/dev/null 2>&1 || { journalctl -u mycpanel-agent -n 30 --no-pager >&2; die "the agent did not start (journalctl -u mycpanel-agent)"; }
-ok "agent $(agent GET /v1/health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') and the panel's workers are running"
+running=$(agent GET /v1/health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+[[ $running == "${VERSION%-dev*}" ]] || die "the agent reports version $running, not ${VERSION%-dev*}"
+ok "agent $running and the panel's workers are running"
 
 # ---- 7. admin, firewall, certificate --------------------------------------
 
@@ -617,8 +717,12 @@ WEBSERVER=$(printf '%q' "$WEBSERVER")
 FEATURES=$(printf '%q' "$FEATURES")
 PANEL_PORT=$(printf '%q' "$PANEL_PORT")
 ACME_DIRECTORY=$(printf '%q' "$ACME_DIRECTORY")
+UPDATE_API=$(printf '%q' "$UPDATE_API")
 EOF
 chmod 0600 "$CONF"
+
+FINISHED=1
+report done "mycpanel $VERSION is running"
 
 echo
 done_word=installed
