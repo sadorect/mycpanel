@@ -24,6 +24,9 @@
                     <flux:sidebar.item icon="cpu-chip" :href="route('apps')" :current="request()->routeIs('apps')" wire:navigate>
                         {{ __('Apps') }}
                     </flux:sidebar.item>
+                    <flux:sidebar.item icon="chart-bar" :href="route('site-logs')" :current="request()->routeIs('site-logs')" wire:navigate>
+                        {{ __('Logs & statistics') }}
+                    </flux:sidebar.item>
                     <flux:sidebar.item icon="arrows-right-left" :href="route('site-rules')" :current="request()->routeIs('site-rules')" wire:navigate>
                         {{ __('Redirects & access') }}
                     </flux:sidebar.item>

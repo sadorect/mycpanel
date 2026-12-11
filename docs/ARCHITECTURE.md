@@ -92,6 +92,8 @@ manager were ported (removed in step 22; it is in git history, and
 | `GET /v1/apps/logs?domain=&name=&lines=` | the app's last lines in the journal |
 | `GET /v1/panel` · `POST /v1/panel/certificate` | the panel's own address and certificate; get Let's Encrypt's now |
 | `POST /v1/domains/rules` | a site's preferred host, redirects, protected folders (passwords hashed, never logged) and error pages |
+| `GET /v1/sites/logs` | the last lines of a site's access, error, PHP error or slow log, optionally filtered |
+| `GET /v1/sites/stats` | a site's visitor statistics per day for up to 90 days, from its access logs |
 | `GET /v1/update` | installed and latest version, settings, the last update (`--updates`) |
 | `POST /v1/update/check` · `/v1/update/settings` · `/v1/update/apply` | look for releases now; automatic updates and channel; download, check and install a release |
 | `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
@@ -1151,6 +1153,31 @@ before it is reloaded:
   reaches a template; tests feed every combination to real Apache and nginx
   and check the answers live (`RULES_LIVE=apache|nginx`).
 
+### Site logs and statistics (step 26b)
+
+The page **Logs & statistics** shows a site's owner its logs and visitor
+numbers, both read by the agent from the site's own log folder
+(`~/domains/DOMAIN/logs`, rotated daily and kept 14 days):
+
+- `GET /v1/sites/logs?domain=&file=access|error|php-error|php-slow&lines=&grep=`
+  returns the last lines (at most 2000, searched in the last 8 MiB),
+  optionally only those containing a text.
+- `GET /v1/sites/stats?domain=&days=` (1-90) works out per day: requests,
+  visitors (different address + browser pairs that are not bots), page
+  views by people (not images, scripts or bots), data sent, answers by class
+  and the top pages, referring sites and missing (404) paths. It parses the
+  "combined" format both web servers write, including the compressed
+  rotated logs. Finished days are kept as summaries in
+  `/var/lib/mycpanel/stats/DOMAIN/DATE.json` (no address is kept, only
+  counts), so history outlives rotation and older days are not parsed
+  again; they are removed with the site.
+- The log folder belongs to the site's account, so its owner could swap a
+  log for a link to a file only root may read. Every log is opened with
+  `openat2(RESOLVE_NO_SYMLINKS)`, must be a regular file (not a FIFO that
+  would block the agent) and must have a single name (no hard link).
+- No tracking script is involved: numbers come only from the web server's
+  logs.
+
 ### Self-update (step 25)
 
 - **Finding releases**: with `--updates` the agent lists GitHub's releases
@@ -1274,7 +1301,7 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), database web UI, one-click WordPress, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
+| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), database web UI, one-click WordPress, hosting plans, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

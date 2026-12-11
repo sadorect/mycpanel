@@ -116,6 +116,19 @@ class AgentClient
         return $this->post('/v1/domains/rules', ['domain' => $domain, 'rules' => (object) $rules], 120);
     }
 
+    /** @return array{domain: string, file: string, size: int, lines: list<string>, partial: bool} */
+    public function siteLog(string $domain, string $file, int $lines = 200, string $grep = ''): array
+    {
+        return $this->get('/v1/sites/logs', ['domain' => $domain, 'file' => $file, 'lines' => $lines, 'grep' => $grep]);
+    }
+
+    /** Visitor statistics of the last $days days (today included), from the access logs. */
+    public function siteStats(string $domain, int $days = 30): array
+    {
+        // the first report of a site reads its rotated logs: allow time
+        return $this->get('/v1/sites/stats', ['domain' => $domain, 'days' => $days], 180);
+    }
+
     public function updateDomain(string $domain, ?string $php, string $webDir = '', bool $dryRun = false, ?array $phpSettings = null): array
     {
         $body = ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun];

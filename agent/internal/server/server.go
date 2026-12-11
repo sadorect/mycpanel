@@ -35,6 +35,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sftp"
+	"github.com/sadorect/mycpanel/agent/internal/sitelogs"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 	"github.com/sadorect/mycpanel/agent/internal/update"
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
@@ -71,6 +72,8 @@ type Server struct {
 	Apps *apps.Manager
 	// Panel serves the panel itself (nil without --panel-root).
 	Panel *panelsite.Site
+	// Stats are sites' visitor statistics (nil without --webserver).
+	Stats *sitelogs.Stats
 	// Updates installs new releases (nil without --updates).
 	Updates *update.Manager
 	// DNSProviders routes DNS-01 challenges (provider accounts, CNAMEs).
@@ -442,6 +445,7 @@ func (s *Server) Handler() http.Handler {
 	s.appRoutes(mux)
 	s.panelRoutes(mux)
 	s.updateRoutes(mux)
+	s.siteLogRoutes(mux)
 	s.mailRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)

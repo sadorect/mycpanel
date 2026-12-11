@@ -35,6 +35,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/server"
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sftp"
+	"github.com/sadorect/mycpanel/agent/internal/sitelogs"
 	"github.com/sadorect/mycpanel/agent/internal/sysinfo"
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
@@ -167,6 +168,9 @@ func main() {
 		if g, err := user.LookupGroup(*webGroup); err == nil && *sandbox == "" {
 			s.Domains.AuthGID, _ = strconv.Atoi(g.Gid)
 		}
+		// visitor statistics from the access logs; finished days are kept
+		s.Stats = &sitelogs.Stats{StateDir: filepath.Join(state, "stats"), Sites: s.Domains}
+		s.Domains.DomainRemoveSteps = chainSteps(s.Domains.DomainRemoveSteps, statsRemoval(s.Stats))
 		if res, err := s.Domains.MigrateLegacyPools(); err != nil {
 			log.Printf("moving sites to per-site PHP pools FAILED (old layout restored, sites keep working): %v", err)
 		} else if res != nil {

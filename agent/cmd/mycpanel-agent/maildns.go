@@ -83,7 +83,7 @@ func setupDNS(s *server.Server, stateDir, sandbox, service string) {
 		Run: run, Chgrp: chgrp, Sites: dm.List,
 	}
 	s.DNSService = service
-	dm.DomainRemoveSteps = s.DNS.RemovalSteps
+	dm.DomainRemoveSteps = chainSteps(dm.DomainRemoveSteps, s.DNS.RemovalSteps)
 	dm.NameInUse = func(name string) ([]string, error) {
 		if s.DNS.Hosted(name) {
 			return []string{"its DNS zone hosted here (stop hosting it on the DNS page)"}, nil

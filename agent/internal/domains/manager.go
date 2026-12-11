@@ -1083,3 +1083,12 @@ func (m *Manager) Get(domain string) (*Record, error) {
 
 // SiteDir is where a site's files live: ~user/domains/DOMAIN.
 func (m *Manager) SiteDir(r Record) string { return m.siteDir(r.Domain, r.User) }
+
+// LogDir is the folder of a site's web and PHP logs.
+func (m *Manager) LogDir(domain string) (string, error) {
+	rec, err := m.Get(domain)
+	if err != nil {
+		return "", err
+	}
+	return m.logDir(rec.Domain, rec.User), nil
+}

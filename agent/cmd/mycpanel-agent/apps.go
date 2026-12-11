@@ -15,6 +15,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 	"github.com/sadorect/mycpanel/agent/internal/server"
+	"github.com/sadorect/mycpanel/agent/internal/sitelogs"
 )
 
 // setupApps runs sites' long-running processes as systemd services.
@@ -105,4 +106,11 @@ func (f *sandboxApps) run(ctx context.Context, name string, args ...string) ([]b
 		return []byte(strings.Join(out, "\n\n") + "\n"), nil
 	}
 	return nil, nil
+}
+
+// statsRemoval forgets a deleted site's statistics.
+func statsRemoval(st *sitelogs.Stats) func(string) ([]mutate.Step, error) {
+	return func(domain string) ([]mutate.Step, error) {
+		return []mutate.Step{{Desc: "forget the visitor statistics of " + domain, Do: func() error { return st.Forget(domain) }}}, nil
+	}
 }
