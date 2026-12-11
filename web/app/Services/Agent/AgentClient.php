@@ -671,6 +671,44 @@ class AgentClient
         return $this->post('/v1/mail/aliases', ['domain' => $domain, 'aliases' => array_values($aliases), 'dry_run' => $dryRun], 60);
     }
 
+    /** A site's app processes (or an account's, or all), with their systemd state. */
+    public function apps(?string $domain = null, ?string $user = null): array
+    {
+        return $this->get('/v1/apps', array_filter(['domain' => $domain, 'user' => $user]))['apps'] ?? [];
+    }
+
+    /**
+     * Create or change an app (matched by domain and name). The agent starts
+     * it and keeps the change only if it stays running.
+     *
+     * @param  array{domain: string, name: string, kind: string, command?: string, dir?: string, path?: string, env?: array<string, string>, memory_mb?: int, enabled?: bool}  $spec
+     */
+    public function setApp(array $spec, bool $dryRun = false): array
+    {
+        if (isset($spec['env']) && $spec['env'] === []) {
+            $spec['env'] = (object) [];
+        }
+
+        return $this->post('/v1/apps', $spec + ['dry_run' => $dryRun], 180);
+    }
+
+    public function deleteApp(string $domain, string $name, bool $dryRun = false): array
+    {
+        return $this->post('/v1/apps/delete', ['domain' => $domain, 'name' => $name, 'dry_run' => $dryRun], 120);
+    }
+
+    /** start, stop or restart */
+    public function appAction(string $domain, string $name, string $action): array
+    {
+        return $this->post('/v1/apps/action', ['domain' => $domain, 'name' => $name, 'action' => $action], 180);
+    }
+
+    /** @return list<string> */
+    public function appLogs(string $domain, string $name, int $lines = 200): array
+    {
+        return $this->get('/v1/apps/logs', ['domain' => $domain, 'name' => $name, 'lines' => $lines], 30)['lines'] ?? [];
+    }
+
     private const LONG = 6 * 3600 + 300;
 
     private function post(string $path, array $body, int $timeout = 120): array

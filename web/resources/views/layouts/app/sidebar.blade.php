@@ -21,6 +21,9 @@
                     <flux:sidebar.item icon="clock" :href="route('cron')" :current="request()->routeIs('cron')" wire:navigate>
                         {{ __('Cron jobs') }}
                     </flux:sidebar.item>
+                    <flux:sidebar.item icon="cpu-chip" :href="route('apps')" :current="request()->routeIs('apps')" wire:navigate>
+                        {{ __('Apps') }}
+                    </flux:sidebar.item>
                     <flux:sidebar.item icon="globe-alt" :href="route('sites')" :current="request()->routeIs('sites')" wire:navigate>
                         {{ __('My sites') }}
                     </flux:sidebar.item>

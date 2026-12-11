@@ -19,6 +19,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     // admins, or the database's / account's owner (checked in the pages)
     Route::livewire('databases/{database}/access', 'pages::database-access')->name('databases.access');
     Route::livewire('cron', 'pages::cron')->name('cron');
+    Route::livewire('apps', 'pages::apps')->name('apps');
     Route::livewire('files', 'pages::files')->name('files');
     Route::get('files/download', FileDownloadController::class)->name('files.download');
     Route::livewire('backups', 'pages::backups')->name('backups');

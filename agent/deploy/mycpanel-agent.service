@@ -21,6 +21,7 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --dns \
   --mail \
   --firewall \
+  --apps \
   --panel-auth-log /var/www/mycpanel/web/storage/logs/auth-failures.log
 # --firewall: the Firewall page (apt install nftables; fail2ban python3-systemd
 # for the password-guessing protection). Rules live in the table inet
@@ -30,6 +31,10 @@ ExecStart=/usr/local/bin/mycpanel-agent \
 # open. Refuses to start filtering while ufw or firewalld is active. Add
 # --panel-port N when the panel is served on a port other than 443.
 # --panel-auth-log: the panel's failed-login log, for fail2ban's panel jail.
+# --apps: the Apps page: queue workers, Horizon, Reverb, Octane and Go/Rust/
+# Node apps as mycpanel-app-*.service units in the accounts' slices, on
+# 127.0.0.1:20000-29999, proxied from a path of their site. On Apache:
+# a2enmod proxy proxy_http headers. Environment files: /etc/mycpanel/apps.
 # --dns: BIND primary zones for site domains (apt install bind9 bind9-utils;
 # the unit is named, or pass --dns-service bind9 on older releases). Zones
 # live in /var/lib/bind/mycpanel, listed in /etc/bind/named.conf.mycpanel

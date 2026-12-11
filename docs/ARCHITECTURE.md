@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.19.0: DNS-01 for domains whose DNS is elsewhere (Cloudflare and Route 53 accounts, or a CNAME from `_acme-challenge` into a zone hosted here); mail and DNS zones in site backups and Virtualmin imports, mail for site aliases; webmail (Roundcube); domain aliases (extra names a site serves, in its certificate where they can be, imported from Virtualmin with existing certificates); certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.21.0: app processes (Laravel queue workers, Horizon, Reverb, Octane, and Go/Rust/Node apps as systemd services behind their sites); before that the firewall and fail2ban (0.20.0) and DNS-01 for domains whose DNS is elsewhere (0.19.0).
 The original Node/React prototype was retired after its auth and file
 manager were ported (removed in step 22; it is in git history, and
 `docs/PROJECT_BRIEF.md` is the original brief).
@@ -85,6 +85,11 @@ manager were ported (removed in step 22; it is in git history, and
 | `GET /v1/firewall` | firewall settings, the openings the features need, whether it filters, a pending change, fail2ban jails with banned addresses |
 | `POST /v1/firewall` `{"settings":{"enabled","rules":[{"port","proto","from","note"}],"blocked"},"dry_run"}` | applies live and returns a token; rolled back after 2 minutes unless confirmed (turning it off is immediate) |
 | `POST /v1/firewall/confirm` `{"token"}` | keeps a pending change and loads it at boot |
+| `GET /v1/apps?domain=&user=` | a site's (or account's, or all) apps with their systemd state: active/sub state, pid, restarts, since, memory |
+| `POST /v1/apps` `{"domain","name","kind","command","dir","path","env","memory_mb","enabled","dry_run"}` | creates or changes an app and (re)starts it; kept only if it stays running (otherwise rolled back, with its last output in the error). The audit log gets variable names, not values |
+| `POST /v1/apps/action` `{"domain","name","action"}` | start, stop (also at boot) or restart |
+| `POST /v1/apps/delete` `{"domain","name","dry_run"}` | gives its path back to the site, then stops and removes the service |
+| `GET /v1/apps/logs?domain=&name=&lines=` | the app's last lines in the journal |
 | `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
 | `POST /v1/firewall/unban` `{"address"}` | lifts a ban in every jail |
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
@@ -1013,6 +1018,64 @@ agent and mailer: thresholds, a single mail per change, escalation,
 reminders, resolution, the owner's share, the webhook signature, agent
 misses.
 
+### App processes (step 23)
+
+Laravel queue workers, Horizon, Reverb and Octane, and apps in any language
+that serve HTTP themselves (Go with Goravel or plain net/http, Rust with Loco
+or Axum, Node…). Agent flag `--apps` (needs `--webserver`).
+
+- **One systemd service per app**, `mycpanel-app-DOMAIN_NAME.service`:
+  `User=`/`Group=` the site's account, `Slice=mycpanel-USER.slice` (so the
+  account's CPU, memory and process limits cover it, plus an optional
+  per-app `MemoryMax=`), `Restart=always` after 3 s, given up after 10
+  starts in 5 minutes (state "failed"), output in the journal, and the
+  hardening of the PHP-FPM units (`NoNewPrivileges`, `PrivateTmp`,
+  `ProtectSystem=full`…). The working directory is a folder inside
+  `~/domains/DOMAIN` (`public_html` by default).
+- **Commands**: a custom app's command line runs with `/bin/sh -c "exec …"`
+  as the account. Laravel kinds run `/usr/bin/phpX.Y artisan` with the
+  site's PHP version (`queue:work --sleep=3 --tries=3 --max-time=3600`,
+  `horizon`, `reverb:start --host=127.0.0.1 --port=PORT`,
+  `octane:start --host=127.0.0.1 --port=PORT`) plus extra arguments from a
+  safe character set; a Laravel kind needs `artisan` in its folder.
+  Every argument is written quoted, with `%` and `$` escaped, so nothing
+  from the panel becomes a systemd specifier or variable; one-line values
+  only, so nothing adds a directive.
+- **Ports and paths**: apps that serve (custom, Reverb, Octane) get a free
+  port from 20000-29999, passed as `$PORT` (and `HOST=127.0.0.1`). A path
+  of the site (`/` for all of it, `/app` for Reverb, `/api`…) is proxied
+  to it: nginx `location = /p` plus `location ^~ /p/` (so `/apix` stays
+  with the site), Apache `ProxyPassMatch "^(/p(?:/.*)?)$"`; both pass
+  WebSocket upgrades (`upgrade=websocket` needs `mod_proxy_http`, checked
+  first) and `X-Forwarded-For/Proto/Host`. With `/` the app replaces the
+  site's files and PHP-FPM; `/.well-known/acme-challenge/` keeps working.
+  The paths are stored in the site record (`proxies`), so every later
+  rewrite of the vhost keeps them.
+- **Environment**: `NAME=value` pairs in a root-only (0600) environment
+  file under `/etc/mycpanel/apps`; `PORT`, `HOST`, `HOME`, `USER` are
+  reserved.
+- **One change**: the env file, unit, `daemon-reload`, enable and restart,
+  the vhost rewrite with its config test and reload, and the app list are
+  applied together under the site's lock and rolled back together. After
+  starting, the agent waits 3 seconds: if the app is not running or has
+  restarted, the change is rolled back and the error carries its last 15
+  lines of output.
+- **Site changes**: a new PHP version restarts the site's Laravel
+  processes with it (part of the same update); turning PHP off is refused
+  while they exist; deleting the site removes its apps.
+- **Alerts**: `mycpanel:check-health` raises `app:DOMAIN:NAME` for the
+  owner when an app that should run has failed (critical) or keeps
+  restarting (warning).
+- Not yet: app definitions are not in site backups (the code is, in the
+  site's folder), and there is no deploy hook (restart from the page).
+
+Tested: unit tests with a real domains manager on a fake host (both web
+servers), the generated vhost with app paths parsed by real Apache 2.4.66
+and nginx 1.27, real traffic through both (`APPS_LIVE=apache|nginx`: path
+boundaries, forwarded headers, WebSocket echo, whole-site app), and the
+unit checked by `systemd-analyze verify`, which caught a quoted
+`WorkingDirectory=` systemd does not accept.
+
 ### Firewall and fail2ban (step 21)
 
 The `firewall` package keeps its rules in one nftables table,
@@ -1097,8 +1160,9 @@ Tested:
 | 20 (done) | alerts | `/admin/alerts`, mail to admins and owners, webhook, sidebar count | disk space per filesystem (homes, state) |
 | 21 (done) | firewall, brute-force protection, two-factor for admins | firewall page (ports per feature), fail2ban jails, admins must set up two-factor | nftables/ufw rules, fail2ban jails for SSH, mail and the panel |
 | 22 (done) | remove the Node/React prototype | README around the current setup | — |
-| 23 | installer | first-run checks page | `install.sh` for Debian 12 / Ubuntu 24.04: packages per feature, agent unit, panel vhost with its certificate, database, workers, firewall |
-| 24 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
+| 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
+| 24 | installer | first-run checks page | `install.sh` for Debian 12 / Ubuntu 24.04: packages per feature, agent unit, panel vhost with its certificate, database, workers, firewall |
+| 25 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

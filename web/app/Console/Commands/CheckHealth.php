@@ -46,6 +46,7 @@ class CheckHealth extends Command
         $this->disks($info['disks'] ?? [], $alerts);
         $this->services($agent, $alerts);
         $this->accounts($agent, $alerts);
+        $this->apps($agent, $alerts);
         $this->info('Health checked.');
 
         return self::SUCCESS;
@@ -135,5 +136,41 @@ class CheckHealth extends Command
                     ['used' => Number::fileSize($usedB), 'limit' => Number::fileSize($limitMb * 1024 * 1024)]), $owner);
         }
         $alerts->resolveOthers('quota:', $seen);
+    }
+
+    /** Apps that should run but have crashed for good or keep restarting. */
+    private function apps(AgentClient $agent, Alerts $alerts): void
+    {
+        try {
+            $apps = $agent->apps();
+        } catch (AgentException $e) {
+            if ($e->getCode() !== 503) { // 503: apps are off on this agent
+                report($e);
+            }
+
+            return;
+        }
+        $seen = [];
+        foreach ($apps as $a) {
+            $st = $a['status'] ?? null;
+            if (! ($a['enabled'] ?? false) || $st === null) {
+                continue;
+            }
+            $failed = $st['state'] === 'failed';
+            $looping = $st['sub_state'] === 'auto-restart' || ($st['restarts'] ?? 0) >= 5;
+            if (! $failed && ! $looping) {
+                continue;
+            }
+            $key = 'app:'.$a['domain'].':'.$a['name'];
+            $seen[] = $key;
+            $owner = Domain::where('domain', $a['domain'])->with('owner')->first()?->owner;
+            $alerts->raise($key, 'app', $failed ? Alert::CRITICAL : Alert::WARNING,
+                $failed ? __('The app :n of :d has stopped', ['n' => $a['name'], 'd' => $a['domain']])
+                    : __('The app :n of :d keeps restarting', ['n' => $a['name'], 'd' => $a['domain']]),
+                $failed ? __('It crashed too often and systemd gave up. See its output on the Apps page, fix the cause, then start it again.')
+                    : __('It has restarted :r times since it was started. See its output on the Apps page.', ['r' => $st['restarts'] ?? 0]),
+                $owner);
+        }
+        $alerts->resolveOthers('app:', $seen);
     }
 }

@@ -56,6 +56,24 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
     gzip_min_length 256;
     gzip_types text/plain text/css text/xml application/json application/javascript application/xml application/rss+xml image/svg+xml;
 
+{{- range .PathProxies}}
+
+    # {{.Path}} is served by the app {{.App}}
+    location = {{.Path}} {
+{{- template "proxy" .Port}}
+    }
+    location ^~ {{.Path}}/ {
+{{- template "proxy" .Port}}
+    }
+{{- end}}
+{{- if .RootProxy}}
+
+    # the app serves the whole site
+    location / {
+{{- template "proxy" .RootProxy}}
+    }
+{{- else}}
+
     # long-lived caching for static assets
     location ~* \.(?:css|js|mjs|jpg|jpeg|png|gif|webp|avif|ico|svg|woff2?|ttf|otf|eot)$ {
         expires 30d;
@@ -91,6 +109,20 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
     location ~ /\.(?!well-known) {
         deny all;
     }
+{{- end}}
+{{- end}}
+{{define "proxy"}}
+        proxy_pass http://127.0.0.1:{{.}};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $http_connection;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
 {{- end}}` + managedMarker + ` (do not edit: changes are overwritten)
 server {
     listen 80;
@@ -163,6 +195,23 @@ server {
 var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{define "body"}}
     DocumentRoot "{{.DocRoot}}"
     LimitRequestBody {{.MaxBodyBytes}}
+{{- if or .RootProxy .PathProxies}}
+
+    # paths served by apps (WebSocket upgrades pass through)
+    ProxyPreserveHost On
+    ProxyTimeout 3600
+    RequestHeader set X-Forwarded-Proto "{{if .CertFile}}https{{else}}http{{end}}"
+{{- if .ACMEWebroot}}
+    ProxyPass "/.well-known/acme-challenge/" "!"
+{{- end}}
+{{- range .PathProxies}}
+    ProxyPassMatch "^({{.Path}}(?:/.*)?)$" "http://127.0.0.1:{{.Port}}$1" upgrade=websocket
+{{- end}}
+{{- if .RootProxy}}
+    ProxyPass "/" "http://127.0.0.1:{{.RootProxy}}/" upgrade=websocket
+    ProxyPassReverse "/" "http://127.0.0.1:{{.RootProxy}}/"
+{{- end}}
+{{- end}}
 
     <Directory "{{.DocRoot}}">
         Options -Indexes +SymLinksIfOwnerMatch
@@ -293,6 +342,10 @@ type vhost struct {
 	HTTP2On            bool
 	MaxBodyMB          int // request body limit, in step with PHP's post_max_size
 	TimeoutSec         int // proxy/FastCGI read timeout, in step with PHP's limits
+	// RootProxy: an app serves the whole site on 127.0.0.1:RootProxy (0 = none).
+	RootProxy int
+	// PathProxies: paths served by apps, longest first.
+	PathProxies []Proxy
 }
 
 func (v vhost) MaxBodyBytes() int64 { return int64(v.MaxBodyMB) << 20 }

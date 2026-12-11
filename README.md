@@ -34,6 +34,9 @@ agent's API, how each feature works and was tested, and the roadmap.
   Virtualmin.
 - Firewall (nftables), fail2ban, two-factor authentication required for
   administrators.
+- App processes: Laravel queue workers, Horizon, Reverb and Octane, and
+  apps in Go, Rust, Node… run as services and served from a path of the
+  site (WebSockets included).
 - Monitoring, service control, logs, alerts by mail or webhook, and an
   audit log.
 
@@ -55,7 +58,7 @@ fail2ban…) when they are available; see docs/ARCHITECTURE.md.
 
 ## Installing on a server
 
-There is no installer yet (roadmap step 23). Until then, follow
+There is no installer yet (roadmap step 24). Until then, follow
 `agent/deploy/mycpanel-agent.service` (the agent's flags and the packages
 each feature needs), `web/deploy/` (queue workers, scheduler, Reverb) and
 the setup steps in web/README.md.

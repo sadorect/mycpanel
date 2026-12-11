@@ -16,12 +16,14 @@ import (
 func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
 	for _, php := range []string{"", "/run/php/php8.3-fpm-mycpanel-shop.sock"} {
 		for _, tls := range []bool{false, true} {
-			apacheSyntax(t, php, tls)
+			for _, apps := range []bool{false, true} {
+				apacheSyntax(t, php, tls, apps)
+			}
 		}
 	}
 }
 
-func apacheSyntax(t *testing.T, phpSocket string, tls bool) {
+func apacheSyntax(t *testing.T, phpSocket string, tls, apps bool) {
 	bin, err := exec.LookPath("apache2")
 	if err != nil {
 		if _, e := os.Stat("/usr/sbin/apache2"); e != nil {
@@ -39,6 +41,9 @@ func apacheSyntax(t *testing.T, phpSocket string, tls bool) {
 		Aliases: []string{"example.net", "shop.example.org"}}
 	if tls {
 		v.Uncovered = []string{"old.example.info"}
+	}
+	if apps {
+		v.RootProxy, v.PathProxies = 8001, testProxies
 	}
 	os.MkdirAll(d+"/acme/.well-known/acme-challenge", 0o755)
 	if tls {
@@ -63,6 +68,7 @@ func apacheSyntax(t *testing.T, phpSocket string, tls bool) {
 		`LoadModule dir_module ` + mods + `/mod_dir.so`,
 		`LoadModule proxy_module ` + mods + `/mod_proxy.so`,
 		`LoadModule proxy_fcgi_module ` + mods + `/mod_proxy_fcgi.so`,
+		`LoadModule proxy_http_module ` + mods + `/mod_proxy_http.so`,
 		`LoadModule alias_module ` + mods + `/mod_alias.so`,
 		`LoadModule mime_module ` + mods + `/mod_mime.so`,
 		`LoadModule socache_shmcb_module ` + mods + `/mod_socache_shmcb.so`,
@@ -90,10 +96,11 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	web, _ := NewWebServer("nginx", d)
 	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock",
 		ACMEWebroot: d + "/acme", CertFile: d + "/fullchain.pem", KeyFile: d + "/privkey.pem", HSTS: true,
-		Aliases: []string{"example.net"}, Uncovered: []string{"old.example.info", "other.example.org"}})
+		Aliases: []string{"example.net"}, Uncovered: []string{"old.example.info", "other.example.org"}, PathProxies: testProxies})
 	writeSelfSigned(d+"/fullchain.pem", d+"/privkey.pem", []string{"example.com"}, time.Now(), time.Now().Add(time.Hour))
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
+	copyFastCGIParams(d)
 	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
 	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n  include " + d + "/vhost.conf;\n}\n"
 	os.WriteFile(d+"/nginx.conf", []byte(main), 0o644)
@@ -132,5 +139,37 @@ func TestPoolTemplateIsValidFPMSyntax(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "test is successful") {
 			t.Errorf("%s rejected the generated pool:\n%s\n---\n%s", bin, out, cfg)
 		}
+	}
+}
+
+var testProxies = []Proxy{{Path: "/api/v2", Port: 8003, App: "api"}, {Path: "/app", Port: 8080, App: "reverb"}}
+
+// A site whose whole root is an app (with an extra path app).
+func TestNginxRootProxyIsValidNginxSyntax(t *testing.T) {
+	bin, err := exec.LookPath("nginx")
+	if err != nil {
+		t.Skip("nginx not installed")
+	}
+	d := t.TempDir()
+	web, _ := NewWebServer("nginx", d)
+	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock",
+		ACMEWebroot: d + "/acme", RootProxy: 8001, PathProxies: testProxies})
+	os.MkdirAll(d+"/site/logs", 0o755)
+	os.MkdirAll(d+"/logs", 0o755)
+	copyFastCGIParams(d)
+	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
+	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n  include " + d + "/vhost.conf;\n}\n"
+	os.WriteFile(d+"/nginx.conf", []byte(main), 0o644)
+	out, err := exec.Command(bin, "-t", "-p", d, "-c", d+"/nginx.conf").CombinedOutput()
+	if err != nil {
+		t.Fatalf("nginx rejected the generated vhost:\n%s\n---\n%s", out, conf)
+	}
+}
+
+// copyFastCGIParams puts the distribution's fastcgi_params next to the test
+// config: the vhost includes it by a path relative to the config prefix.
+func copyFastCGIParams(d string) {
+	if b, err := os.ReadFile("/etc/nginx/fastcgi_params"); err == nil {
+		os.WriteFile(d+"/fastcgi_params", b, 0o644)
 	}
 }

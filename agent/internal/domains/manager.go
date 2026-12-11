@@ -49,6 +49,9 @@ type Manager struct {
 	// DomainRemoveSteps are extra steps of a site's deletion (e.g. removing
 	// its DNS zone); they run before the ownership record is forgotten.
 	DomainRemoveSteps func(domain string) ([]mutate.Step, error)
+	// SiteSteps are extra steps of a site's update (e.g. restarting its
+	// Laravel processes with the new PHP version); an error refuses it.
+	SiteSteps func(old, updated Record) ([]mutate.Step, error)
 	// CertInUse reports a certificate other services use (HTTPS cannot be
 	// turned off while it does).
 	CertInUse func(domain string) bool
@@ -96,6 +99,8 @@ type Record struct {
 	HTTPS       *HTTPS       `json:"https,omitempty"`
 	// Aliases are extra domains the site serves (each with its www.).
 	Aliases []string `json:"aliases,omitempty"`
+	// Proxies are paths served by app processes (longest first).
+	Proxies []Proxy `json:"proxies,omitempty"`
 	// Cert is filled in for API listings only, from the installed file.
 	Cert *certs.Info `json:"cert,omitempty"`
 }
@@ -269,6 +274,13 @@ func (m *Manager) renderRecord(r Record) (string, error) {
 		if r.HTTPS != nil {
 			v.CertFile, v.KeyFile = m.Certs.Paths(r.Domain)
 			v.HSTS = r.HTTPS.HSTS
+		}
+	}
+	for _, p := range r.Proxies {
+		if p.Path == "/" {
+			v.RootProxy = p.Port
+		} else {
+			v.PathProxies = append(v.PathProxies, p)
 		}
 	}
 	for _, a := range r.Aliases {
@@ -807,6 +819,13 @@ func (m *Manager) Update(spec UpdateSpec) (*Result, error) {
 			return nil, err
 		}
 		steps = append(steps, rs...)
+	}
+	if m.SiteSteps != nil {
+		extra, err := m.SiteSteps(*rec, updated)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, extra...)
 	}
 	res.Steps = mutate.Descriptions(steps)
 	if spec.DryRun {
