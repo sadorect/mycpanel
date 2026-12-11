@@ -44,6 +44,8 @@ type Manager struct {
 	// DomainInUse lists what blocks deleting a site (e.g. its mail domain
 	// with mailboxes, or its certificate serving mail).
 	DomainInUse func(domain string) ([]string, error)
+	// NameInUse lists what blocks removing an alias (e.g. its DNS zone).
+	NameInUse func(name string) ([]string, error)
 	// DomainRemoveSteps are extra steps of a site's deletion (e.g. removing
 	// its DNS zone); they run before the ownership record is forgotten.
 	DomainRemoveSteps func(domain string) ([]mutate.Step, error)
@@ -88,6 +90,8 @@ type Record struct {
 	PHPSettings *PHPSettings `json:"php_settings,omitempty"`
 	CreatedAt   time.Time    `json:"created_at"`
 	HTTPS       *HTTPS       `json:"https,omitempty"`
+	// Aliases are extra domains the site serves (each with its www.).
+	Aliases []string `json:"aliases,omitempty"`
 	// Cert is filled in for API listings only, from the installed file.
 	Cert *certs.Info `json:"cert,omitempty"`
 }
@@ -261,6 +265,13 @@ func (m *Manager) renderRecord(r Record) (string, error) {
 		if r.HTTPS != nil {
 			v.CertFile, v.KeyFile = m.Certs.Paths(r.Domain)
 			v.HSTS = r.HTTPS.HSTS
+		}
+	}
+	for _, a := range r.Aliases {
+		if v.CertFile != "" && !certs.Covers(r.HTTPS.Names, a) {
+			v.Uncovered = append(v.Uncovered, a)
+		} else {
+			v.Aliases = append(v.Aliases, a)
 		}
 	}
 	return m.Web.Render(v)
@@ -514,6 +525,11 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 		res.Status = "unchanged"
 		res.Steps = []string{}
 		return res, nil
+	}
+	if owner, err := m.nameOwner(spec.Domain, spec.Domain); err != nil {
+		return nil, err
+	} else if owner != "" {
+		return nil, conflict(spec.Domain + " is an alias of " + owner + "; remove it there first")
 	}
 	for _, p := range []string{conf, link} {
 		if fileExists(p) {
@@ -870,6 +886,11 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 	}
 	if m.DomainRemoveSteps != nil {
 		extra, err := m.DomainRemoveSteps(rec.Domain)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, extra...)
+		extra, err = m.aliasRemoveSteps(*rec)
 		if err != nil {
 			return nil, err
 		}

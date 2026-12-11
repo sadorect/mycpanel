@@ -165,6 +165,9 @@ new #[Title('My sites')] class extends Component {
                 <div class="font-medium">{{ $site->domain }}</div>
                 <flux:badge size="sm" :color="$site->status->color()">{{ $site->status->value }}</flux:badge>
             </div>
+            @if ($site->aliases)
+                <flux:text size="sm" class="mt-1" data-test="site-aliases">{{ __('Also served as: :names', ['names' => implode(', ', $site->aliases)]) }}</flux:text>
+            @endif
             <flux:text size="sm" class="mt-1">{{ __('Files: :path', ['path' => $site->docRoot()]) }}</flux:text>
             <div class="mt-1">@include('partials.cert-badge', ['site' => $site])</div>
             <flux:text size="sm">{{ $site->php_version ? __('PHP :v (runs as :user)', ['v' => $site->php_version, 'user' => $site->system_user]) : __('Static site (no PHP)') }}</flux:text>

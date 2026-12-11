@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.15.0: certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.16.0: domain aliases (extra names a site serves, in its certificate where they can be, imported from Virtualmin with existing certificates); certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -51,6 +51,7 @@ and will be retired once auth and files are ported.
 | `GET /v1/domains` | sites the agent manages (from its ownership records) |
 | `POST /v1/domains` `{"domain","user","php","web_dir","dry_run"}` | create a site: system user (no shell), docroot, optional PHP-FPM pool, log rotation, vhost, config tests, reloads. `php` is `""` (static) or an installed version; `web_dir` is a folder inside `public_html` such as `public` (Laravel). Dry run returns the plan, rendered vhost and pool. Repeating a satisfied request returns `unchanged` |
 | `POST /v1/domains/update` `{"domain","php","web_dir","dry_run"}` | change a live site's PHP version (or turn PHP on/off) and web directory; the full desired state is sent. Rolled back as a whole if any test fails, so the site stays up on its old settings |
+| `POST /v1/domains/aliases` `{"domain","aliases","dry_run"}` | replace a site's aliases (bare domains, each served with its `www.`); a name another site serves is refused (409), as is removing an alias whose DNS zone is hosted here. With a Let's Encrypt certificate it is extended to the aliases it can cover; if the CA refuses, the aliases are still served (a note says so) |
 | `POST /v1/domains/https` `{"domain","enable","hsts","www","mail","method","wildcard","cert","key","dry_run"}` | enable/disable HTTPS: `method` `http-01` (DNS preflight, challenge alias), `dns-01` (zone hosted here; `wildcard` adds `*.domain`) or `upload` (`cert` with its chain and `key` in PEM, checked; the key is never audited); `mail` also covers `mail.domain`; HTTPS vhost, test, reload; rolled back as a whole on failure (the previous certificate restored). `GET /v1/domains` includes each site's `https` state and installed `cert` (names, issuer, expiry, renewal error) |
 | `GET /v1/sftp` | hosting accounts with SFTP state, password set or not, key fingerprints; whether password logins are allowed |
 | `POST /v1/sftp/enable` / `disable` `{"user","dry_run"}` | grant (group membership, sshd drop-in tested before reload, chroot-ready home) or revoke (and end open sessions) |
@@ -263,6 +264,48 @@ small, CA keys, self-signed). `postmap -F` stores key plus chain and
 blocks. Not exercised here: Let's Encrypt itself over DNS-01 (needs a
 delegated domain), and a TLS handshake against running Postfix/Dovecot
 with SNI.
+
+### Domain aliases (step 16)
+
+A site's `aliases` (in its record) are other domains it serves, each with
+its `www.`, as `server_name` (nginx) or `ServerAlias` (Apache) entries.
+Bare domains like a site's own; at most 40. A name is served by one site
+only: an alias may not be another site's domain or alias, and a site
+cannot be created for a name that is an alias (both 409).
+
+**Certificates.** Enabling HTTPS covers the aliases too: over HTTP-01
+those that resolve, over DNS-01 those in a zone hosted here, each with its
+`www.` when the site's `www.` is covered and it resolves as well (an
+alias's `www.` never without the alias). Changing aliases on an HTTPS site
+requests a certificate for the new set of names; if the CA refuses, the
+previous certificate is restored, the aliases are still added and a note
+says so. Uploaded certificates are never replaced: aliases they do not
+cover are reported. When a renewal fails because of an alias (its DNS
+moved away), the certificate is renewed for the site's own names, the
+aliases drop out of the TLS server (config tested first) and the site
+shows "renewed without the aliases" until HTTPS is set up again. With
+HTTPS, aliases the certificate does not cover
+are left out of the TLS server, and over HTTP they redirect to
+`https://DOMAIN` (a separate nginx server block that still serves ACME
+challenges; on Apache, HTTP already redirects to the site's own name).
+
+**DNS.** An alias's own zone can be hosted here and belongs to the site's
+account (`/dns` lists aliases under their site). A zone that contains an
+alias gets A/AAAA records for it and its `www.`. Removing an alias whose
+zone is hosted is refused until the zone is removed; deleting the site
+removes the zones of its aliases with its own.
+
+**Panel.** "Aliases" on `/admin/domains` (admins): one per line, checked
+like the agent does, previewed (steps, notes, generated config), then
+queued as `UpdateAliases` (a certificate request may take a while). The
+table lists each alias and flags those the certificate lacks; owners see
+them on "My sites". Audit: `domain.aliases_requested/changed/failed`.
+
+Tested against Apache's own parser (aliases in the HTTP and TLS hosts,
+uncovered aliases), with renders and rollbacks for both servers, and the
+certificate paths (extended, refused by the CA, shrunk, re-enabled).
+Mail for alias domains (mail to an alias reaching the site's mailboxes)
+is part of step 18.
 
 ### Backups and restore (step 10)
 
@@ -534,22 +577,20 @@ per-domain archives. Names leaving the archive are ignored.
 whether it is a server, sub-server (`parent`), subdomain (`subdom`) or
 alias (`alias`), PHP mode and listed databases. From `DOMAIN_web`: the
 DocumentRoot (a web directory inside `public_html`), extra ServerAliases
-and custom directives (reported, not carried over). Certificates
-(`_ssl_cert/_key/_ca`; the key may sit in the certificate file) are read
-for names and expiry and given the checks of an uploaded certificate:
-`installable` if they pass, `trusted` if they chain to a public root
-(Virtualmin's default self-signed ones do not). On apply, a chosen one
-is installed as an uploaded certificate after the files (HTTPS on, never
-renewed here); failing, or HTTPS off on the agent, leaves a note and a
-working site rather than undoing the import. The wizard offers it per
-site when installable and ticks it when trusted. Database dumps
+(without their `www.`) and custom directives (reported, not carried
+over). Certificates (`_ssl_cert/_key/_ca`; the key may sit in the
+certificate file) are read for names and expiry and given the checks of
+an uploaded certificate: `installable` if they pass, `trusted` if they
+chain to a public root (Virtualmin's default self-signed ones do not). Database dumps
 `DOMAIN_mysql_DB` (SQL) and `DOMAIN_postgres_DB` (pg_dump custom format),
 cron from `DOMAIN_cron`, presence of mail and DNS. A server and its
 sub-servers and subdomains become one new account: the system user is the
 Virtualmin user made valid and unused (never an existing user or a
 reserved name); databases become `USER_OLDNAME` (the old account prefix
-dropped, at most 32 characters, unused). Sites that already exist and
-alias domains are not imported (notes say why; aliases are step 16).
+dropped, at most 32 characters, unused). Sites that already exist are
+not imported. Alias domains become aliases of the site they point at,
+together with that site's extra ServerAliases (names already served here
+are left out with a note).
 
 **Apply.** Database dumps are staged; each site is created through the
 normal site manager (the placeholder page removed when files come);
@@ -567,7 +608,11 @@ pointing outside the site, devices and setuid bits. `wp-config.php` and
 `.env` that name an imported database are rewritten in the stream to its
 new name, login and password. Cron jobs are added **disabled** (paths to
 the old home rewritten) so they do not run on both servers during the
-move. Every change is journaled; any failure undoes everything (newest
+move. Then each site's aliases are set and, when chosen, its existing
+certificate is installed as an uploaded one (HTTPS on; never renewed
+here, so the panel warns 30 days ahead); either one failing leaves a note
+and a working site rather than undoing the import, and HTTPS being off on
+the agent skips certificates with a note. Every change is journaled; any failure undoes everything (newest
 first) and the import returns to "analyzed" with the error, ready for
 other choices. A rollback later undoes it from the same journal (the
 account is removed with its last site).
@@ -576,7 +621,9 @@ account is removed with its last site).
 backup from the incoming folder; analysis, preview, apply and rollback run
 as `RunImport` jobs on the backups queue. The admin chooses each
 account's system user and panel owner, and per site whether to import
-it, its PHP version and web directory. A successful apply adds the sites
+it, its PHP version and web directory, whether to serve its aliases
+(default yes) and whether to install its existing certificate (offered
+when installable, ticked when trusted). A successful apply adds the sites
 and databases to the panel; a rollback removes them. Audit:
 `import.started/applied/apply_failed/rolled_back/rollback_failed/removed`.
 
@@ -735,9 +782,9 @@ without root and without touching the real host.
 | 13 (done) | DNS page (owners and admins: host a zone, records editor, DNSSEC with DS records, typed deletion); Mail page (turn mail on, mailboxes with passwords shown once, quotas and usage, forwarders and catch-all, records to publish, public DNS check, client settings); admin "Mail & DNS settings" (name servers and glue, server addresses, secondaries, mail host name, certificate, size limit, teardown); audit entries | BIND primary zones checked before reload, managed records, DNSSEC, secondaries; Postfix virtual domains with LMTP to Dovecot 2.3/2.4, authenticated submission, OpenDKIM, quotas, aliases; site deletion and certificate hooks. **BIND only** (see Decisions) |
 | 14 (done) | HTTPS dialog: Let's Encrypt over HTTP or DNS (wildcards), or an uploaded certificate (checked in the preview, installed directly); "also cover mail.domain"; badges for wildcard and uploaded certificates, 30-day warnings for uploads; mail page shows mail.domain when covered | DNS-01 through hosted zones (records published, served by every name server, removed), delegation check, uploads with chain ordering and key checks, previous certificate restored on failure, SNI in Postfix (postmap -F) and Dovecot, rebuilt on renewal |
 | 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
-| 16 | domain aliases (extra names served by a site, e.g. Virtualmin alias domains and ServerAlias entries the import reports) | ServerAlias/server_name entries per site, certificates covering them, import of Virtualmin aliases |
+| 16 (done) | "Aliases" dialog on the domains page (checked, previewed, queued `UpdateAliases`), aliases with certificate coverage in the table and on "My sites", alias zones on the DNS page; import wizard: aliases and existing certificates per site; audit entries | aliases in nginx/Apache vhosts (uncovered ones redirect to the site over HTTP), one site per name, certificates extended to aliases (HTTP-01: resolving; DNS-01: hosted zones) with the old one kept if the CA refuses, alias zones in DNS hosting; import of Virtualmin alias domains and ServerAliases, and of existing certificates (upload checks; trusted ones by default) |
 | 17 | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
-| 18 | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import |
+| 18 | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
 | 19 | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 
 Every step ships with the operational pieces it needs to run well (tests

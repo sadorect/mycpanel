@@ -45,7 +45,8 @@ type Manager struct {
 	// Chgrp gives BIND's group write access to a directory (signing,
 	// journals); nil leaves ownership alone (sandbox).
 	Chgrp func(path string) error
-	// Sites lists the panel's sites: zones exist for site domains only.
+	// Sites lists the panel's sites: zones exist for site domains and
+	// their aliases only.
 	Sites func() ([]domains.Record, error)
 	// Contrib returns records other features publish in a zone (mail: MX,
 	// SPF, DKIM, DMARC). It must not call back into this manager.
@@ -238,6 +239,11 @@ func (m *Manager) site(domain string) (*domains.Record, error) {
 	for i := range recs {
 		if recs[i].Domain == domain {
 			return &recs[i], nil
+		}
+		for _, a := range recs[i].Aliases {
+			if a == domain { // an alias's zone belongs to its site's account
+				return &recs[i], nil
+			}
 		}
 	}
 	return nil, nil
@@ -820,8 +826,10 @@ func (m *Manager) defaultRecords(domain string, s Settings) ([]Record, error) {
 		return nil, err
 	}
 	for _, r := range sites {
-		if label, ok := inZone(r.Domain, domain); ok && label != "@" {
-			names = append(names, label, "www."+label)
+		for _, name := range append([]string{r.Domain}, r.Aliases...) {
+			if label, ok := inZone(name, domain); ok && label != "@" {
+				names = append(names, label, "www."+label)
+			}
 		}
 	}
 	var out []Record

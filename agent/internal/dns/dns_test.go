@@ -472,3 +472,33 @@ func TestDSMatchesBIND(t *testing.T) {
 		t.Errorf("ours %q\nBIND %q", got, want)
 	}
 }
+
+func TestZonesForAliases(t *testing.T) {
+	r := newRig(t)
+	run := r.m.Run
+	r.m.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if strings.HasPrefix(name, "named-check") {
+			return nil, nil // BIND's parsing is covered by the tests above
+		}
+		return run(ctx, name, args...)
+	}
+	r.m.Sites = func() ([]domains.Record, error) {
+		return []domains.Record{{Domain: "shop.com", User: "shop", Aliases: []string{"shop.net", "store.shop.org"}}, {Domain: "shop.org", User: "shop"}}, nil
+	}
+	r.settings(t, Settings{Nameservers: twoNS, IPv4: "203.0.113.5"})
+	// an alias's zone belongs to its site's account
+	if site, err := r.m.site("shop.net"); err != nil || site == nil || site.Domain != "shop.com" {
+		t.Fatalf("%+v %v", site, err)
+	}
+	if _, err := r.m.Create(CreateSpec{Domain: "shop.net", DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Create(CreateSpec{Domain: "other.net", DryRun: true}); domains.KindOf(err) != domains.KindNotFound {
+		t.Fatalf("not an alias: %v", err)
+	}
+	// a zone holding an alias gets addresses for it
+	plan, err := r.m.Create(CreateSpec{Domain: "shop.org", DryRun: true})
+	if err != nil || !strings.Contains(plan.Config, "store\t\tIN\tA\t203.0.113.5") || !strings.Contains(plan.Config, "www.store\t\tIN\tA\t203.0.113.5") {
+		t.Fatalf("%v\n%s", err, plan.Config)
+	}
+}

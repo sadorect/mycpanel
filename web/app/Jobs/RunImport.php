@@ -82,7 +82,7 @@ class RunImport implements ShouldQueue
             foreach ($res['sites'] ?? [] as $s) {
                 $d = new Domain(['domain' => $s['domain'], 'owner_id' => $owners[$s['user']] ?? null, 'system_user' => $s['user'],
                     'php_version' => ($s['php'] ?? '') ?: null, 'web_dir' => $s['web_dir'] ?? '']);
-                $d->forceFill(['status' => 'active'])->save();
+                $d->forceFill(['status' => 'active', 'aliases' => ($s['aliases'] ?? null) ?: null])->save();
                 if (! empty($s['cert'])) {
                     // its existing certificate, installed like an upload (never renewed here)
                     $d->forceFill(['https' => true, 'cert_method' => 'upload', 'cert_names' => $s['cert']['names'] ?? null,

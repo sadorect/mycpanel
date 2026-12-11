@@ -86,7 +86,7 @@ class VirtualminImportTest extends TestCase
             ->set('accounts.0.user', 'shop')->set('domains.0.php', '')
             ->call('preview')->assertHasNoErrors()->assertSee('create the site example.com with the new account shop');
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/v1/imports/apply') && $r['dry_run'] === true && $r['accounts'][0]['user'] === 'shop'
-            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '', 'cert' => false]
+            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '', 'cert' => false, 'aliases' => true]
             && $r['domains'][1]['cert'] === true
             && $r['accounts'] === [['virtualmin_user' => 'example', 'user' => 'shop']]); // the agent refuses unknown fields
 

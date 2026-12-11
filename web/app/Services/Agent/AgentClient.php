@@ -92,6 +92,13 @@ class AgentClient
 
     /** Sets the complete desired PHP version (null = static) and web directory of a site. */
     /** @param array{memory_mb?: int, upload_mb?: int, max_execution_sec?: int, max_children?: int}|null $phpSettings null keeps the current ones */
+    /** Replaces a site's aliases (extra domains it serves, each with its www.). */
+    public function setAliases(string $domain, array $aliases, bool $dryRun = false): array
+    {
+        // a certificate may be requested for the new names: allow for the CA
+        return $this->post('/v1/domains/aliases', ['domain' => $domain, 'aliases' => array_values($aliases), 'dry_run' => $dryRun], $dryRun ? 60 : 360);
+    }
+
     public function updateDomain(string $domain, ?string $php, string $webDir = '', bool $dryRun = false, ?array $phpSettings = null): array
     {
         $body = ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun];

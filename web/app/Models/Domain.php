@@ -21,6 +21,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $cert_error
  * @property string|null $cert_method http-01, dns-01 or upload
  * @property list<string>|null $cert_names
+ * @property list<string>|null $aliases extra domains the site serves
  * @property DomainStatus $status
  * @property string|null $last_error
  */
@@ -35,13 +36,25 @@ class Domain extends Model
 
     protected function casts(): array
     {
-        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime', 'cert_names' => 'array'];
+        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime', 'cert_names' => 'array', 'aliases' => 'array'];
     }
 
     /** Where the site's files are served from, as the owner sees it. */
     public function docRoot(): string
     {
         return '/home/'.$this->system_user.'/domains/'.$this->domain.'/public_html'.($this->web_dir !== '' ? '/'.$this->web_dir : '');
+    }
+
+    /** Whether the installed certificate covers host (exactly or by a wildcard one level up). */
+    public function certCovers(string $host): bool
+    {
+        foreach ($this->cert_names ?? [] as $n) {
+            if ($n === $host || (str_starts_with($n, '*.') && substr($n, 1) === strstr($host, '.'))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Uploaded certificates are not renewed by the server: their owner must replace them. */

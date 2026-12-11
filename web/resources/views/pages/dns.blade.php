@@ -38,15 +38,21 @@ new #[Title('DNS')] class extends Component {
     public string $confirmName = '';
     public ?string $error = null;
 
-    /** @return list<string> */
-    public function domains(): array
+    /** @return \Illuminate\Support\Collection<int, Domain> the sites whose zones this user may manage */
+    private function sites()
     {
         $q = Domain::query()->whereIn('status', ['active', 'updating']);
         if (! Auth::user()->isAdmin()) {
             $q->where('owner_id', Auth::id());
         }
 
-        return $q->orderBy('domain')->pluck('domain')->all();
+        return $q->orderBy('domain')->get(['id', 'domain', 'aliases', 'owner_id']);
+    }
+
+    /** @return list<string> site domains, each followed by its aliases (their zones belong to the site) */
+    public function domains(): array
+    {
+        return $this->sites()->flatMap(fn ($d) => [$d->domain, ...($d->aliases ?? [])])->values()->all();
     }
 
     public function mount(): void
@@ -57,11 +63,14 @@ new #[Title('DNS')] class extends Component {
         }
     }
 
+    /** The site the selected zone belongs to (for an alias: the site serving it). */
     private function authorizeDomain(): Domain
     {
-        abort_unless($this->domain !== '' && in_array($this->domain, $this->domains(), true), 403);
+        $site = $this->domain === '' ? null : $this->sites()
+            ->first(fn ($d) => $d->domain === $this->domain || in_array($this->domain, $d->aliases ?? [], true));
+        abort_unless($site !== null, 403);
 
-        return Domain::where('domain', $this->domain)->firstOrFail();
+        return $site->loadMissing('owner');
     }
 
     private function agentError(AgentException $e): string

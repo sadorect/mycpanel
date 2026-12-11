@@ -95,7 +95,7 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
 server {
     listen 80;
     listen [::]:80;
-    server_name {{.Domain}} www.{{.Domain}};
+    server_name {{.Domain}} www.{{.Domain}}{{range .Aliases}} {{.}} www.{{.}}{{end}};
 {{- if .ACMEWebroot}}
 
     # Let's Encrypt HTTP-01 challenges, served by the agent's webroot
@@ -111,6 +111,27 @@ server {
         return 301 https://$host$request_uri;
     }
 }
+{{- if .Uncovered}}
+
+# aliases the certificate does not cover go to the site's own name
+server {
+    listen 80;
+    listen [::]:80;
+    server_name{{range .Uncovered}} {{.}} www.{{.}}{{end}};
+{{- if .ACMEWebroot}}
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{.ACMEWebroot}};
+        default_type text/plain;
+        try_files $uri =404;
+    }
+{{- end}}
+
+    location / {
+        return 301 https://{{.Domain}}$request_uri;
+    }
+}
+{{- end}}
 
 server {
     listen 443 ssl{{if not .HTTP2On}} http2{{end}};
@@ -118,7 +139,7 @@ server {
 {{- if .HTTP2On}}
     http2 on;
 {{- end}}
-    server_name {{.Domain}} www.{{.Domain}};
+    server_name {{.Domain}} www.{{.Domain}}{{range .Aliases}} {{.}} www.{{.}}{{end}};
 
     ssl_certificate {{.CertFile}};
     ssl_certificate_key {{.KeyFile}};
@@ -202,7 +223,7 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
 {{- end}}` + managedMarker + ` (do not edit: changes are overwritten)
 <VirtualHost *:80>
     ServerName {{.Domain}}
-    ServerAlias www.{{.Domain}}
+    ServerAlias www.{{.Domain}}{{range .Aliases}} {{.}} www.{{.}}{{end}}{{range .Uncovered}} {{.}} www.{{.}}{{end}}
 {{- if .ACMEWebroot}}
 
     # Let's Encrypt HTTP-01 challenges, served by the agent's webroot
@@ -223,7 +244,7 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
 
 <VirtualHost *:443>
     ServerName {{.Domain}}
-    ServerAlias www.{{.Domain}}
+    ServerAlias www.{{.Domain}}{{range .Aliases}} {{.}} www.{{.}}{{end}}
     <IfModule mod_http2.c>
         Protocols h2 http/1.1
     </IfModule>
@@ -264,10 +285,14 @@ type vhost struct {
 	Domain, DocRoot, LogDir, PHPSocket string
 	ACMEWebroot                        string // "" when HTTPS is unavailable
 	CertFile, KeyFile                  string // "" = HTTP only
-	HSTS                               bool
-	HTTP2On                            bool
-	MaxBodyMB                          int // request body limit, in step with PHP's post_max_size
-	TimeoutSec                         int // proxy/FastCGI read timeout, in step with PHP's limits
+	// Aliases are extra names served like the domain (each with its www.);
+	// with HTTPS, only those the certificate covers. Uncovered are the
+	// others: over plain HTTP they redirect to https://Domain.
+	Aliases, Uncovered []string
+	HSTS               bool
+	HTTP2On            bool
+	MaxBodyMB          int // request body limit, in step with PHP's post_max_size
+	TimeoutSec         int // proxy/FastCGI read timeout, in step with PHP's limits
 }
 
 func (v vhost) MaxBodyBytes() int64 { return int64(v.MaxBodyMB) << 20 }

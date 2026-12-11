@@ -58,7 +58,7 @@ func (m *Manager) resolve(host string) ([]string, error) {
 
 // certNames works out which names to request, checking DNS first so an
 // obviously failing request never reaches the CA (failures are rate-limited).
-func (m *Manager) certNames(spec HTTPSSpec, res *Result) ([]string, error) {
+func (m *Manager) certNames(spec HTTPSSpec, rec *Record, res *Result) ([]string, error) {
 	addrs, err := m.resolve(spec.Domain)
 	if err != nil || len(addrs) == 0 {
 		return nil, invalid(spec.Domain + " does not resolve in DNS yet; point its A/AAAA record at this server, then try again")
@@ -78,6 +78,7 @@ func (m *Manager) certNames(spec HTTPSSpec, res *Result) ([]string, error) {
 			res.Notes = append(res.Notes, extra.prefix+spec.Domain+" does not resolve, so the certificate does not cover it")
 		}
 	}
+	names = append(names, m.aliasCertNames(MethodHTTP, rec.Aliases, spec.WWW, res)...)
 	if !pointsHere(addrs) {
 		res.Notes = append(res.Notes, "DNS for "+strings.Join(names, ", ")+" points at "+strings.Join(addrs, ", ")+
 			", which is not an address of this machine; that is fine behind NAT or a proxy that forwards port 80, otherwise the CA cannot reach the site")
@@ -105,7 +106,7 @@ func sameNames(a, b []string) bool { return strings.Join(a, ",") == strings.Join
 
 // dnsNames is what a DNS-01 certificate covers. Nothing needs to resolve
 // yet, but the zone must be hosted here.
-func (m *Manager) dnsNames(spec HTTPSSpec, res *Result) ([]string, error) {
+func (m *Manager) dnsNames(spec HTTPSSpec, rec *Record, res *Result) ([]string, error) {
 	if m.DNSSolver == nil || m.ZoneHosted == nil {
 		return nil, invalid("DNS validation needs DNS hosting on this agent (start it with --dns)")
 	}
@@ -123,6 +124,7 @@ func (m *Manager) dnsNames(spec HTTPSSpec, res *Result) ([]string, error) {
 			names = append(names, "mail."+spec.Domain)
 		}
 	}
+	names = append(names, m.aliasCertNames(MethodDNS, rec.Aliases, spec.WWW || spec.Wildcard, res)...)
 	if m.DelegationNote != nil {
 		if n := m.DelegationNote(spec.Domain); n != "" {
 			res.Notes = append(res.Notes, n)
@@ -204,9 +206,9 @@ func (m *Manager) SetHTTPS(spec HTTPSSpec) (*Result, error) {
 		if spec.Wildcard {
 			return nil, invalid("wildcard certificates need DNS validation")
 		}
-		names, err = m.certNames(spec, res)
+		names, err = m.certNames(spec, rec, res)
 	case MethodDNS:
-		names, err = m.dnsNames(spec, res)
+		names, err = m.dnsNames(spec, rec, res)
 	case MethodUpload:
 		upload, err = certs.ParseUpload([]byte(spec.Cert), []byte(spec.Key), rec.Domain, time.Now(), nil)
 		var ue *certs.UploadError
@@ -220,6 +222,9 @@ func (m *Manager) SetHTTPS(spec HTTPSSpec) (*Result, error) {
 				if !certs.Covers(names, h) && (h[0] == 'w' && spec.WWW || h[0] == 'm' && spec.Mail) {
 					res.Notes = append(res.Notes, "the uploaded certificate does not cover "+h)
 				}
+			}
+			if u := uncovered(names, rec.Aliases); len(u) > 0 {
+				res.Notes = append(res.Notes, "the uploaded certificate does not cover the aliases "+strings.Join(u, ", ")+": over HTTP they redirect to https://"+rec.Domain)
 			}
 		}
 	default:
@@ -369,13 +374,37 @@ func (m *Manager) RenewDue(now time.Time) (renewed []string, failed map[string]e
 			continue
 		}
 		err = m.obtainFor(r.HTTPS.Method, r.HTTPS.Names)
+		// an alias whose DNS moved away must not cost the site its
+		// certificate: renew for the site's own names and say so
+		var dropped error
+		if base := withoutAliases(r.HTTPS.Names, r.Aliases); err != nil && len(base) < len(r.HTTPS.Names) {
+			if err2 := m.obtainFor(r.HTTPS.Method, base); err2 == nil {
+				dropped, err = err, nil
+			}
+		}
 		m.mu.Lock()
 		cur, lerr := m.load(r.Domain)
 		if lerr == nil && cur != nil && cur.HTTPS != nil {
-			if err != nil {
+			switch {
+			case err != nil:
 				t := now.UTC()
 				cur.HTTPS.RenewError, cur.HTTPS.RenewFailed = err.Error(), &t
-			} else {
+			case dropped != nil:
+				// renewed, but the aliases are no longer covered: shown in
+				// the panel until HTTPS is set up again
+				cur.HTTPS.Names = withoutAliases(cur.HTTPS.Names, cur.Aliases)
+				cur.HTTPS.RenewError, cur.HTTPS.RenewFailed = "renewed without the aliases, which failed validation: "+dropped.Error(), nil
+				// the TLS server must stop claiming them (tested; reloaded below)
+				conf, _ := m.confPaths(cur.Domain)
+				if old, rerr := os.ReadFile(conf); rerr == nil {
+					if cfg, rerr := m.renderRecord(*cur); rerr == nil && writeAtomic(conf, []byte(cfg), 0o644) == nil {
+						if terr := m.Web.Test(m.Run); terr != nil {
+							writeAtomic(conf, old, 0o644)
+							log.Printf("renew %s: config without the aliases failed its test, kept the old one: %v", cur.Domain, terr)
+						}
+					}
+				}
+			default:
 				cur.HTTPS.RenewError, cur.HTTPS.RenewFailed = "", nil
 			}
 			if serr := m.saveRecord(*cur); serr != nil {

@@ -4,6 +4,7 @@ use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Jobs\CreateDomain;
 use App\Jobs\DeleteDomain;
+use App\Jobs\UpdateAliases;
 use App\Jobs\UpdateDomain;
 use App\Jobs\ConfigureHttps;
 use App\Services\CertificateSync;
@@ -55,6 +56,14 @@ new #[Title('Domains')] class extends Component {
     public string $httpsKey = '';
     public ?array $httpsPreview = null;
     public ?string $httpsError = null;
+
+    public ?int $aliasesId = null;
+    /** One alias per line (or separated by spaces or commas). */
+    public string $aliasesText = '';
+    public ?array $aliasesPreview = null;
+    public ?string $aliasesError = null;
+
+    public const MAX_ALIASES = 40;
 
     public ?int $editingId = null;
     public string $editPhp = '';
@@ -175,7 +184,11 @@ new #[Title('Domains')] class extends Component {
     protected function rules(): array
     {
         return [
-            'domain' => ['required', 'string', 'max:253', 'regex:'.self::DOMAIN_RE, Rule::unique('domains', 'domain')],
+            'domain' => ['required', 'string', 'max:253', 'regex:'.self::DOMAIN_RE, Rule::unique('domains', 'domain'), function ($attr, $value, $fail) {
+                if ($owner = self::aliasOwner($value)) {
+                    $fail(__(':name is an alias of :site; remove it there first.', ['name' => $value, 'site' => $owner]));
+                }
+            }],
             'ownerId' => ['required', 'integer', Rule::exists('users', 'id')],
             'systemUser' => ['required', 'string', 'regex:'.self::USER_RE, function ($attr, $value, $fail) {
                 // One system account must never hold two panel users' files.
@@ -325,6 +338,112 @@ new #[Title('Domains')] class extends Component {
         $this->reset('editingId', 'editPhp', 'editWebDir', 'editPreview', 'editError');
         Flux::modal('edit-domain')->close();
         Flux::toast(variant: 'success', text: __('Updating :domain…', ['domain' => $domain->domain]));
+    }
+
+    /** The site that serves name as an alias, if any. */
+    public static function aliasOwner(string $name, ?int $exceptId = null): ?string
+    {
+        return Domain::whereNotNull('aliases')->when($exceptId, fn ($q) => $q->whereKeyNot($exceptId))->get(['id', 'domain', 'aliases'])
+            ->first(fn ($d) => in_array($name, $d->aliases ?? [], true))?->domain;
+    }
+
+    /** @return list<string> the aliases typed, normalized like the agent does */
+    private function typedAliases(): array
+    {
+        $out = [];
+        foreach (preg_split('/[\s,;]+/', Str::lower($this->aliasesText), -1, PREG_SPLIT_NO_EMPTY) as $a) {
+            $a = rtrim($a, '.');
+            $a = Str::startsWith($a, 'www.') ? substr($a, 4) : $a; // www. is served with each alias
+            $out[$a] = true;
+        }
+        $out = array_keys($out);
+        sort($out);
+
+        return $out;
+    }
+
+    /** @return list<string>|null the aliases, or null after adding an error */
+    private function validatedAliases(Domain $domain): ?array
+    {
+        $this->resetErrorBag('aliasesText');
+        $aliases = $this->typedAliases();
+        if (count($aliases) > self::MAX_ALIASES) {
+            $this->addError('aliasesText', __('At most :n aliases per site.', ['n' => self::MAX_ALIASES]));
+
+            return null;
+        }
+        foreach ($aliases as $a) {
+            $error = match (true) {
+                ! preg_match(self::DOMAIN_RE, $a) => __(':name is not a valid domain (lowercase, no IP addresses).', ['name' => $a]),
+                $a === $domain->domain => __(':name is the site\'s own name.', ['name' => $a]),
+                Domain::where('domain', $a)->exists() => __(':name is a site of its own.', ['name' => $a]),
+                (bool) ($owner = self::aliasOwner($a, $domain->id)) => __(':name is already an alias of :site.', ['name' => $a, 'site' => $owner]),
+                default => null,
+            };
+            if ($error) {
+                $this->addError('aliasesText', $error);
+
+                return null;
+            }
+        }
+
+        return $aliases;
+    }
+
+    public function editAliases(int $id): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($id);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+        $this->aliasesId = $id;
+        $this->aliasesText = implode("\n", $domain->aliases ?? []);
+        $this->reset('aliasesPreview', 'aliasesError');
+        $this->resetErrorBag();
+        Flux::modal('aliases-domain')->show();
+    }
+
+    public function updatedAliasesText(): void
+    {
+        $this->aliasesPreview = null;
+    }
+
+    public function previewAliases(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->aliasesId);
+        $this->reset('aliasesPreview', 'aliasesError');
+        if (($aliases = $this->validatedAliases($domain)) === null) {
+            return;
+        }
+        try {
+            $this->aliasesPreview = app(AgentClient::class)->setAliases($domain->domain, $aliases, dryRun: true);
+        } catch (AgentException $e) {
+            report($e);
+            $this->aliasesError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
+        }
+    }
+
+    public function applyAliases(): void
+    {
+        $this->authorizeAdmin();
+        $domain = Domain::findOrFail($this->aliasesId);
+        abort_unless($domain->status === DomainStatus::Active, 422);
+        abort_unless($this->aliasesPreview !== null, 422, __('Preview the change first.'));
+        if (($aliases = $this->validatedAliases($domain)) === null) {
+            return;
+        }
+        if (($this->aliasesPreview['status'] ?? '') === 'unchanged') {
+            Flux::modal('aliases-domain')->close();
+
+            return;
+        }
+        $domain->forceFill(['status' => DomainStatus::Updating, 'last_error' => null])->save();
+        AuditLogger::record('domain.aliases_requested', $domain->owner, ['domain' => $domain->domain, 'from' => $domain->aliases ?? [], 'to' => $aliases]);
+        UpdateAliases::dispatch($domain->id, $aliases, Auth::id());
+
+        $this->reset('aliasesId', 'aliasesText', 'aliasesPreview', 'aliasesError');
+        Flux::modal('aliases-domain')->close();
+        Flux::toast(variant: 'success', text: __('Updating the aliases of :domain…', ['domain' => $domain->domain]));
     }
 
     public function editHttps(int $id): void
@@ -489,6 +608,7 @@ new #[Title('Domains')] class extends Component {
             'deleting' => $this->deletingId ? Domain::find($this->deletingId) : null,
             'editing' => $this->editingId ? Domain::find($this->editingId) : null,
             'httpsDomain' => $this->httpsId ? Domain::find($this->httpsId) : null,
+            'aliasesDomain' => $this->aliasesId ? Domain::find($this->aliasesId) : null,
             'phpVersions' => $this->phpVersions(),
             'phpInfo' => $this->phpInfo(),
         ];
@@ -565,7 +685,17 @@ new #[Title('Domains')] class extends Component {
         <flux:table.rows>
             @forelse ($domains as $d)
                 <flux:table.row :key="$d->id" data-test="domain-row">
-                    <flux:table.cell class="font-medium">{{ $d->domain }}</flux:table.cell>
+                    <flux:table.cell class="font-medium">
+                        {{ $d->domain }}
+                        @foreach ($d->aliases ?? [] as $alias)
+                            <div class="text-xs font-normal text-zinc-500" data-test="alias">
+                                + {{ $alias }}
+                                @if ($d->https && ! $d->certCovers($alias))
+                                    <span class="text-amber-600" title="{{ __('Not covered by the certificate: over HTTP it redirects to https://:d. Run HTTPS again to extend the certificate.', ['d' => $d->domain]) }}">({{ __('no HTTPS') }})</span>
+                                @endif
+                            </div>
+                        @endforeach
+                    </flux:table.cell>
                     <flux:table.cell>{{ $d->owner?->email ?? __('(deleted account)') }}</flux:table.cell>
                     <flux:table.cell>{{ $d->system_user }}</flux:table.cell>
                     <flux:table.cell>
@@ -589,6 +719,7 @@ new #[Title('Domains')] class extends Component {
                     <flux:table.cell>
                         @if ($d->status === \App\Enums\DomainStatus::Active)
                             <flux:button size="sm" wire:click="editSettings({{ $d->id }})">{{ __('Settings') }}</flux:button>
+                            <flux:button size="sm" wire:click="editAliases({{ $d->id }})">{{ __('Aliases') }}</flux:button>
                             <flux:button size="sm" wire:click="editHttps({{ $d->id }})">{{ __('HTTPS') }}</flux:button>
                             <flux:button size="sm" variant="danger" wire:click="confirmDelete({{ $d->id }})">{{ __('Delete') }}</flux:button>
                         @elseif ($d->status === \App\Enums\DomainStatus::Failed)
@@ -716,6 +847,50 @@ new #[Title('Domains')] class extends Component {
                     <flux:button type="submit">{{ __('Preview') }}</flux:button>
                     @if ($httpsPreview)
                         <flux:button wire:click="applyHttps" variant="primary">{{ __('Apply') }}</flux:button>
+                    @endif
+                </div>
+            </form>
+        @endif
+    </flux:modal>
+
+    <flux:modal name="aliases-domain" class="max-w-2xl">
+        @if ($aliasesDomain)
+            <form wire:submit="previewAliases" class="space-y-4">
+                <flux:heading size="lg">{{ __('Aliases of :domain', ['domain' => $aliasesDomain->domain]) }}</flux:heading>
+                <flux:text>{{ __('Other domains that show this site, one per line (www. is served with each). Point them at this server in DNS. With HTTPS, the certificate is extended to the aliases that already point here; the others redirect to https://:domain until it covers them.', ['domain' => $aliasesDomain->domain]) }}</flux:text>
+                <flux:textarea wire:model.live.debounce.500ms="aliasesText" rows="5" :label="__('Aliases')" placeholder="example.net&#10;example-shop.org" />
+                @if ($aliasesError)
+                    <flux:callout variant="danger" icon="exclamation-triangle" :heading="__('The agent refused this change')">
+                        <pre class="whitespace-pre-wrap text-xs">{{ $aliasesError }}</pre>
+                    </flux:callout>
+                @endif
+                @if ($aliasesPreview)
+                    <div class="space-y-2" data-test="aliases-preview">
+                        @if (($aliasesPreview['status'] ?? '') === 'unchanged')
+                            <flux:text>{{ __('Nothing to change.') }}</flux:text>
+                        @else
+                            <ol class="list-decimal space-y-1 ps-6 text-sm">
+                                @foreach ($aliasesPreview['steps'] ?? [] as $step)
+                                    <li>{{ $step }}</li>
+                                @endforeach
+                            </ol>
+                        @endif
+                        @foreach ($aliasesPreview['notes'] ?? [] as $note)
+                            <flux:text class="text-amber-600">{{ $note }}</flux:text>
+                        @endforeach
+                        @if (! empty($aliasesPreview['config']))
+                            <details>
+                                <summary class="cursor-pointer text-sm">{{ __('Generated web server config') }}</summary>
+                                <pre class="mt-2 max-h-80 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-100">{{ $aliasesPreview['config'] }}</pre>
+                            </details>
+                        @endif
+                    </div>
+                @endif
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                    <flux:button type="submit">{{ __('Preview') }}</flux:button>
+                    @if ($aliasesPreview)
+                        <flux:button wire:click="applyAliases" variant="primary">{{ __('Apply') }}</flux:button>
                     @endif
                 </div>
             </form>

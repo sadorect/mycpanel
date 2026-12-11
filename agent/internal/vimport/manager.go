@@ -32,6 +32,7 @@ type Sites interface {
 	Get(string) (*domains.Record, error)
 	SiteDir(domains.Record) string
 	SetHTTPS(domains.HTTPSSpec) (*domains.Result, error)
+	SetAliases(domains.AliasSpec) (*domains.Result, error)
 }
 
 type DBs interface {
@@ -302,6 +303,8 @@ type DomainChoice struct {
 	WebDir *string `json:"web_dir,omitempty"`
 	// Cert: install the site's existing certificate (nil: if browsers trust it).
 	Cert *bool `json:"cert,omitempty"`
+	// Aliases: serve the site's other names (nil: yes).
+	Aliases *bool `json:"aliases,omitempty"`
 }
 
 type SiteResult struct {
@@ -311,6 +314,8 @@ type SiteResult struct {
 	WebDir string `json:"web_dir"`
 	// Cert is the existing certificate when it was installed.
 	Cert *CertResult `json:"cert,omitempty"`
+	// Aliases it serves.
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 type CertResult struct {
@@ -342,12 +347,13 @@ type Result struct {
 
 // plan is the resolved apply: accounts in order with their domains.
 type plannedSite struct {
-	d      Domain
-	user   string
-	php    string
-	webDir string
-	dbs    []Database
-	cert   bool // install the existing certificate
+	d       Domain
+	user    string
+	php     string
+	webDir  string
+	dbs     []Database
+	cert    bool // install the existing certificate
+	aliases []string
 }
 
 func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
@@ -397,6 +403,13 @@ func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
 			}
 			if err := domains.ValidateWebDir(ps.webDir); err != nil {
 				return nil, err
+			}
+			if !ok || c.Aliases == nil || *c.Aliases {
+				for _, al := range d.Aliases {
+					if _, err := m.Sites.Get(al); err != nil { // not a site here
+						ps.aliases = append(ps.aliases, al)
+					}
+				}
 			}
 			if c := d.Cert; c != nil && c.Installable {
 				ps.cert = c.Trusted
@@ -448,6 +461,9 @@ func describe(p []plannedSite, dbsOn, cronOn, httpsOn bool) []string {
 		}
 		if s.d.unit != "" || s.d.Files > 0 {
 			steps = append(steps, fmt.Sprintf("copy %s's files (%d files) as %s, pointing wp-config.php/.env at the new databases", s.d.Domain, s.d.Files, s.user))
+		}
+		if len(s.aliases) > 0 {
+			steps = append(steps, fmt.Sprintf("serve %s as aliases of %s", strings.Join(s.aliases, ", "), s.d.Domain))
 		}
 		if s.cert {
 			c := s.d.Cert
@@ -600,7 +616,28 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) (*Result, error) {
 	}
 	res.Files, res.Rewritten, res.Skipped = n, rewritten, skipped
 
-	// 4b. existing certificates, installed like uploads. A certificate that
+	// 4b. aliases. Like certificates, one that cannot be added (e.g. a name
+	// another site took meanwhile) is a note: the site works without it.
+	for _, p := range plan {
+		if len(p.aliases) == 0 {
+			continue
+		}
+		ar, err := m.Sites.SetAliases(domains.AliasSpec{Domain: p.d.Domain, Aliases: p.aliases})
+		if err != nil {
+			res.Notes = append(res.Notes, p.d.Domain+": the aliases "+strings.Join(p.aliases, ", ")+" were not added ("+err.Error()+"); add them on the domains page")
+			continue
+		}
+		for _, n := range ar.Notes {
+			res.Notes = append(res.Notes, p.d.Domain+": "+n)
+		}
+		for j := range res.Sites {
+			if res.Sites[j].Domain == p.d.Domain {
+				res.Sites[j].Aliases = p.aliases
+			}
+		}
+	}
+
+	// 4c. existing certificates, installed like uploads. A certificate that
 	// does not go in leaves a working HTTP site, so it is a note, not a
 	// failure; deleting the site (rollback) removes it.
 	for i, p := range plan {

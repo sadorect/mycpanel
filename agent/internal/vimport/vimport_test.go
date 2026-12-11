@@ -124,11 +124,28 @@ func homeFormat(t *testing.T) []byte {
 // ---- fakes for the agent's managers ----
 
 type fakeSites struct {
-	home  string
-	sites map[string]domains.Record
-	users map[string]bool
-	fail  string
-	https []domains.HTTPSSpec
+	home    string
+	sites   map[string]domains.Record
+	users   map[string]bool
+	fail    string
+	https   []domains.HTTPSSpec
+	aliases map[string][]string
+}
+
+func (f *fakeSites) SetAliases(s domains.AliasSpec) (*domains.Result, error) {
+	if _, ok := f.sites[s.Domain]; !ok {
+		return nil, domains.NotFound(s.Domain)
+	}
+	for _, a := range s.Aliases {
+		if a == "taken.example.net" {
+			return nil, domains.Conflict(a + " is already served by other.com")
+		}
+	}
+	if f.aliases == nil {
+		f.aliases = map[string][]string{}
+	}
+	f.aliases[s.Domain] = s.Aliases
+	return &domains.Result{Domain: s.Domain, Status: "updated"}, nil
 }
 
 func (f *fakeSites) SetHTTPS(s domains.HTTPSSpec) (*domains.Result, error) {
@@ -267,7 +284,7 @@ func TestAnalyzeHomeFormat(t *testing.T) {
 	if len(ex.Databases) != 1 || ex.Databases[0].Name != "example_example" || ex.Databases[0].Source != "example" {
 		t.Errorf("databases %+v", ex.Databases)
 	}
-	if len(ex.Cron) != 2 || ex.Files == 0 || len(ex.Aliases) != 1 || ex.Aliases[0] != "shop.example.net" {
+	if len(ex.Cron) != 2 || ex.Files == 0 || strings.Join(ex.Aliases, ",") != "alias.example.org,shop.example.net" {
 		t.Errorf("cron %v files %d aliases %v", ex.Cron, ex.Files, ex.Aliases)
 	}
 	notes := strings.Join(ex.Notes, " | ")
@@ -285,7 +302,7 @@ func TestAnalyzeHomeFormat(t *testing.T) {
 	if s := dom(a, "sub.example.com"); s.Kind != "subdomain" {
 		t.Errorf("sub %+v", s)
 	}
-	if al := dom(a, "alias.example.org"); al.Kind != "alias" || al.Import {
+	if al := dom(a, "alias.example.org"); al.Kind != "alias" || al.Import || !strings.Contains(strings.Join(al.Notes, " "), "alias of example.com") {
 		t.Errorf("alias %+v", al)
 	}
 }
@@ -304,6 +321,12 @@ func TestApplyAndRollback(t *testing.T) {
 	}
 	if len(res.Sites) != 3 || len(res.Databases) != 1 || res.Databases[0].Name != "exmpl_example" {
 		t.Fatalf("%+v", res)
+	}
+	if got := strings.Join(e.sites.aliases["example.com"], ","); got != "alias.example.org,shop.example.net" || strings.Join(res.Sites[0].Aliases, ",") != got {
+		t.Errorf("aliases %v %+v", e.sites.aliases, res.Sites[0])
+	}
+	if !strings.Contains(strings.Join(dry.Steps, "\n"), "serve alias.example.org, shop.example.net as aliases of example.com") {
+		t.Errorf("steps %v", dry.Steps)
 	}
 	site := filepath.Join(e.home, "exmpl", "domains")
 	read := func(p string) string { b, _ := os.ReadFile(filepath.Join(site, p)); return string(b) }
@@ -657,4 +680,16 @@ func TestExistingCertificates(t *testing.T) {
 			t.Errorf("%+v %v %v", res, err, e2.sites.https)
 		}
 	})
+}
+
+func TestAliasChoices(t *testing.T) {
+	e := newEnv(t)
+	meta := e.upload(t, "example.com.tar.gz", homeFormat(t))
+	no := false
+	if _, err := e.m.Apply(ctx, ApplySpec{ID: meta.ID, Domains: []DomainChoice{{Domain: "example.com", Import: true, Aliases: &no}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sites.aliases) != 0 {
+		t.Errorf("aliases %v", e.sites.aliases)
+	}
 }

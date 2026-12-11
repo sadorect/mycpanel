@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"regexp"
 	"sort"
@@ -368,7 +369,6 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 		switch {
 		case st["alias"] != "":
 			d.Kind, d.Parent = "alias", byID[st["alias"]]
-			d.Notes = append(d.Notes, "alias domains are not supported yet (roadmap step 16): add it as a site or point it at the target with DNS")
 		case st["subdom"] != "":
 			d.Kind, d.Parent = "subdomain", byID[st["subdom"]]
 		case st["parent"] != "":
@@ -389,16 +389,15 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 			}
 			for _, m := range aliasRe.FindAllStringSubmatch(d.sourceDoc, -1) {
 				for _, al := range strings.Fields(m[1]) {
-					if al != "www."+name && al != name && !strings.HasPrefix(al, "mail.") && !strings.HasPrefix(al, "webmail.") && !strings.HasPrefix(al, "admin.") && !strings.HasPrefix(al, "autoconfig.") && !strings.HasPrefix(al, "autodiscover.") {
+					// www. is served with every name here
+					al = strings.TrimPrefix(strings.ToLower(al), "www.")
+					if al != name && !strings.HasPrefix(al, "mail.") && !strings.HasPrefix(al, "webmail.") && !strings.HasPrefix(al, "admin.") && !strings.HasPrefix(al, "autoconfig.") && !strings.HasPrefix(al, "autodiscover.") {
 						d.Aliases = append(d.Aliases, al)
 					}
 				}
 			}
 			if n := len(directRe.FindAllString(d.sourceDoc, -1)); n > 0 {
 				d.Notes = append(d.Notes, "the Apache configuration has custom directives (rewrites, redirects, headers...) that are not carried over; .htaccess files are")
-			}
-			if len(d.Aliases) > 0 {
-				d.Notes = append(d.Notes, "extra names ("+strings.Join(d.Aliases, ", ")+") are not carried over (aliases: roadmap step 16)")
 			}
 		}
 		if c := st["__ssl_cert"]; c != "" {
@@ -437,6 +436,53 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 		d.Import = d.Kind != "alias" && !d.Exists
 		if d.Exists {
 			d.Notes = append(d.Notes, "already a site here: not imported")
+		}
+	}
+	// Virtualmin alias domains become aliases of the site they point at
+	for _, name := range names {
+		d := s.doms[name]
+		if d.Kind != "alias" {
+			continue
+		}
+		if p := s.doms[d.Parent]; d.Parent != "" && p != nil && p.Kind != "alias" {
+			p.Aliases = append(p.Aliases, name)
+			d.Notes = append(d.Notes, "served as an alias of "+d.Parent+" when that site is imported")
+		} else {
+			d.Notes = append(d.Notes, "the site it points at is not in this backup: add it as an alias of that site by hand")
+		}
+	}
+	for _, name := range names {
+		d := s.doms[name]
+		if len(d.Aliases) == 0 || d.Kind == "alias" {
+			continue
+		}
+		var kept, bad []string
+		for _, al := range d.Aliases {
+			if al == name || domains.ValidateDomain(al) != nil {
+				bad = append(bad, al)
+				continue
+			}
+			kept = append(kept, al)
+		}
+		if len(kept) > domains.MaxAliases {
+			d.Notes = append(d.Notes, fmt.Sprintf("only the first %d aliases are imported (the limit per site)", domains.MaxAliases))
+			kept = kept[:domains.MaxAliases]
+		}
+		d.Aliases, _ = domains.NormalizeAliases(name, kept)
+		var taken []string
+		for _, al := range d.Aliases {
+			if existing(al) {
+				taken = append(taken, al)
+			}
+		}
+		if len(d.Aliases) > 0 {
+			d.Notes = append(d.Notes, "also serves "+strings.Join(d.Aliases, ", ")+": imported as aliases of the site (each with its www.)")
+		}
+		if len(bad) > 0 {
+			d.Notes = append(d.Notes, "these names are not valid aliases here and are left out: "+strings.Join(bad, ", "))
+		}
+		if len(taken) > 0 {
+			d.Notes = append(d.Notes, strings.Join(taken, ", ")+" already a site here: the import leaves them out")
 		}
 	}
 	// accounts: a server and its sub-servers and subdomains share one

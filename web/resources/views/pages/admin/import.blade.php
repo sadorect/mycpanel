@@ -33,7 +33,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
     /** @var list<array{virtualmin_user: string, user: string, owner_id: int|string|null}> */
     public array $accounts = [];
 
-    /** @var list<array{domain: string, import: bool, php: string, web_dir: string, cert: bool}> */
+    /** @var list<array{domain: string, import: bool, php: string, web_dir: string, cert: bool, aliases: bool}> */
     public array $domains = [];
 
     public ?string $agentError = null;
@@ -110,6 +110,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
                 'web_dir' => $s['web_dir'] ?? ($d['web_dir'] ?? ''),
                 // the existing certificate: offered when it can be installed, ticked when browsers trust it
                 'cert' => ($d['cert']['installable'] ?? false) && (bool) ($s['cert'] ?? ($d['cert']['trusted'] ?? false)),
+                'aliases' => (bool) ($s['aliases'] ?? true),
             ];
         }
     }
@@ -205,6 +206,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
             'domains.*.php' => ['nullable', 'string', 'max:8'],
             'domains.*.web_dir' => ['nullable', 'string', 'max:140', 'regex:'.self::WEB_DIR_RE],
             'domains.*.cert' => ['boolean'],
+            'domains.*.aliases' => ['boolean'],
         ], [
             'accounts.*.user.regex' => __('3-16 lowercase letters or digits, starting with a letter.'),
             'domains.*.web_dir.regex' => __('A relative folder such as "public" (lowercase letters, digits, _ and -, up to 4 levels).'),
@@ -229,7 +231,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
         }
         $imp->forceFill(['choices' => [
             'accounts' => array_map(fn ($a) => ['virtualmin_user' => $a['virtualmin_user'], 'user' => $a['user'], 'owner_id' => (int) $a['owner_id']], $this->accounts),
-            'domains' => array_map(fn ($d) => ['domain' => $d['domain'], 'import' => (bool) $d['import'], 'php' => (string) ($d['php'] ?? ''), 'web_dir' => (string) ($d['web_dir'] ?? ''), 'cert' => (bool) ($d['cert'] ?? false)], $this->domains),
+            'domains' => array_map(fn ($d) => ['domain' => $d['domain'], 'import' => (bool) $d['import'], 'php' => (string) ($d['php'] ?? ''), 'web_dir' => (string) ($d['web_dir'] ?? ''), 'cert' => (bool) ($d['cert'] ?? false), 'aliases' => (bool) ($d['aliases'] ?? true)], $this->domains),
         ]])->save();
 
         return true;
@@ -481,6 +483,10 @@ new #[Title('Import from Virtualmin')] class extends Component {
                                 </flux:select>
                                 <flux:input wire:model="domains.{{ $i }}.web_dir" :label="__('Web directory inside public_html')" :placeholder="__('(public_html itself)')" />
                             </div>
+                            @if (! empty($info['aliases']))
+                                <flux:checkbox wire:model="domains.{{ $i }}.aliases" data-test="plan-aliases"
+                                    :label="__('Also serve :names (as aliases)', ['names' => implode(', ', $info['aliases'])])" />
+                            @endif
                             @if ($info['cert']['installable'] ?? false)
                                 <flux:checkbox wire:model="domains.{{ $i }}.cert" data-test="plan-cert"
                                     :label="__('Install its existing certificate and turn on HTTPS')"
@@ -521,7 +527,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
                     <flux:heading size="lg">{{ __('Imported') }}</flux:heading>
                     <ul class="list-disc pl-5 text-sm">
                         @foreach ($r['sites'] ?? [] as $s)
-                            <li><span class="font-mono">{{ $s['domain'] }}</span> — {{ __('account') }} <span class="font-mono">{{ $s['user'] }}</span>, {{ $s['php'] ? 'PHP '.$s['php'] : __('static') }}@if (! empty($s['cert'])), {{ __('HTTPS with its existing certificate') }}@endif</li>
+                            <li><span class="font-mono">{{ $s['domain'] }}</span> — {{ __('account') }} <span class="font-mono">{{ $s['user'] }}</span>, {{ $s['php'] ? 'PHP '.$s['php'] : __('static') }}@if (! empty($s['cert'])), {{ __('HTTPS with its existing certificate') }}@endif @if (! empty($s['aliases'])), {{ __('also as :names', ['names' => implode(', ', $s['aliases'])]) }}@endif</li>
                         @endforeach
                         @foreach ($r['databases'] ?? [] as $db)
                             <li>{{ $db['engine'] }} <span class="font-mono">{{ $db['name'] }}</span> {{ __('(was :s)', ['s' => $db['source']]) }}</li>

@@ -35,7 +35,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
-const Version = "0.15.0"
+const Version = "0.16.0"
 
 type ctxKey struct{}
 
@@ -143,6 +143,17 @@ func (s *Server) Handler() http.Handler {
 			return spec, nil, errNotConfigured
 		}
 		res, err := s.Domains.Update(spec)
+		return spec, res, err
+	}))
+	mux.HandleFunc("/v1/domains/aliases", s.opFor(http.MethodPost, "domains.aliases", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.AliasSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Domains == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Domains.SetAliases(spec)
 		return spec, res, err
 	}))
 	mux.HandleFunc("/v1/databases/engines", s.op("databases.engines", func(w http.ResponseWriter, r *http.Request) (any, any, error) {

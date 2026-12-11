@@ -35,7 +35,11 @@ func apacheSyntax(t *testing.T, phpSocket string, tls bool) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("apache", d)
-	v := vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket, ACMEWebroot: d + "/acme"}
+	v := vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket, ACMEWebroot: d + "/acme",
+		Aliases: []string{"example.net", "shop.example.org"}}
+	if tls {
+		v.Uncovered = []string{"old.example.info"}
+	}
 	os.MkdirAll(d+"/acme/.well-known/acme-challenge", 0o755)
 	if tls {
 		// mod_ssl checks the files exist at config-test time
@@ -85,7 +89,8 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	d := t.TempDir()
 	web, _ := NewWebServer("nginx", d)
 	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock",
-		ACMEWebroot: d + "/acme", CertFile: d + "/fullchain.pem", KeyFile: d + "/privkey.pem", HSTS: true})
+		ACMEWebroot: d + "/acme", CertFile: d + "/fullchain.pem", KeyFile: d + "/privkey.pem", HSTS: true,
+		Aliases: []string{"example.net"}, Uncovered: []string{"old.example.info", "other.example.org"}})
 	writeSelfSigned(d+"/fullchain.pem", d+"/privkey.pem", []string{"example.com"}, time.Now(), time.Now().Add(time.Hour))
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
