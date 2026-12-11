@@ -2,9 +2,15 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Console\Commands\BroadcastMonitoring;
+use App\Events\MonitoringSnapshot;
+use App\Models\AuditLog;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Broadcast;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -141,7 +147,7 @@ class MonitoringTest extends TestCase
 
         $c->set('svcConfirm', 'nginx')->call('applyService')->assertHasNoErrors();
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/services/action') && ! $r['dry_run'] && $r['action'] === 'stop');
-        $this->assertSame(1, \App\Models\AuditLog::where('event', 'service.action')->count());
+        $this->assertSame(1, AuditLog::where('event', 'service.action')->count());
     }
 
     public function test_failed_restart_shows_the_journal(): void
@@ -155,18 +161,18 @@ class MonitoringTest extends TestCase
         Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.monitoring')
             ->call('previewService', 'nginx', 'restart')->call('applyService')
             ->assertSee('Address already in use');
-        $this->assertSame(1, \App\Models\AuditLog::where('event', 'service.action_failed')->count());
+        $this->assertSame(1, AuditLog::where('event', 'service.action_failed')->count());
     }
 
     public function test_live_mode_uses_pushed_snapshots_and_heartbeats(): void
     {
         config(['broadcasting.default' => 'reverb']);
         $this->fakeAgent(...array_fill(0, 4, $this->metrics('2026-01-01T00:00:04Z', 0, 0)));
-        \Illuminate\Support\Facades\Cache::put(\App\Console\Commands\BroadcastMonitoring::LAST_KEY, now()->getTimestamp(), 60);
+        Cache::put(BroadcastMonitoring::LAST_KEY, now()->getTimestamp(), 60);
 
         $c = Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.monitoring')
             ->assertSee('Live (pushed every few seconds)');
-        $this->assertTrue(\Illuminate\Support\Facades\Cache::has(\App\Console\Commands\BroadcastMonitoring::WATCH_KEY));
+        $this->assertTrue(Cache::has(BroadcastMonitoring::WATCH_KEY));
 
         $c->call('onSnapshot', ['metrics' => $this->metrics('2026-01-01T00:00:02Z', 0, 0, 77.7), 'processes' => [], 'services' => $this->services()])
             ->assertSee('77.7%');
@@ -175,23 +181,23 @@ class MonitoringTest extends TestCase
         // pushes stop reaching this page while the publisher still runs
         $c->set('lastPush', now()->getTimestamp() - 30)->call('heartbeat')->assertSee('not reaching this browser');
         // publisher silent too
-        \Illuminate\Support\Facades\Cache::forget(\App\Console\Commands\BroadcastMonitoring::LAST_KEY);
+        Cache::forget(BroadcastMonitoring::LAST_KEY);
         $c->call('heartbeat')->assertSee('not being published');
     }
 
     public function test_publisher_broadcasts_a_sample(): void
     {
-        \Illuminate\Support\Facades\Event::fake([\App\Events\MonitoringSnapshot::class]);
+        Event::fake([MonitoringSnapshot::class]);
         $this->fakeAgent($this->metrics('2026-01-01T00:00:00Z', 0, 0));
         $this->artisan('mycpanel:broadcast-monitoring', ['--once' => true])->assertSuccessful();
-        \Illuminate\Support\Facades\Event::assertDispatched(\App\Events\MonitoringSnapshot::class, fn ($e) => $e->metrics['cpu_percent'] === 12.5 && count($e->services) === 3
+        Event::assertDispatched(MonitoringSnapshot::class, fn ($e) => $e->metrics['cpu_percent'] === 12.5 && count($e->services) === 3
             && $e->broadcastOn()->name === 'private-monitoring');
-        $this->assertNotNull(\Illuminate\Support\Facades\Cache::get(\App\Console\Commands\BroadcastMonitoring::LAST_KEY));
+        $this->assertNotNull(Cache::get(BroadcastMonitoring::LAST_KEY));
     }
 
     public function test_only_admins_may_join_the_monitoring_channel(): void
     {
-        $cb = \Illuminate\Support\Facades\Broadcast::getChannels()->get('monitoring');
+        $cb = Broadcast::getChannels()->get('monitoring');
         $this->assertTrue($cb(User::factory()->admin()->create()));
         $this->assertFalse($cb(User::factory()->create()));
     }

@@ -31,9 +31,7 @@ class UpdateAliases implements ShouldBeUnique, ShouldQueue
     public int $timeout = 400;
 
     /** @param  list<string>  $aliases */
-    public function __construct(public int $domainId, public array $aliases, public ?int $actorId = null)
-    {
-    }
+    public function __construct(public int $domainId, public array $aliases, public ?int $actorId = null) {}
 
     public function uniqueId(): string
     {

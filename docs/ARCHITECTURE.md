@@ -1,8 +1,9 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
 Status: Go agent v0.19.0: DNS-01 for domains whose DNS is elsewhere (Cloudflare and Route 53 accounts, or a CNAME from `_acme-challenge` into a zone hosted here); mail and DNS zones in site backups and Virtualmin imports, mail for site aliases; webmail (Roundcube); domain aliases (extra names a site serves, in its certificate where they can be, imported from Virtualmin with existing certificates); certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
-The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
-and will be retired once auth and files are ported.
+The original Node/React prototype was retired after its auth and file
+manager were ported (removed in step 22; it is in git history, and
+`docs/PROJECT_BRIEF.md` is the original brief).
 
 ## Two halves
 
@@ -1095,7 +1096,7 @@ Tested:
 | 19 (done) | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 | 20 (done) | alerts | `/admin/alerts`, mail to admins and owners, webhook, sidebar count | disk space per filesystem (homes, state) |
 | 21 (done) | firewall, brute-force protection, two-factor for admins | firewall page (ports per feature), fail2ban jails, admins must set up two-factor | nftables/ufw rules, fail2ban jails for SSH, mail and the panel |
-| 22 | remove the Node/React prototype | README around the current setup | — |
+| 22 (done) | remove the Node/React prototype | README around the current setup | — |
 | 23 | installer | first-run checks page | `install.sh` for Debian 12 / Ubuntu 24.04: packages per feature, agent unit, panel vhost with its certificate, database, workers, firewall |
 | 24 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
 

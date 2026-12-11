@@ -10,6 +10,7 @@ use App\Models\BackupSchedule;
 use App\Models\Domain;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
+use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Carbon;
@@ -58,7 +59,7 @@ class BackupTest extends TestCase
             }
             $res = is_callable($routes[$key]) ? $routes[$key]($r) : $routes[$key];
 
-            return $res instanceof \GuzzleHttp\Promise\PromiseInterface ? $res : Http::response($res);
+            return $res instanceof PromiseInterface ? $res : Http::response($res);
         });
     }
 

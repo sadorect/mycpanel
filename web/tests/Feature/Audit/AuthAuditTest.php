@@ -9,6 +9,12 @@ use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
+use Laravel\Fortify\Events\RecoveryCodesGenerated;
+use Laravel\Fortify\Events\TwoFactorAuthenticationDisabled;
+use Laravel\Fortify\Events\TwoFactorAuthenticationEnabled;
+use Laravel\Passkeys\Events\PasskeyDeleted;
+use Laravel\Passkeys\Events\PasskeyRegistered;
+use Laravel\Passkeys\Passkey;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -164,12 +170,12 @@ class AuthAuditTest extends TestCase
         $user = User::factory()->create();
         $this->actingAs($user);
 
-        event(new \Laravel\Fortify\Events\TwoFactorAuthenticationEnabled($user));
-        event(new \Laravel\Fortify\Events\TwoFactorAuthenticationDisabled($user));
-        event(new \Laravel\Fortify\Events\RecoveryCodesGenerated($user));
-        $passkey = new \Laravel\Passkeys\Passkey(['name' => 'Laptop']);
-        event(new \Laravel\Passkeys\Events\PasskeyRegistered($user, $passkey));
-        event(new \Laravel\Passkeys\Events\PasskeyDeleted($user, $passkey));
+        event(new TwoFactorAuthenticationEnabled($user));
+        event(new TwoFactorAuthenticationDisabled($user));
+        event(new RecoveryCodesGenerated($user));
+        $passkey = new Passkey(['name' => 'Laptop']);
+        event(new PasskeyRegistered($user, $passkey));
+        event(new PasskeyDeleted($user, $passkey));
 
         $this->assertSame(
             ['security.2fa_enabled', 'security.2fa_disabled', 'security.recovery_codes_generated', 'security.passkey_added', 'security.passkey_removed'],

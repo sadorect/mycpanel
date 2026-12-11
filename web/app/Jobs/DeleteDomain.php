@@ -21,9 +21,7 @@ class DeleteDomain implements ShouldBeUnique, ShouldQueue
 
     public array $backoff = [15, 60];
 
-    public function __construct(public int $domainId, public bool $removeUser = false, public ?int $actorId = null)
-    {
-    }
+    public function __construct(public int $domainId, public bool $removeUser = false, public ?int $actorId = null) {}
 
     public function uniqueId(): string
     {

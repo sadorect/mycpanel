@@ -11,9 +11,7 @@ use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
  */
 class MonitoringSnapshot implements ShouldBroadcastNow
 {
-    public function __construct(public array $metrics, public array $processes, public array $services)
-    {
-    }
+    public function __construct(public array $metrics, public array $processes, public array $services) {}
 
     public function broadcastOn(): PrivateChannel
     {

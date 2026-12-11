@@ -25,9 +25,7 @@ class CreateDomain implements ShouldBeUnique, ShouldQueue
 
     public array $backoff = [15, 60];
 
-    public function __construct(public int $domainId, public ?int $actorId = null)
-    {
-    }
+    public function __construct(public int $domainId, public ?int $actorId = null) {}
 
     public function uniqueId(): string
     {

@@ -8,6 +8,7 @@ use App\Models\AuditLog;
 use App\Models\Domain;
 use App\Models\HostedDatabase;
 use App\Models\User;
+use App\Services\Agent\AgentClient;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -61,7 +62,7 @@ class Step8Test extends TestCase
         $this->assertSame(['memory_mb' => 512], $d->fresh()->php_settings);
 
         $d->refresh()->forceFill(['status' => DomainStatus::Updating])->save();
-        (new UpdateDomain($d->id, '8.3', '', null, ['memory_mb' => 0, 'upload_mb' => 0, 'max_execution_sec' => 0, 'max_children' => 0]))->handle(app(\App\Services\Agent\AgentClient::class));
+        (new UpdateDomain($d->id, '8.3', '', null, ['memory_mb' => 0, 'upload_mb' => 0, 'max_execution_sec' => 0, 'max_children' => 0]))->handle(app(AgentClient::class));
         $this->assertNull($d->fresh()->php_settings, 'all defaults');
     }
 

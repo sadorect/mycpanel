@@ -4,41 +4,40 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+
 jobs:
-  build:
+  agent:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:15
-        env:
-          POSTGRES_USER: admin
-          POSTGRES_PASSWORD: adminpass
-          POSTGRES_DB: controlpanel
-        ports:
-          - 5432:5432
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
+    defaults:
+      run:
+        working-directory: agent
     steps:
-      - uses: actions/checkout@v3
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          node-version: "20"
-      - name: Install backend dependencies
-        run: |
-          cd backend
-          npm install
-      - name: Install frontend dependencies
-        run: |
-          cd frontend
-          npm install
-      - name: Run backend tests
-        run: |
-          cd backend
-          npm test || echo "No backend tests yet"
-      - name: Run frontend tests
-        run: |
-          cd frontend
-          npm test || echo "No frontend tests yet"
+          go-version-file: agent/go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_sqlite, intl, mbstring
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: composer install --no-interaction --prefer-dist
+      - run: npm ci && npm run build
+      - run: cp .env.example .env && php artisan key:generate
+      - name: Style
+        run: vendor/bin/pint --test
+      - run: php artisan test

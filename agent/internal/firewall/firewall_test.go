@@ -60,6 +60,13 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) ([]byte, 
 	return nil, nil
 }
 
+// Live is the loaded script, read under the lock (the rollback timer writes it).
+func (h *fakeHost) Live() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.live
+}
+
 func rig(t *testing.T) (*Manager, *fakeHost) {
 	dir := t.TempDir()
 	h := &fakeHost{firewall: "inactive", f2b: map[string]string{}}
@@ -133,11 +140,11 @@ func TestAChangeIsRolledBackUnlessConfirmed(t *testing.T) {
 	m, h := rig(t)
 	m.ConfirmWithin = 50 * time.Millisecond
 	dry, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: true}, DryRun: true})
-	if err != nil || dry.Status != "planned" || !strings.Contains(dry.Ruleset, `tcp dport 22 accept comment "SSH and SFTP (always open)"`) || h.live != "" {
-		t.Fatalf("%v %+v live=%q", err, dry, h.live)
+	if err != nil || dry.Status != "planned" || !strings.Contains(dry.Ruleset, `tcp dport 22 accept comment "SSH and SFTP (always open)"`) || h.Live() != "" {
+		t.Fatalf("%v %+v live=%q", err, dry, h.Live())
 	}
 	res, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: true, Blocked: []string{"203.0.113.9"}}})
-	if err != nil || res.Status != "pending" || h.live == "" {
+	if err != nil || res.Status != "pending" || h.Live() == "" {
 		t.Fatalf("%v %+v", err, res)
 	}
 	if _, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: true}}); err == nil {
@@ -148,7 +155,7 @@ func TestAChangeIsRolledBackUnlessConfirmed(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if h.live != "" {
+	if h.Live() != "" {
 		t.Fatal("not rolled back")
 	}
 	if _, err := m.Confirm(ctx, res.Token); err == nil {
@@ -179,12 +186,12 @@ func TestAChangeIsRolledBackUnlessConfirmed(t *testing.T) {
 	m.ConfirmWithin = 50 * time.Millisecond
 	m.Apply(ctx, Spec{Settings: Settings{Enabled: true}})
 	time.Sleep(200 * time.Millisecond)
-	if !strings.Contains(h.live, "tcp dport 8443 accept") {
-		t.Errorf("rolled back to %q", h.live)
+	if !strings.Contains(h.Live(), "tcp dport 8443 accept") {
+		t.Errorf("rolled back to %q", h.Live())
 	}
 
-	if _, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: false}}); err != nil || h.live != "" {
-		t.Fatalf("disable: %v live=%q", err, h.live)
+	if _, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: false}}); err != nil || h.Live() != "" {
+		t.Fatalf("disable: %v live=%q", err, h.Live())
 	}
 	if _, err := os.Stat(m.RulesFile); err == nil {
 		t.Error("boot rules kept after disabling")
@@ -194,7 +201,7 @@ func TestAChangeIsRolledBackUnlessConfirmed(t *testing.T) {
 func TestRefusedRulesAndOtherFirewalls(t *testing.T) {
 	m, h := rig(t)
 	h.reject = "6000"
-	if _, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: true, Rules: []Rule{{Port: "6000", Proto: "tcp"}}}}); err == nil || !strings.Contains(err.Error(), "nft rejected") || h.live != "" {
+	if _, err := m.Apply(ctx, Spec{Settings: Settings{Enabled: true, Rules: []Rule{{Port: "6000", Proto: "tcp"}}}}); err == nil || !strings.Contains(err.Error(), "nft rejected") || h.Live() != "" {
 		t.Fatalf("%v", err)
 	}
 	h.reject = ""

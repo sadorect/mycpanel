@@ -2,6 +2,8 @@
 
 namespace Tests\Feature\Auth;
 
+use App\Enums\Role;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Fortify\Features;
 use Tests\TestCase;
@@ -39,9 +41,9 @@ class RegistrationTest extends TestCase
 
         $this->assertAuthenticated();
 
-        $user = \App\Models\User::where('email', 'test@example.com')->firstOrFail();
+        $user = User::where('email', 'test@example.com')->firstOrFail();
         $this->assertSame('john.doe', $user->username, 'usernames are stored lowercase');
-        $this->assertSame(\App\Enums\Role::User, $user->role, 'self-registration never grants admin');
+        $this->assertSame(Role::User, $user->role, 'self-registration never grants admin');
         $this->assertTrue($user->is_active);
         $this->assertNull($user->email_verified_at, 'email verification is the activation step');
     }
@@ -54,14 +56,14 @@ class RegistrationTest extends TestCase
             'role' => 'admin', 'is_active' => 0,
         ])->assertSessionHasNoErrors();
 
-        $user = \App\Models\User::where('email', 'eve@example.com')->firstOrFail();
-        $this->assertSame(\App\Enums\Role::User, $user->role);
+        $user = User::where('email', 'eve@example.com')->firstOrFail();
+        $this->assertSame(Role::User, $user->role);
         $this->assertTrue($user->is_active);
     }
 
     public function test_username_must_be_unique_and_well_formed(): void
     {
-        \App\Models\User::factory()->create(['username' => 'taken']);
+        User::factory()->create(['username' => 'taken']);
 
         foreach (['TAKEN', 'a', 'has space', 'bad/char'] as $bad) {
             $this->post(route('register.store'), [

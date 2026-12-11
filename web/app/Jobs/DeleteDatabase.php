@@ -28,9 +28,7 @@ class DeleteDatabase implements ShouldBeUnique, ShouldQueue
     // a dump of a large database may take a while (agent allows 30 minutes)
     public int $timeout = 1950;
 
-    public function __construct(public int $databaseId, public ?int $actorId = null)
-    {
-    }
+    public function __construct(public int $databaseId, public ?int $actorId = null) {}
 
     public function uniqueId(): string
     {

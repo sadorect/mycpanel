@@ -9,6 +9,8 @@ use App\Jobs\UpdateDomain;
 use App\Models\AuditLog;
 use App\Models\Domain;
 use App\Models\User;
+use App\Services\Agent\AgentClient;
+use App\Services\Agent\AgentException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -171,9 +173,9 @@ class DomainsTest extends TestCase
         Http::fake(['agent/v1/domains' => Http::response(['error' => 'internal error'], 500)]);
         $domain = Domain::create(['domain' => 'shop.example.com', 'owner_id' => User::factory()->create()->id, 'system_user' => 'shop']);
 
-        $this->expectException(\App\Services\Agent\AgentException::class);
+        $this->expectException(AgentException::class);
         try {
-            (new CreateDomain($domain->id))->handle(app(\App\Services\Agent\AgentClient::class));
+            (new CreateDomain($domain->id))->handle(app(AgentClient::class));
         } finally {
             $this->assertSame(DomainStatus::Pending, $domain->fresh()->status, 'left pending for the retry');
         }
@@ -414,9 +416,9 @@ class DomainsTest extends TestCase
         $down = $this->active('down.com', '8.2');
         $down->forceFill(['status' => DomainStatus::Updating])->save();
         try {
-            (new UpdateDomain($down->id, '8.3'))->handle(app(\App\Services\Agent\AgentClient::class));
+            (new UpdateDomain($down->id, '8.3'))->handle(app(AgentClient::class));
             $this->fail('a 5xx must be retried');
-        } catch (\App\Services\Agent\AgentException) {
+        } catch (AgentException) {
         }
         $this->assertSame(DomainStatus::Updating, $down->fresh()->status);
         (new UpdateDomain($down->id, '8.3'))->failed(new \RuntimeException('gave up'));

@@ -1,37 +1,61 @@
-# Control Panel Monorepo
+# mycpanel
 
-This repository contains the source code for a modular web-based admin control panel.
+A web hosting control panel for a Linux server: sites with PHP, HTTPS,
+databases, mail, DNS, backups and more, managed from the browser by
+administrators and site owners.
 
-## Structure
+It has two parts:
 
-- `backend/` - API server (Node.js/Express or Python/FastAPI)
-- `frontend/` - React.js/TypeScript client
-- `shared/` - Shared utilities and types
-- `docker/` - Docker configurations
-- `docs/` - Documentation
-- `scripts/` - Build and deployment scripts
-- `tests/` - Integration and e2e tests
+- **`web/`**: the panel, a Laravel 13 + Livewire app. It runs unprivileged
+  and owns users, permissions, queues, the audit log and the UI. See
+  [web/README.md](web/README.md) for setup and what each page does.
+- **`agent/`**: `mycpanel-agent`, a Go program that runs as root and makes
+  every change to the server: system users, web server and PHP-FPM
+  configuration, certificates, databases, mail, DNS, the firewall. The
+  panel talks to it over a Unix socket. It offers a fixed set of
+  checked operations and no way to run arbitrary commands.
 
-## Direction
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design, the
+agent's API, how each feature works and was tested, and the roadmap.
 
-Moving to a Laravel control plane (`web/`) plus a Go host agent (`agent/`).
-See `docs/ARCHITECTURE.md`. `backend/` and `frontend/` are the legacy Node/React prototype.
+## Features
 
-## Getting Started
+- Sites on nginx or Apache, with PHP-FPM per account and per-site PHP
+  settings, aliases, and HTTPS: Let's Encrypt over HTTP or DNS
+  (wildcards; DNS hosted here, by CNAME, or at Cloudflare or Route 53),
+  or uploaded certificates.
+- MySQL/MariaDB and PostgreSQL databases.
+- Mail: Postfix, Dovecot, DKIM, spam filtering (rspamd), filters and
+  vacation replies, sending limits, Roundcube webmail.
+- DNS hosting (BIND, DNSSEC).
+- SFTP limited to each owner's home, cron jobs, a web file manager, and
+  CPU, memory, process and disk limits.
+- Backups (local and S3), including mail and DNS, and imports from
+  Virtualmin.
+- Firewall (nftables), fail2ban, two-factor authentication required for
+  administrators.
+- Monitoring, service control, logs, alerts by mail or webhook, and an
+  audit log.
 
-See `docs/GETTING_STARTED.md` for local setup and test flows.
+## Development
 
-## Docs
+```
+scripts/dev-up.sh     # the whole panel without root: agent in --sandbox mode, a dev CA, throwaway databases
+```
 
-- Phase 1 overview: `docs/PHASE1_AUTH_OVERVIEW.md`
-- Phase 1 technical design: `docs/PHASE1_AUTH_TECH_DESIGN.md`
-- Phase 1 status: `docs/PHASE1_STATUS.md`
-- Phase 2 (draft) technical design: `docs/PHASE2_FILE_MGMT_TECH_DESIGN.md`
+Tests:
 
-Additional docs:
+```
+cd agent && go test ./...
+cd web && php artisan test
+```
 
-- Documentation index: `docs/README.md`
-- Development progress/status: `docs/DEVELOPMENT_PROGRESS.md`
-- API reference: `docs/API_REFERENCE.md`
-- RBAC and permissions: `docs/RBAC_AND_PERMISSIONS.md`
-- Health and troubleshooting: `docs/HEALTH_AND_TROUBLESHOOTING.md`
+Some agent tests run the real tools (Postfix, Dovecot, BIND, nftables,
+fail2ban…) when they are available; see docs/ARCHITECTURE.md.
+
+## Installing on a server
+
+There is no installer yet (roadmap step 23). Until then, follow
+`agent/deploy/mycpanel-agent.service` (the agent's flags and the packages
+each feature needs), `web/deploy/` (queue workers, scheduler, Reverb) and
+the setup steps in web/README.md.

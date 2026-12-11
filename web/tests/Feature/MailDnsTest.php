@@ -185,8 +185,12 @@ class MailDnsTest extends TestCase
                 $path === '/v1/dns/providers' => Http::response(['accounts' => $accounts]),
                 $path === '/v1/dns/providers/add' && ($r->data()['token'] ?? '') === 'bad-token-xxxxxxxxxxxxxx' => Http::response(['error' => 'the provider refused these credentials: Cloudflare: Invalid access token (9109)'], 400),
                 $path === '/v1/dns/providers/add' => tap(Http::response(['status' => 'added', 'account' => ['id' => 'abc123', 'kind' => $r['kind'], 'name' => $r['name']]]),
-                    function () use (&$accounts, $r) { $accounts[] = ['id' => 'abc123', 'kind' => $r['kind'], 'name' => $r['name'], 'access_key' => 'AKIA************', 'created_at' => '2026-12-11T00:00:00Z']; }),
-                $path === '/v1/dns/providers/remove' => tap(Http::response(['status' => 'removed']), function () use (&$accounts) { $accounts = []; }),
+                    function () use (&$accounts, $r) {
+                        $accounts[] = ['id' => 'abc123', 'kind' => $r['kind'], 'name' => $r['name'], 'access_key' => 'AKIA************', 'created_at' => '2026-12-11T00:00:00Z'];
+                    }),
+                $path === '/v1/dns/providers/remove' => tap(Http::response(['status' => 'removed']), function () use (&$accounts) {
+                    $accounts = [];
+                }),
                 $path === '/v1/dns/route' && $r['domain'] === 'example.com' => Http::response(['domain' => 'example.com', 'ok' => true, 'via' => 'Route 53 account AWS']),
                 $path === '/v1/dns/route' => Http::response(['domain' => $r['domain'], 'ok' => false, 'error' => 'no DNS provider account holds it: add a CNAME']),
                 default => Http::response(['error' => 'not enabled'], 503),

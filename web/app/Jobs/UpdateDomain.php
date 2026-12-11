@@ -27,9 +27,7 @@ class UpdateDomain implements ShouldBeUnique, ShouldQueue
 
     public array $backoff = [15, 60];
 
-    public function __construct(public int $domainId, public ?string $php, public string $webDir = '', public ?int $actorId = null, public ?array $phpSettings = null)
-    {
-    }
+    public function __construct(public int $domainId, public ?string $php, public string $webDir = '', public ?int $actorId = null, public ?array $phpSettings = null) {}
 
     public function uniqueId(): string
     {

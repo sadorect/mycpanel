@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Number;
 
@@ -69,6 +70,6 @@ class ResourceUsage
             return null;
         }
 
-        return empty($u['disk_measured']) ? __('disk use not measured yet') : __('disk measured :ago', ['ago' => \Illuminate\Support\Carbon::parse($u['disk_measured'])->diffForHumans()]);
+        return empty($u['disk_measured']) ? __('disk use not measured yet') : __('disk measured :ago', ['ago' => Carbon::parse($u['disk_measured'])->diffForHumans()]);
     }
 }
