@@ -556,6 +556,10 @@ func main() {
 		}
 		setupMail(s, *stateDir, *sandbox)
 	}
+	if s.Backups != nil {
+		// site backups include the site's mail and zones
+		s.Backups.Mail, s.Backups.DNS = s.Mail, s.DNS
+	}
 
 	// Service control: the web server and installed PHP-FPMs are always
 	// listed; the impact preview counts what a stop or restart affects.

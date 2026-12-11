@@ -92,8 +92,8 @@ and will be retired once auth and files are ported.
 | `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
 | `POST /v1/limits/scan` | measure disk use now (when quotas are off) |
 | `GET /v1/backups?domain=&destination=` | complete backups of a site at `local` or `s3`, newest first (manifests: files and database dumps with sizes and SHA-256) |
-| `POST /v1/backups` `{"domain","destination","databases","keep","dry_run"}` | back up a site: files archived as the site's user (logs excluded), the owner's databases dumped (`databases: null` = all, `[]` = none), stored, then the newest `keep` kept |
-| `POST /v1/backups/restore` `{"domain","id","destination","files","databases","dry_run"}` | verify checksums (downloading from S3 first), check the archive, then restore files and/or databases; the dry run returns the plan and numbers |
+| `POST /v1/backups` `{"domain","destination","databases","keep","skip_files","skip_mail","skip_dns","dry_run"}` | back up a site: files archived as the site's user (logs excluded), the owner's databases dumped (`databases: null` = all, `[]` = none), stored, then the newest `keep` kept |
+| `POST /v1/backups/restore` `{"domain","id","destination","files","databases","mail","dns","dry_run"}` | verify checksums (downloading from S3 first), check the archive, then restore files and/or databases; the dry run returns the plan and numbers |
 | `POST /v1/backups/delete` | delete one backup |
 | `GET/POST /v1/backups/destinations` | the S3 destination (secret never returned); saving tests write/read/list/delete first; `{"remove":true}` removes it |
 | `GET /v1/backups/download?domain=&id=&destination=&file=` | streams one file of a backup (`application/octet-stream`, Content-Length from the manifest; only files listed in the manifest) |
@@ -352,6 +352,30 @@ follow the site's aliases, and turning it off removes the alias.
   remote access survive; PostgreSQL's database-level grants for extra
   logins are applied again, and objects end up owned by the database's
   login (`pg_restore --no-owner --role`).
+- **Mail and DNS (step 18)**: with mail enabled, a backup holds the
+  domain's mail settings (`mail.json`, 0600: mailboxes with their
+  password hashes, quotas, forwarders, filters, vacation answers and the
+  DKIM key with its selector) and `mail.tar.gz`, the mailbox folders
+  archived as the owner like the files. With DNS hosting, each hosted
+  zone of the domain and its aliases (owned by the site's owner) is
+  `zone-NAME.json`: its own records and DNSSEC setting (managed records
+  are computed again; DNSSEC keys are not kept). Both are included unless
+  `skip_mail`/`skip_dns`. Restoring mail (`mail`) unpacks the folders
+  beside the current ones as the owner and swaps them in (the current
+  mail stays as `~/mailboxes/.DOMAIN.pre-restore-TIME` until the next
+  restore), then replaces the settings through the mail package, which
+  checks them as if they were entered (local parts, quotas, crypt hashes
+  that cannot break Dovecot's passwd file, filters, aliases, an RSA key
+  of 1024-4096 bits, a valid selector), rewrites each mailbox's Sieve
+  script and refreshes the zone. A domain without mail (a rebuilt server)
+  gets it back with the same DKIM key, so the published record still
+  matches. Restoring DNS (`dns`) replaces a hosted zone's records or
+  hosts the zone again (with DNSSEC, new keys: the DS record changes).
+  Neither is chosen by default in the panel: they replace everything. All
+  of it is one plan with one rollback. Tested end to end with the real
+  mail and DNS managers (services stood in): backup, changes, restore
+  (mail, passwords, forwarders, records back; the replaced mail kept
+  aside), and a restore onto a server without the mail domain or zone.
 - **One at a time**: the agent runs one backup or restore at a time (409
   otherwise); the queued job waits its turn.
 - **S3**: a dependency-free SigV4 client (PUT, multipart with abort on

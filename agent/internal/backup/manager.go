@@ -19,16 +19,20 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/databases"
+	"github.com/sadorect/mycpanel/agent/internal/dns"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"github.com/sadorect/mycpanel/agent/internal/mail"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 )
 
 const (
-	manifestName = "manifest.json"
-	filesName    = "files.tar.gz"
-	idLayout     = "20060102-150405"
-	maxKeep      = 365
-	defaultKeep  = 7
+	manifestName   = "manifest.json"
+	filesName      = "files.tar.gz"
+	mailName       = "mail.tar.gz"
+	mailConfigName = "mail.json"
+	idLayout       = "20060102-150405"
+	maxKeep        = 365
+	defaultKeep    = 7
 )
 
 var idRe = regexp.MustCompile(`^\d{8}-\d{6}(-\d{1,2})?$`)
@@ -37,6 +41,11 @@ type Manager struct {
 	Sites *domains.Manager
 	// DBs is nil when database management is disabled.
 	DBs *databases.Manager
+	// Mail and DNS are nil when disabled: a site's mail (settings and
+	// mailboxes) and hosted zones (its domain's and aliases') are backed up
+	// with it.
+	Mail *mail.Manager
+	DNS  *dns.Manager
 	// Dir holds local backups (DOMAIN/ID/...) and staging (.staging);
 	// normally /var/lib/mycpanel/backups/sites.
 	Dir string
@@ -91,19 +100,44 @@ type DBItem struct {
 
 // Manifest describes a complete backup; its presence marks it complete.
 type Manifest struct {
-	Format    int       `json:"format"`
-	ID        string    `json:"id"`
-	Domain    string    `json:"domain"`
-	User      string    `json:"user"`
-	CreatedAt time.Time `json:"created_at"`
-	Agent     string    `json:"agent,omitempty"`
-	PHP       string    `json:"php,omitempty"`
-	WebDir    string    `json:"web_dir,omitempty"`
-	Files     *Item     `json:"files,omitempty"`
-	Databases []DBItem  `json:"databases,omitempty"`
-	Warnings  []string  `json:"warnings,omitempty"`
-	SizeBytes int64     `json:"size_bytes"`
-	Seconds   float64   `json:"seconds"`
+	Format    int        `json:"format"`
+	ID        string     `json:"id"`
+	Domain    string     `json:"domain"`
+	User      string     `json:"user"`
+	CreatedAt time.Time  `json:"created_at"`
+	Agent     string     `json:"agent,omitempty"`
+	PHP       string     `json:"php,omitempty"`
+	WebDir    string     `json:"web_dir,omitempty"`
+	Files     *Item      `json:"files,omitempty"`
+	Databases []DBItem   `json:"databases,omitempty"`
+	Mail      *MailItem  `json:"mail,omitempty"`
+	Zones     []ZoneItem `json:"zones,omitempty"`
+	Warnings  []string   `json:"warnings,omitempty"`
+	SizeBytes int64      `json:"size_bytes"`
+	Seconds   float64    `json:"seconds"`
+}
+
+// MailItem is the domain's mail: settings (mailboxes with password
+// hashes, forwarders, filters, DKIM key) and the mailbox folders.
+type MailItem struct {
+	Config    Item  `json:"config"`
+	Folder    *Item `json:"folder,omitempty"`
+	Mailboxes int   `json:"mailboxes"`
+}
+
+// ZoneItem is a hosted zone's own records and DNSSEC setting.
+type ZoneItem struct {
+	Domain  string `json:"domain"`
+	Records int    `json:"records"`
+	Item
+}
+
+// zoneFile is a zone as a backup holds it.
+type zoneFile struct {
+	Format  int          `json:"format"`
+	Domain  string       `json:"domain"`
+	DNSSEC  bool         `json:"dnssec"`
+	Records []dns.Record `json:"records"`
 }
 
 func (mf *Manifest) items() []Item {
@@ -113,6 +147,15 @@ func (mf *Manifest) items() []Item {
 	}
 	for _, d := range mf.Databases {
 		out = append(out, d.Item)
+	}
+	if mf.Mail != nil {
+		out = append(out, mf.Mail.Config)
+		if mf.Mail.Folder != nil {
+			out = append(out, *mf.Mail.Folder)
+		}
+	}
+	for _, z := range mf.Zones {
+		out = append(out, z.Item)
 	}
 	return out
 }
@@ -128,6 +171,10 @@ type BackupSpec struct {
 	// Databases to include; null means all the site owner's databases.
 	Databases *[]DBRef `json:"databases"`
 	SkipFiles bool     `json:"skip_files"`
+	// SkipMail, SkipDNS leave out the domain's mail and hosted zones
+	// (included when there are any).
+	SkipMail bool `json:"skip_mail"`
+	SkipDNS  bool `json:"skip_dns"`
 	// Keep is how many backups of this site to keep at the destination.
 	Keep   int  `json:"keep"`
 	DryRun bool `json:"dry_run"`
@@ -139,7 +186,11 @@ type RestoreSpec struct {
 	Destination string  `json:"destination"`
 	Files       bool    `json:"files"`
 	Databases   []DBRef `json:"databases"`
-	DryRun      bool    `json:"dry_run"`
+	// Mail puts back the mailboxes, their mail and the mail settings; DNS
+	// the zones' records (creating zones not hosted now).
+	Mail   bool `json:"mail"`
+	DNS    bool `json:"dns"`
+	DryRun bool `json:"dry_run"`
 }
 
 type DBPlan struct {
@@ -167,6 +218,8 @@ type Result struct {
 	CurrentBytes int64        `json:"current_bytes,omitempty"`
 	Databases    []DBPlan     `json:"databases,omitempty"`
 	SafetyCopy   string       `json:"safety_copy,omitempty"`
+	MailArchive  *ArchiveInfo `json:"mail_archive,omitempty"`
+	Zones        []string     `json:"zones,omitempty"`
 }
 
 // ---- destinations ----
@@ -432,8 +485,29 @@ func (m *Manager) Backup(spec BackupSpec) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if spec.SkipFiles && len(dbs) == 0 {
-		return nil, domains.Invalid("nothing to back up: no files and no databases")
+	var exp *mail.Export
+	if m.Mail != nil && !spec.SkipMail {
+		if exp, err = m.Mail.Export(rec.Domain); err != nil {
+			return nil, err
+		}
+	}
+	var zones []zoneFile
+	if m.DNS != nil && !spec.SkipDNS {
+		for _, name := range append([]string{rec.Domain}, rec.Aliases...) {
+			if !m.DNS.Hosted(name) {
+				continue
+			}
+			v, err := m.DNS.View(name)
+			if err != nil {
+				return nil, err
+			}
+			if v.User == rec.User {
+				zones = append(zones, zoneFile{Format: 1, Domain: name, DNSSEC: v.DNSSEC, Records: v.Records})
+			}
+		}
+	}
+	if spec.SkipFiles && len(dbs) == 0 && exp == nil && len(zones) == 0 {
+		return nil, domains.Invalid("nothing to back up: no files, databases, mail or zones")
 	}
 	siteDir := m.Sites.SiteDir(*rec)
 	res := &Result{Domain: rec.Domain, Destination: st.Kind(), Status: "planned"}
@@ -446,6 +520,18 @@ func (m *Manager) Backup(spec BackupSpec) (*Result, error) {
 		if d.SizeBytes != nil {
 			res.EstimatedBytes += *d.SizeBytes
 		}
+	}
+	mailFolder := ""
+	if exp != nil {
+		res.Steps = append(res.Steps, fmt.Sprintf("save the mail settings of %s (%d mailbox(es), forwarders, filters, DKIM key)", rec.Domain, len(exp.Domain.Mailboxes)))
+		if f := m.Mail.Folder(rec.User, rec.Domain); exists(f) {
+			mailFolder = f
+			res.Steps = append(res.Steps, "archive the mail in "+f+" as "+rec.User)
+			res.EstimatedBytes += dirSize(f)
+		}
+	}
+	for _, z := range zones {
+		res.Steps = append(res.Steps, fmt.Sprintf("save the DNS zone of %s (%d record(s) of its own)", z.Domain, len(z.Records)))
 	}
 	res.Steps = append(res.Steps,
 		"record sizes and SHA-256 checksums in "+manifestName,
@@ -507,6 +593,41 @@ func (m *Manager) Backup(spec BackupSpec) (*Result, error) {
 			return nil, err
 		}
 		mf.Databases = append(mf.Databases, DBItem{Engine: d.Engine, Name: d.Name, Item: it})
+	}
+	if exp != nil {
+		b, _ := json.MarshalIndent(exp, "", "  ")
+		if err := os.WriteFile(filepath.Join(staging, mailConfigName), b, 0o600); err != nil {
+			return nil, err
+		}
+		cfg, err := add(mailConfigName)
+		if err != nil {
+			return nil, err
+		}
+		mf.Mail = &MailItem{Config: cfg, Mailboxes: len(exp.Domain.Mailboxes)}
+		if mailFolder != "" {
+			warnings, err := m.archiveDir(ctx, rec.User, mailFolder, filepath.Join(staging, mailName))
+			if err != nil {
+				return nil, err
+			}
+			mf.Warnings = append(mf.Warnings, warnings...)
+			it, err := add(mailName)
+			if err != nil {
+				return nil, err
+			}
+			mf.Mail.Folder = &it
+		}
+	}
+	for _, z := range zones {
+		name := "zone-" + z.Domain + ".json"
+		b, _ := json.MarshalIndent(z, "", "  ")
+		if err := os.WriteFile(filepath.Join(staging, name), b, 0o600); err != nil {
+			return nil, err
+		}
+		it, err := add(name)
+		if err != nil {
+			return nil, err
+		}
+		mf.Zones = append(mf.Zones, ZoneItem{Domain: z.Domain, Records: len(z.Records), Item: it})
 	}
 	mf.Seconds = m.now().Sub(start).Seconds()
 	b, _ := json.MarshalIndent(mf, "", "  ")
@@ -632,8 +753,8 @@ func (m *Manager) Restore(spec RestoreSpec) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !spec.Files && len(spec.Databases) == 0 {
-		return nil, domains.Invalid("choose the files, databases or both to restore")
+	if !spec.Files && len(spec.Databases) == 0 && !spec.Mail && !spec.DNS {
+		return nil, domains.Invalid("choose what to restore: files, databases, mail or DNS")
 	}
 	if err := m.lock(); err != nil {
 		return nil, err
@@ -671,6 +792,29 @@ func (m *Manager) Restore(spec RestoreSpec) (*Result, error) {
 	}
 	if len(dbs) > 0 && m.DBs == nil {
 		return nil, domains.Invalid("database management is not enabled")
+	}
+	if spec.Mail {
+		if mf.Mail == nil {
+			return nil, domains.Invalid("backup " + mf.ID + " has no mail")
+		}
+		if m.Mail == nil {
+			return nil, domains.Invalid("mail is not enabled on this server")
+		}
+		want = append(want, mf.Mail.Config)
+		if mf.Mail.Folder != nil {
+			want = append(want, *mf.Mail.Folder)
+		}
+	}
+	if spec.DNS {
+		if len(mf.Zones) == 0 {
+			return nil, domains.Invalid("backup " + mf.ID + " has no DNS zones")
+		}
+		if m.DNS == nil {
+			return nil, domains.Invalid("DNS hosting is not enabled on this server")
+		}
+		for _, z := range mf.Zones {
+			want = append(want, z.Item)
+		}
 	}
 
 	res := &Result{Domain: rec.Domain, Destination: st.Kind(), ID: mf.ID, Status: "planned"}
@@ -739,6 +883,26 @@ func (m *Manager) Restore(spec RestoreSpec) (*Result, error) {
 			}
 			steps = append(steps, dsteps...)
 		}
+	}
+	if spec.Mail {
+		// held from planning through applying: the plan is built on the current mail state
+		unlockMail := m.Mail.Lock()
+		defer unlockMail()
+		msteps, info, notes, err := m.mailSteps(ctx, rec, mf, src)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, msteps...)
+		res.MailArchive = info
+		res.Warnings = append(res.Warnings, notes...)
+	}
+	if spec.DNS {
+		zsteps, names, err := m.zoneSteps(rec, mf, src)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, zsteps...)
+		res.Zones = names
 	}
 	res.Steps = append(res.Steps, mutate.Descriptions(steps)...)
 	if spec.DryRun {

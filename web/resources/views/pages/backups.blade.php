@@ -37,6 +37,10 @@ new #[Title('Backups')] class extends Component {
     public ?string $restoreId = null;
     public bool $restoreFiles = true;
     public array $restoreDbs = [];
+
+    public bool $restoreMail = false;
+
+    public bool $restoreDns = false;
     public ?int $previewRunId = null;
     public string $confirmDomain = '';
 
@@ -149,6 +153,8 @@ new #[Title('Backups')] class extends Component {
         $this->restoreId = $id;
         $this->restoreFiles = isset($b['files']);
         $this->restoreDbs = array_map(fn ($x) => $x['engine'].':'.$x['name'], $b['databases'] ?? []);
+        // mail and DNS are replaced as a whole: chosen deliberately, never by default
+        $this->restoreMail = $this->restoreDns = false;
         $this->reset('previewRunId', 'confirmDomain');
         $this->resetErrorBag();
         Flux::modal('restore')->show();
@@ -169,13 +175,15 @@ new #[Title('Backups')] class extends Component {
     {
         $d = $this->domain();
         abort_unless($this->restoreId && preg_match('/^\d{8}-\d{6}(-\d{1,2})?$/', $this->restoreId), 422);
-        if (! $this->restoreFiles && $this->restoreDbs === []) {
-            $this->addError('restoreFiles', __('Choose the files, databases or both.'));
+        $this->resetErrorBag();
+        if (! $this->restoreFiles && $this->restoreDbs === [] && ! $this->restoreMail && ! $this->restoreDns) {
+            $this->addError('restoreFiles', __('Choose what to restore.'));
 
             return;
         }
         $run = BackupRun::create(['domain_id' => $d->id, 'user_id' => Auth::id(), 'kind' => 'restore', 'destination' => $this->destination,
-            'backup_id' => $this->restoreId, 'details' => ['dry_run' => true, 'files' => $this->restoreFiles, 'databases' => $this->chosenDbs()]]);
+            'backup_id' => $this->restoreId, 'details' => ['dry_run' => true, 'files' => $this->restoreFiles, 'databases' => $this->chosenDbs(),
+                'mail' => $this->restoreMail, 'dns' => $this->restoreDns]]);
         $this->previewRunId = $run->id;
         $this->confirmDomain = '';
         RunRestore::dispatch($run->id);
@@ -198,11 +206,13 @@ new #[Title('Backups')] class extends Component {
             return;
         }
         // restore exactly what was previewed
-        $details = ['files' => $p->details['files'], 'databases' => $p->details['databases']];
+        $details = ['files' => $p->details['files'], 'databases' => $p->details['databases'],
+            'mail' => (bool) ($p->details['mail'] ?? false), 'dns' => (bool) ($p->details['dns'] ?? false)];
         $run = BackupRun::create(['domain_id' => $d->id, 'user_id' => Auth::id(), 'kind' => 'restore', 'destination' => $p->destination,
             'backup_id' => $p->backup_id, 'details' => $details]);
         AuditLogger::record('backup.restore_requested', $d->owner, ['domain' => $d->domain, 'id' => $p->backup_id, 'destination' => $p->destination,
-            'files' => $details['files'], 'databases' => array_map(fn ($x) => $x['engine'].':'.$x['name'], $details['databases'])]);
+            'files' => $details['files'], 'databases' => array_map(fn ($x) => $x['engine'].':'.$x['name'], $details['databases']),
+            'mail' => $details['mail'], 'dns' => $details['dns']]);
         RunRestore::dispatch($run->id);
         $this->reset('previewRunId', 'restoreId', 'confirmDomain');
         Flux::modal('restore')->close();
@@ -302,6 +312,12 @@ new #[Title('Backups')] class extends Component {
                                 @foreach ($b['databases'] ?? [] as $db)
                                     <a class="block underline" href="{{ route('backups.download', [$site, $b['id'], 'destination' => $destination, 'file' => $db['file']]) }}">{{ $db['engine'] }}: {{ $db['name'] }} ({{ $fmt($db['size']) }})</a>
                                 @endforeach
+                                @if (isset($b['mail']))
+                                    <div data-test="backup-mail">{{ trans_choice('Mail: :n mailbox|Mail: :n mailboxes', $b['mail']['mailboxes'], ['n' => $b['mail']['mailboxes']]) }}@if (isset($b['mail']['folder'])) ({{ $fmt($b['mail']['folder']['size']) }})@endif</div>
+                                @endif
+                                @if (! empty($b['zones']))
+                                    <div data-test="backup-zones">{{ __('DNS: :z', ['z' => implode(', ', array_column($b['zones'], 'domain'))]) }}</div>
+                                @endif
                                 @if (! empty($b['warnings']))
                                     <flux:tooltip :content="implode(' · ', $b['warnings'])"><flux:badge size="sm" color="amber">{{ trans_choice(':n warning|:n warnings', count($b['warnings']), ['n' => count($b['warnings'])]) }}</flux:badge></flux:tooltip>
                                 @endif
@@ -368,6 +384,13 @@ new #[Title('Backups')] class extends Component {
                 @foreach ((collect($list)->firstWhere('id', $restoreId)['databases'] ?? []) as $db)
                     <flux:checkbox wire:model="restoreDbs" :value="$db['engine'].':'.$db['name']" :label="__('Database :name (:engine)', ['name' => $db['name'], 'engine' => $db['engine']])" />
                 @endforeach
+                @php($chosen = collect($list)->firstWhere('id', $restoreId) ?? [])
+                @if (isset($chosen['mail']))
+                    <flux:checkbox wire:model="restoreMail" :label="__('Mail: the mailboxes, their mail, forwarders, filters and DKIM key (replaces the current ones; the current mail is kept aside)')" />
+                @endif
+                @if (! empty($chosen['zones']))
+                    <flux:checkbox wire:model="restoreDns" :label="__('DNS records of :z (replaces the current ones)', ['z' => implode(', ', array_column($chosen['zones'], 'domain'))])" />
+                @endif
                 <flux:error name="restoreFiles" />
                 <div class="flex justify-end gap-2">
                     <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
@@ -387,6 +410,12 @@ new #[Title('Backups')] class extends Component {
                     @foreach ($plan['databases'] ?? [] as $db)
                         <div>{{ __('Database :name: replaced with the backup (:size dump); the current contents are dumped first.', ['name' => $db['name'], 'size' => $fmt($db['bytes'])]) }}</div>
                     @endforeach
+                    @if ($plan['mail_archive'] ?? null)
+                        <div>{{ __('Mail: :n messages and files, :size; the current mail is kept aside until the next restore.', ['n' => $plan['mail_archive']['files'], 'size' => $fmt($plan['mail_archive']['bytes'])]) }}</div>
+                    @endif
+                    @if (! empty($plan['zones']))
+                        <div>{{ __('DNS: the records of :z.', ['z' => implode(', ', $plan['zones'])]) }}</div>
+                    @endif
                 </div>
                 @foreach ($plan['warnings'] ?? [] as $w)<flux:callout variant="warning" icon="exclamation-triangle">{{ $w }}</flux:callout>@endforeach
                 <details class="text-sm"><summary class="cursor-pointer text-zinc-500">{{ __('Steps') }}</summary>

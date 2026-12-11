@@ -140,6 +140,40 @@ class BackupTest extends TestCase
         $this->assertSame(1, AuditLog::where('event', 'backup.restored')->count());
     }
 
+    public function test_mail_and_dns_are_listed_and_restored_only_when_chosen(): void
+    {
+        $owner = User::factory()->create();
+        $this->site($owner);
+        $mf = $this->manifest() + [
+            'mail' => ['config' => ['file' => 'mail.json', 'size' => 900, 'sha256' => str_repeat('c', 64)], 'folder' => ['file' => 'mail.tar.gz', 'size' => 2048, 'sha256' => str_repeat('d', 64)], 'mailboxes' => 2],
+            'zones' => [['domain' => 'shop.com', 'records' => 3, 'file' => 'zone-shop.com.json', 'size' => 300, 'sha256' => str_repeat('e', 64)]],
+        ];
+        $this->agent([
+            'GET /v1/backups' => fn () => ['backups' => [$mf]],
+            'POST /v1/backups/restore' => fn (Request $r) => $r['dry_run']
+                ? ['status' => 'planned', 'steps' => ['verified 3 file(s)'], 'mail_archive' => ['files' => 41, 'bytes' => 9000], 'zones' => ['shop.com'], 'warnings' => []]
+                : ['status' => 'restored'],
+        ]);
+
+        $c = Livewire::actingAs($owner)->test('pages::backups')
+            ->assertSee('Mail: 2 mailboxes')->assertSee('DNS: shop.com')
+            ->call('openRestore', self::ID)
+            ->assertSet('restoreMail', false)->assertSet('restoreDns', false) // replaced as a whole: never chosen by default
+            ->assertSee('the mailboxes, their mail')
+            ->set('restoreFiles', false)->set('restoreDbs', [])
+            ->call('previewRestore')->assertHasErrors('restoreFiles')
+            ->set('restoreMail', true)->set('restoreDns', true)
+            ->call('previewRestore')->assertHasNoErrors()
+            ->assertSee('41 messages and files')->assertSee('the records of shop.com');
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/restore') && $r['dry_run'] && $r['mail'] === true && $r['dns'] === true && $r['files'] === false);
+
+        $c->set('confirmDomain', 'shop.com')->call('applyRestore');
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/restore') && ! $r['dry_run'] && $r['mail'] === true && $r['dns'] === true);
+        $log = AuditLog::where('event', 'backup.restored')->sole();
+        $this->assertTrue($log->metadata['mail']);
+        $this->assertTrue($log->metadata['dns']);
+    }
+
     public function test_a_refused_check_shows_why(): void
     {
         $this->site();

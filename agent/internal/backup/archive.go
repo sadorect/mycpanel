@@ -21,13 +21,19 @@ import (
 // symlink planted in the site cannot pull other people's files into the
 // backup. Returns tar's warnings (unreadable or changing files).
 func (m *Manager) archiveSite(ctx context.Context, user, siteDir, out string) (warnings []string, err error) {
+	return m.archiveDir(ctx, user, siteDir, out, "--exclude=./logs")
+}
+
+// archiveDir is archiveSite for any directory of the user's (excludes are
+// tar options).
+func (m *Manager) archiveDir(ctx context.Context, user, siteDir, out string, excludes ...string) (warnings []string, err error) {
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	argv := m.asUser(user, []string{"tar", "--create", "--gzip", "--file=-", "--directory=" + siteDir,
-		"--anchored", "--exclude=./logs", "--warning=no-file-changed", "--warning=no-file-removed", "."})
+	args := append([]string{"tar", "--create", "--gzip", "--file=-", "--directory=" + siteDir, "--anchored"}, excludes...)
+	argv := m.asUser(user, append(args, "--warning=no-file-changed", "--warning=no-file-removed", "."))
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = f, &stderr

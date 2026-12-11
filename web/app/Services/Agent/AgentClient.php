@@ -335,11 +335,15 @@ class AgentClient
             'databases' => $databases, 'dry_run' => $dryRun], $dryRun ? 120 : self::LONG);
     }
 
-    /** @param  list<array{engine: string, name: string}>  $databases */
-    public function restore(string $domain, string $id, string $destination, bool $files, array $databases, bool $dryRun = false): array
+    /**
+     * @param  list<array{engine: string, name: string}>  $databases
+     * @param  bool  $mail  the mailboxes, their mail and the mail settings
+     * @param  bool  $dns  the zones' records
+     */
+    public function restore(string $domain, string $id, string $destination, bool $files, array $databases, bool $dryRun = false, bool $mail = false, bool $dns = false): array
     {
         return $this->post('/v1/backups/restore', ['domain' => $domain, 'id' => $id, 'destination' => $destination,
-            'files' => $files, 'databases' => $databases, 'dry_run' => $dryRun], self::LONG);
+            'files' => $files, 'databases' => $databases, 'mail' => $mail, 'dns' => $dns, 'dry_run' => $dryRun], self::LONG);
     }
 
     public function deleteBackup(string $domain, string $id, string $destination): array

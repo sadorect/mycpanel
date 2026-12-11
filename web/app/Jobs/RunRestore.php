@@ -40,7 +40,7 @@ class RunRestore implements ShouldQueue
         $d = $run->details ?? [];
         $preview = (bool) ($d['dry_run'] ?? false);
         try {
-            $res = $agent->restore($run->domain->domain, $run->backup_id, $run->destination, (bool) ($d['files'] ?? false), $d['databases'] ?? [], $preview);
+            $res = $agent->restore($run->domain->domain, $run->backup_id, $run->destination, (bool) ($d['files'] ?? false), $d['databases'] ?? [], $preview, (bool) ($d['mail'] ?? false), (bool) ($d['dns'] ?? false));
         } catch (AgentException $e) {
             if ($e->getCode() === 409) {
                 $run->forceFill(['status' => 'queued'])->save();
@@ -57,6 +57,7 @@ class RunRestore implements ShouldQueue
             $run->forceFill(['status' => 'done', 'finished_at' => now(), 'details' => $d + ['plan' => [
                 'steps' => $res['steps'] ?? [], 'warnings' => $res['warnings'] ?? [], 'archive' => $res['archive'] ?? null,
                 'current_bytes' => $res['current_bytes'] ?? null, 'databases' => $res['databases'] ?? [], 'safety_copy' => $res['safety_copy'] ?? null,
+                'mail_archive' => $res['mail_archive'] ?? null, 'zones' => $res['zones'] ?? [],
             ]]])->save();
 
             return;
@@ -66,6 +67,7 @@ class RunRestore implements ShouldQueue
         AuditLogger::record('backup.restored', $run->domain->owner, [
             'domain' => $run->domain->domain, 'id' => $run->backup_id, 'destination' => $run->destination,
             'files' => (bool) ($d['files'] ?? false), 'databases' => array_map(fn ($x) => $x['engine'].':'.$x['name'], $d['databases'] ?? []),
+            'mail' => (bool) ($d['mail'] ?? false), 'dns' => (bool) ($d['dns'] ?? false),
         ], actor: $run->user);
     }
 
