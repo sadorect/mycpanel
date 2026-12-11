@@ -77,6 +77,13 @@ func (m *Manager) nameOwner(name, except string) (string, error) {
 func (m *Manager) aliasCertNames(method string, aliases []string, withWWW bool, res *Result) []string {
 	ok := func(h string) bool {
 		if method == MethodDNS {
+			if m.DNSRoute != nil {
+				_, err := m.DNSRoute(h)
+				if err != nil && res != nil {
+					res.Notes = append(res.Notes, "the certificate does not cover "+h+": "+err.Error())
+				}
+				return err == nil
+			}
 			if m.ZoneHosted != nil && m.ZoneHosted(h) {
 				return true
 			}

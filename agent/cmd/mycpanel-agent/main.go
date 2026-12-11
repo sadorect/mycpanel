@@ -26,6 +26,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/audit"
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
+	"github.com/sadorect/mycpanel/agent/internal/dnsprov"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/files"
@@ -549,6 +550,15 @@ func main() {
 			log.Fatal("--dns needs --webserver: zones exist for the domains of mycpanel sites")
 		}
 		setupDNS(s, *stateDir, *sandbox, *dnsService)
+	}
+	if s.Domains != nil {
+		// DNS-01 for domains hosted here, CNAMEd here or at a provider account
+		prov := &dnsprov.Manager{Path: filepath.Join(*stateDir, "dns-providers.json")}
+		if s.DNS != nil {
+			prov.Local = s.DNS
+		}
+		s.Domains.DNSSolver, s.Domains.DNSRoute = prov, prov.Route
+		s.DNSProviders = prov
 	}
 	if *mailOn {
 		if s.Domains == nil {

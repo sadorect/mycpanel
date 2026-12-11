@@ -62,6 +62,10 @@ type Manager struct {
 	// ZoneHosted says whether a name lies in a zone hosted here.
 	DNSSolver  certs.DNSSolver
 	ZoneHosted func(name string) bool
+	// DNSRoute, when set, says how a name's DNS-01 challenge is published
+	// (a zone hosted here, a CNAME into one, a provider account) or why it
+	// cannot be; it replaces the ZoneHosted check.
+	DNSRoute func(name string) (string, error)
 	// DelegationNote warns when a domain's public NS records do not point
 	// at this server's name servers ("" = fine or cannot tell).
 	DelegationNote func(domain string) string

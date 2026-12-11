@@ -3,9 +3,6 @@ package backup
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,10 +11,11 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sadorect/mycpanel/agent/internal/sigv4"
 )
 
 // S3Config is an S3 (or S3-compatible: MinIO, Backblaze B2, Wasabi,
@@ -136,95 +134,16 @@ func (c *S3) objectURL(key string, q url.Values) *url.URL {
 	return u
 }
 
-// uriEncode is SigV4's encoding: everything but unreserved characters
-// (and '/' in paths) is percent-encoded with upper-case hex.
-func uriEncode(s string, keepSlash bool) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_' || ch == '.' || ch == '~' || (keepSlash && ch == '/') {
-			b.WriteByte(ch)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", ch)
-		}
-	}
-	return b.String()
-}
+// SigV4 lives in its own package (Route 53 signs with it too).
+var (
+	uriEncode      = sigv4.URIEncode
+	canonicalQuery = sigv4.CanonicalQuery
+	sha256Hex      = sigv4.SHA256Hex
+)
 
-func canonicalQuery(q url.Values) string {
-	keys := make([]string, 0, len(q))
-	for k := range q {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var parts []string
-	for _, k := range keys {
-		vs := append([]string{}, q[k]...)
-		sort.Strings(vs)
-		for _, v := range vs {
-			parts = append(parts, uriEncode(k, false)+"="+uriEncode(v, false))
-		}
-	}
-	return strings.Join(parts, "&")
-}
-
-func sha256Hex(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
-
-func hmacSHA(key []byte, s string) []byte {
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte(s))
-	return h.Sum(nil)
-}
-
-// Sign adds SigV4 headers to req. payloadHash is the hex SHA-256 of the
-// body (or UNSIGNED-PAYLOAD). Headers already on req are signed too.
+// Sign adds SigV4 headers to req (see sigv4.Sign).
 func Sign(req *http.Request, accessKey, secretKey, region, service, payloadHash string, t time.Time) {
-	amzDate := t.UTC().Format("20060102T150405Z")
-	day := amzDate[:8]
-	req.Header.Set("x-amz-date", amzDate)
-	req.Header.Set("x-amz-content-sha256", payloadHash)
-	host := req.Host
-	if host == "" {
-		host = req.URL.Host
-	}
-	hdrs := map[string]string{"host": host}
-	for k, v := range req.Header {
-		lk := strings.ToLower(k)
-		if lk == "authorization" || lk == "user-agent" || lk == "content-length" {
-			continue
-		}
-		hdrs[lk] = strings.Join(strings.Fields(strings.Join(v, ",")), " ")
-	}
-	names := make([]string, 0, len(hdrs))
-	for k := range hdrs {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	var ch strings.Builder
-	for _, k := range names {
-		ch.WriteString(k + ":" + hdrs[k] + "\n")
-	}
-	signed := strings.Join(names, ";")
-	path := req.URL.EscapedPath()
-	if p, err := url.PathUnescape(path); err == nil {
-		path = uriEncode(p, true)
-	}
-	if path == "" {
-		path = "/"
-	}
-	q, _ := url.ParseQuery(req.URL.RawQuery)
-	creq := strings.Join([]string{req.Method, path, canonicalQuery(q), ch.String(), signed, payloadHash}, "\n")
-	scope := day + "/" + region + "/" + service + "/aws4_request"
-	sts := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + sha256Hex([]byte(creq))
-	k := hmacSHA([]byte("AWS4"+secretKey), day)
-	k = hmacSHA(k, region)
-	k = hmacSHA(k, service)
-	k = hmacSHA(k, "aws4_request")
-	sig := hex.EncodeToString(hmacSHA(k, sts))
-	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+accessKey+"/"+scope+", SignedHeaders="+signed+", Signature="+sig)
+	sigv4.Sign(req, accessKey, secretKey, region, service, payloadHash, t)
 }
 
 // S3Error is an error response from the provider.

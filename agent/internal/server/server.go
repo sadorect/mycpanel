@@ -22,6 +22,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/dns"
+	"github.com/sadorect/mycpanel/agent/internal/dnsprov"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/files"
@@ -60,6 +61,8 @@ type Server struct {
 	Imports *vimport.Manager
 	// DNS is nil when DNS hosting is disabled.
 	DNS *dns.Manager
+	// DNSProviders routes DNS-01 challenges (provider accounts, CNAMEs).
+	DNSProviders *dnsprov.Manager
 	// DNSService is BIND's unit (for the impact preview).
 	DNSService string
 	// Mail is nil when mail is disabled.

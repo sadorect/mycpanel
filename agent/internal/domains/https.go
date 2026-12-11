@@ -107,10 +107,16 @@ func sameNames(a, b []string) bool { return strings.Join(a, ",") == strings.Join
 // dnsNames is what a DNS-01 certificate covers. Nothing needs to resolve
 // yet, but the zone must be hosted here.
 func (m *Manager) dnsNames(spec HTTPSSpec, rec *Record, res *Result) ([]string, error) {
-	if m.DNSSolver == nil || m.ZoneHosted == nil {
-		return nil, invalid("DNS validation needs DNS hosting on this agent (start it with --dns)")
+	if m.DNSSolver == nil || (m.ZoneHosted == nil && m.DNSRoute == nil) {
+		return nil, invalid("DNS validation needs DNS hosting on this agent (start it with --dns) or a DNS provider account")
 	}
-	if !m.ZoneHosted(spec.Domain) {
+	if m.DNSRoute != nil {
+		how, err := m.DNSRoute(spec.Domain)
+		if err != nil {
+			return nil, invalid(err.Error())
+		}
+		res.Notes = append(res.Notes, "DNS validation of "+spec.Domain+" through "+how)
+	} else if !m.ZoneHosted(spec.Domain) {
 		return nil, invalid("the DNS of " + spec.Domain + " is not hosted on this server: host it on the DNS page (and point the domain's name servers here at the registrar) to use DNS validation")
 	}
 	names := []string{spec.Domain}
@@ -125,7 +131,7 @@ func (m *Manager) dnsNames(spec HTTPSSpec, rec *Record, res *Result) ([]string, 
 		}
 	}
 	names = append(names, m.aliasCertNames(MethodDNS, rec.Aliases, spec.WWW || spec.Wildcard, res)...)
-	if m.DelegationNote != nil {
+	if m.DelegationNote != nil && m.ZoneHosted != nil && m.ZoneHosted(spec.Domain) {
 		if n := m.DelegationNote(spec.Domain); n != "" {
 			res.Notes = append(res.Notes, n)
 		}
