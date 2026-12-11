@@ -7,7 +7,8 @@ use App\Http\Controllers\LogDownloadController;
 use App\Http\Controllers\UsernameAvailabilityController;
 use Illuminate\Support\Facades\Route;
 
-Route::view('/', 'welcome')->name('home');
+// No public landing page: the panel starts at the login (or the dashboard).
+Route::get('/', fn () => redirect()->route(auth()->check() ? 'dashboard' : 'login'))->name('home');
 
 Route::get('auth/username-available', UsernameAvailabilityController::class)
     ->middleware(['guest', 'throttle:30,1'])
