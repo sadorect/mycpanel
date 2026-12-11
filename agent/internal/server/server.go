@@ -31,6 +31,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/limits"
 	"github.com/sadorect/mycpanel/agent/internal/mail"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
+	"github.com/sadorect/mycpanel/agent/internal/panelsite"
 	"github.com/sadorect/mycpanel/agent/internal/processes"
 	"github.com/sadorect/mycpanel/agent/internal/services"
 	"github.com/sadorect/mycpanel/agent/internal/sftp"
@@ -38,7 +39,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
-const Version = "0.21.0"
+const Version = "0.22.0"
 
 type ctxKey struct{}
 
@@ -67,6 +68,8 @@ type Server struct {
 	Firewall *firewall.Manager
 	// Apps runs sites' long-running processes (nil without --apps).
 	Apps *apps.Manager
+	// Panel serves the panel itself (nil without --panel-root).
+	Panel *panelsite.Site
 	// DNSProviders routes DNS-01 challenges (provider accounts, CNAMEs).
 	DNSProviders *dnsprov.Manager
 	// DNSService is BIND's unit (for the impact preview).
@@ -409,6 +412,7 @@ func (s *Server) Handler() http.Handler {
 	s.dnsProviderRoutes(mux)
 	s.firewallRoutes(mux)
 	s.appRoutes(mux)
+	s.panelRoutes(mux)
 	s.mailRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
@@ -574,7 +578,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff) || errors.Is(err, errAppsOff):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff) || errors.Is(err, errAppsOff) || errors.Is(err, errPanelOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]
@@ -700,6 +704,15 @@ func (s *Server) RenewCertificates(ctx context.Context, first, interval time.Dur
 		case <-t.C:
 		}
 		renewed, failed := s.Domains.RenewDue(time.Now())
+		if s.Panel != nil {
+			if tried, err := s.Panel.RenewDue(ctx); tried {
+				e := audit.Entry{Op: "panel.certificate", Args: map[string]string{"host": s.Panel.Host}, UID: -1, Result: "ok"}
+				if err != nil {
+					e.Result, e.Error = "error", err.Error()
+				}
+				s.Audit.Log(e)
+			}
+		}
 		for _, d := range renewed {
 			s.Audit.Log(audit.Entry{Op: "certs.renew", Args: map[string]string{"domain": d}, UID: -1, Result: "ok"})
 		}

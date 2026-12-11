@@ -46,6 +46,14 @@ return [
         'retention_days' => 90,
     ],
 
+    // Where browsers reach Reverb when not at the panel's own address
+    // (which passes /app to it); empty values mean the panel's address.
+    'reverb_public' => [
+        'host' => env('REVERB_PUBLIC_HOST'),
+        'port' => env('REVERB_PUBLIC_PORT'),
+        'scheme' => env('REVERB_PUBLIC_SCHEME'),
+    ],
+
     'security' => [
         // Admins must set up two-factor authentication (or a passkey) before using the panel.
         'require_admin_2fa' => (bool) env('REQUIRE_ADMIN_2FA', true),

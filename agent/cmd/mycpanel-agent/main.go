@@ -78,7 +78,11 @@ func main() {
 	mailOn := flag.Bool("mail", false, "enable e-mail for site domains: Postfix, Dovecot and OpenDKIM (needs --webserver)")
 	appsOn := flag.Bool("apps", false, "enable app processes for sites: Laravel queue workers, Horizon, Reverb, Octane, and Go/Rust/Node… apps behind the site (needs --webserver)")
 	firewallOn := flag.Bool("firewall", false, "manage the firewall (nftables) and fail2ban: only the ports the enabled features need, plus the administrator's rules")
-	panelPort := flag.Int("panel-port", 0, "TCP port the panel is served on when not 443 (opened by --firewall)")
+	panelPort := flag.Int("panel-port", 0, "TCP port the panel is served on (default 8443 with --panel-root; opened by --firewall)")
+	panelRoot := flag.String("panel-root", "", "serve the panel: its public/ folder (e.g. /var/www/mycpanel/web/public); the agent writes its vhost and gets its certificate (needs --webserver)")
+	panelHost := flag.String("panel-host", "", "the panel's hostname (Let's Encrypt certificate with --acme-email); empty: reached by IP address with a self-signed certificate")
+	panelPHP := flag.String("panel-php-socket", "", "PHP-FPM socket the panel runs on (default: the newest /run/php/phpX.Y-fpm.sock)")
+	panelReverb := flag.Int("panel-reverb-port", 8081, "127.0.0.1 port of the panel's Reverb, passed through at /app (0: none)")
 	panelAuthLog := flag.String("panel-auth-log", "", "the panel's failed-login log (storage/logs/auth-failures.log) for fail2ban's panel jail")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
@@ -569,6 +573,15 @@ func main() {
 			log.Fatal("--mail needs --webserver: mail exists for the domains of mycpanel sites")
 		}
 		setupMail(s, *stateDir, *sandbox)
+	}
+	if *panelRoot != "" {
+		if s.Domains == nil {
+			log.Fatal("--panel-root needs --webserver: the panel is served by the same web server")
+		}
+		if *panelPort == 0 {
+			*panelPort = 8443
+		}
+		setupPanel(s, *stateDir, *sandbox, *panelHost, *panelPort, *panelRoot, *panelPHP, *panelReverb)
 	}
 	if *appsOn {
 		if s.Domains == nil {
