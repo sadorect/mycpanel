@@ -8,3 +8,8 @@ __pycache__/
 # Backend storage (user files)
 backend/storage/
 agent/bin/
+
+# leftovers of the removed Node/React prototype (not in git; uploads and .env kept on disk)
+/backend/
+/frontend/
+/docker/
