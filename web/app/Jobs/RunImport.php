@@ -10,6 +10,7 @@ use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
@@ -82,6 +83,11 @@ class RunImport implements ShouldQueue
                 $d = new Domain(['domain' => $s['domain'], 'owner_id' => $owners[$s['user']] ?? null, 'system_user' => $s['user'],
                     'php_version' => ($s['php'] ?? '') ?: null, 'web_dir' => $s['web_dir'] ?? '']);
                 $d->forceFill(['status' => 'active'])->save();
+                if (! empty($s['cert'])) {
+                    // its existing certificate, installed like an upload (never renewed here)
+                    $d->forceFill(['https' => true, 'cert_method' => 'upload', 'cert_names' => $s['cert']['names'] ?? null,
+                        'cert_expires_at' => isset($s['cert']['not_after']) ? Carbon::parse($s['cert']['not_after']) : null])->save();
+                }
                 $created['domains'][] = $d->id;
             }
             foreach ($res['databases'] ?? [] as $db) {

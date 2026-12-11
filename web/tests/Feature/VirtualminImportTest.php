@@ -32,7 +32,7 @@ class VirtualminImportTest extends TestCase
                 ['domain' => 'blog.example.com', 'kind' => 'sub-server', 'php' => true, 'web_dir' => '', 'files' => 3, 'bytes' => 300, 'databases' => [], 'exists' => false, 'import' => true, 'notes' => []],
                 ['domain' => 'example.com', 'kind' => 'server', 'php' => true, 'web_dir' => '', 'files' => 120, 'bytes' => 12000,
                     'databases' => [['engine' => 'mysql', 'source' => 'example', 'name' => 'example_example', 'size' => 100]], 'exists' => false, 'import' => true,
-                    'cert' => ['names' => ['example.com'], 'not_after' => '2027-01-01T00:00:00Z'], 'cron' => [['schedule' => '@daily', 'command' => 'x']],
+                    'cert' => ['names' => ['example.com'], 'not_after' => '2027-01-01T00:00:00Z', 'installable' => true, 'trusted' => true, 'issuer' => 'Sectigo RSA'], 'cron' => [['schedule' => '@daily', 'command' => 'x']],
                     'notes' => ['has an SSL certificate: enable HTTPS']],
                 ['domain' => 'alias.example.org', 'kind' => 'alias', 'php' => false, 'exists' => false, 'import' => false, 'databases' => [], 'notes' => ['alias domains are not supported yet']],
             ]];
@@ -53,7 +53,7 @@ class VirtualminImportTest extends TestCase
                 $path === '/v1/imports/apply' && $r['dry_run'] => Http::response(['status' => 'planned', 'steps' => ['create the site example.com with the new account shop (PHP 8.3)']]),
                 $path === '/v1/imports/apply' && $failApply => Http::response(['error' => 'loading example into shop_example: SQL error (everything done was undone)'], 500),
                 $path === '/v1/imports/apply' => tap(Http::response(['status' => 'applied', 'files' => 123, 'cron_jobs' => 1, 'rewritten' => ['example.com: public_html/wp-config.php'],
-                    'sites' => [['domain' => 'example.com', 'user' => 'shop', 'php' => '8.3', 'web_dir' => ''], ['domain' => 'blog.example.com', 'user' => 'shop', 'php' => '', 'web_dir' => '']],
+                    'sites' => [['domain' => 'example.com', 'user' => 'shop', 'php' => '8.3', 'web_dir' => '', 'cert' => ['names' => ['example.com'], 'not_after' => '2027-01-01T00:00:00Z', 'issuer' => 'Sectigo RSA']], ['domain' => 'blog.example.com', 'user' => 'shop', 'php' => '', 'web_dir' => '']],
                     'databases' => [['engine' => 'mysql', 'name' => 'shop_example', 'owner' => 'shop', 'domain' => 'example.com', 'source' => 'example']],
                     'notes' => ['cron jobs were added disabled']]), fn () => $this->state['status'] = 'applied'),
                 $path === '/v1/imports/rollback' => tap(Http::response(['id' => self::ID, 'status' => 'rolled_back']), fn () => $this->state['status'] = 'rolled_back'),
@@ -79,14 +79,15 @@ class VirtualminImportTest extends TestCase
         Http::assertSent(fn (Request $r) => str_contains($r->url(), '/v1/imports/upload?name=example.com.tar.gz') && $r->body() === 'archive bytes');
 
         // the plan: the account owned by the panel user of the same name, PHP proposed
-        $page->assertSee('example.com')->assertSee('example_example')->assertSee('certificate until 2027-01-01')
+        $page->assertSee('example.com')->assertSee('example_example')->assertSee('certificate until 2027-01-01')->assertSee('Install its existing certificate')->assertSet('domains.1.cert', true)->assertSet('domains.0.cert', false)
             ->assertSee('alias domains are not supported yet')->assertSee('cron management is off')
             ->assertSet('accounts.0.owner_id', $owner->id)->assertSet('domains.1.php', '8.3')
             ->set('accounts.0.user', 'Bad')->call('preview')->assertHasErrors('accounts.0.user')
             ->set('accounts.0.user', 'shop')->set('domains.0.php', '')
             ->call('preview')->assertHasNoErrors()->assertSee('create the site example.com with the new account shop');
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/v1/imports/apply') && $r['dry_run'] === true && $r['accounts'][0]['user'] === 'shop'
-            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '']
+            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '', 'cert' => false]
+            && $r['domains'][1]['cert'] === true
             && $r['accounts'] === [['virtualmin_user' => 'example', 'user' => 'shop']]); // the agent refuses unknown fields
 
         $page->call('apply')->assertHasNoErrors()->assertSee('wp-config.php')->assertSee('123 files copied');
@@ -95,6 +96,9 @@ class VirtualminImportTest extends TestCase
         $site = Domain::where('domain', 'example.com')->sole();
         $this->assertSame([$owner->id, 'shop', '8.3', DomainStatus::Active], [$site->owner_id, $site->system_user, $site->php_version, $site->status]);
         $this->assertNull(Domain::where('domain', 'blog.example.com')->sole()->php_version);
+        $this->assertSame([true, 'upload', ['example.com'], '2027-01-01'], [$site->https, $site->cert_method, $site->cert_names, $site->cert_expires_at->toDateString()]);
+        $this->assertFalse(Domain::where('domain', 'blog.example.com')->sole()->https);
+        $page->assertSee('HTTPS with its existing certificate');
         $this->assertSame($owner->id, HostedDatabase::where('name', 'shop_example')->sole()->owner_id);
         $this->assertSame(['example.com', 'blog.example.com'], AuditLog::where('event', 'import.applied')->sole()->metadata['sites']);
 

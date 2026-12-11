@@ -535,7 +535,14 @@ whether it is a server, sub-server (`parent`), subdomain (`subdom`) or
 alias (`alias`), PHP mode and listed databases. From `DOMAIN_web`: the
 DocumentRoot (a web directory inside `public_html`), extra ServerAliases
 and custom directives (reported, not carried over). Certificates
-(`_ssl_cert/_key/_ca`) are read for names and expiry. Database dumps
+(`_ssl_cert/_key/_ca`; the key may sit in the certificate file) are read
+for names and expiry and given the checks of an uploaded certificate:
+`installable` if they pass, `trusted` if they chain to a public root
+(Virtualmin's default self-signed ones do not). On apply, a chosen one
+is installed as an uploaded certificate after the files (HTTPS on, never
+renewed here); failing, or HTTPS off on the agent, leaves a note and a
+working site rather than undoing the import. The wizard offers it per
+site when installable and ticks it when trusted. Database dumps
 `DOMAIN_mysql_DB` (SQL) and `DOMAIN_postgres_DB` (pg_dump custom format),
 cron from `DOMAIN_cron`, presence of mail and DNS. A server and its
 sub-servers and subdomains become one new account: the system user is the

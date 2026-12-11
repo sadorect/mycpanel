@@ -515,6 +515,7 @@ func main() {
 				}
 				return l[len(l)-1]
 			},
+			HTTPS:  func() bool { return dm.Certs != nil },
 			AsUser: asUser}
 		if im.Incoming == "" {
 			im.Incoming = filepath.Join(im.Dir, "incoming")

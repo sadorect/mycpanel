@@ -23,6 +23,8 @@ type Upload struct {
 	Key   []byte // PKCS#8 PEM
 	Info  Info
 	Notes []string
+	// Trusted: the chain leads to a trusted root (browsers accept it).
+	Trusted bool
 }
 
 // UploadError is a problem with the uploaded files (shown to the user).
@@ -155,7 +157,9 @@ func ParseUpload(certPEM, keyPEM []byte, domain string, now time.Time, roots *x5
 	for _, c := range ordered[1:] {
 		inter.AddCert(c)
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: domain, Intermediates: inter, Roots: roots, CurrentTime: now}); err != nil {
+	_, verr := leaf.Verify(x509.VerifyOptions{DNSName: domain, Intermediates: inter, Roots: roots, CurrentTime: now})
+	up.Trusted = verr == nil
+	if err := verr; err != nil {
 		var ua x509.UnknownAuthorityError
 		if errors.As(err, &ua) {
 			up.Notes = append(up.Notes, "the certificate does not chain to a publicly trusted CA (self-signed, a private CA, or an intermediate certificate is missing): browsers will warn")

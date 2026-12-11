@@ -128,6 +128,15 @@ type fakeSites struct {
 	sites map[string]domains.Record
 	users map[string]bool
 	fail  string
+	https []domains.HTTPSSpec
+}
+
+func (f *fakeSites) SetHTTPS(s domains.HTTPSSpec) (*domains.Result, error) {
+	if _, ok := f.sites[s.Domain]; !ok {
+		return nil, domains.NotFound(s.Domain)
+	}
+	f.https = append(f.https, s)
+	return &domains.Result{Domain: s.Domain, Status: "updated"}, nil
 }
 
 func (f *fakeSites) Create(s domains.CreateSpec) (*domains.Result, error) {
@@ -528,4 +537,124 @@ func TestProposals(t *testing.T) {
 	if got := ProposeDB("abcdefghijklmnop", "x", strings.Repeat("z", 40), none); len(got) > 32 {
 		t.Error(got)
 	}
+}
+
+// issued makes a key and a certificate for name signed by a fresh CA
+// (self-signed when ca is false); it returns the PEMs and the CA's pool.
+func issued(t *testing.T, name string, ca bool) (certPEM, keyPEM, chainPEM string, roots *x509.CertPool) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name, "www." + name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	parent, signer := tpl, k
+	roots = x509.NewCertPool()
+	if ca {
+		ck, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		ctpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"}, IsCA: true, BasicConstraintsValid: true,
+			KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(365 * 24 * time.Hour)}
+		cder, err := x509.CreateCertificate(rand.Reader, ctpl, ctpl, &ck.PublicKey, ck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cc, _ := x509.ParseCertificate(cder)
+		roots.AddCert(cc)
+		parent, signer = cc, ck
+		chainPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cder}))
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, parent, &k.PublicKey, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kd, _ := x509.MarshalPKCS8PrivateKey(k)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd})), chainPEM, roots
+}
+
+func certBackup(certPEM, keyPEM, chainPEM string) []byte {
+	items := []item{
+		{name: "./", dir: true},
+		{name: "./public_html/index.html", body: "hello"},
+		{name: "./.backup/shop.test_virtualmin", body: "id=1\ndom=shop.test\nuser=shop\nhome=/home/shop\nweb=1\nssl=1\n"},
+		{name: "./.backup/shop.test_dir", body: ""},
+		{name: "./.backup/shop.test_ssl_cert", body: certPEM},
+	}
+	if keyPEM != "" {
+		items = append(items, item{name: "./.backup/shop.test_ssl_key", body: keyPEM})
+	}
+	if chainPEM != "" {
+		items = append(items, item{name: "./.backup/shop.test_ssl_ca", body: chainPEM})
+	}
+	return gzipped(tarOf(items))
+}
+
+func TestExistingCertificates(t *testing.T) {
+	defer func(r *x509.CertPool) { certRoots = r }(certRoots)
+
+	t.Run("trusted: installed by default", func(t *testing.T) {
+		e := newEnv(t)
+		e.m.HTTPS = func() bool { return true }
+		c, k, chain, roots := issued(t, "shop.test", true)
+		certRoots = roots
+		meta := e.upload(t, "shop.test.tar.gz", certBackup(c, k, chain))
+		d := dom(meta.Analysis, "shop.test")
+		if d.Cert == nil || !d.Cert.Installable || !d.Cert.Trusted || d.Cert.Issuer != "Test CA" {
+			t.Fatalf("cert %+v", d.Cert)
+		}
+		dry, err := e.m.Apply(ctx, ApplySpec{ID: meta.ID, DryRun: true})
+		if err != nil || !strings.Contains(strings.Join(dry.Steps, "\n"), "install the existing certificate for shop.test, www.shop.test (Test CA") {
+			t.Fatalf("%v %v", dry, err)
+		}
+		res, err := e.m.Apply(ctx, ApplySpec{ID: meta.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(e.sites.https) != 1 {
+			t.Fatalf("https %+v", e.sites.https)
+		}
+		h := e.sites.https[0]
+		if h.Method != domains.MethodUpload || !h.Enable || !h.WWW || !strings.Contains(h.Cert, "BEGIN CERTIFICATE") || strings.Count(h.Cert, "BEGIN CERTIFICATE") != 2 || !strings.Contains(h.Key, "PRIVATE KEY") {
+			t.Errorf("spec %+v", h)
+		}
+		if res.Sites[0].Cert == nil || res.Sites[0].Cert.Issuer != "Test CA" {
+			t.Errorf("result %+v", res.Sites[0])
+		}
+	})
+
+	t.Run("self-signed: only when chosen; key inside the cert file", func(t *testing.T) {
+		e := newEnv(t)
+		e.m.HTTPS = func() bool { return true }
+		c, k, _, _ := issued(t, "shop.test", false)
+		certRoots = x509.NewCertPool()
+		meta := e.upload(t, "shop.test.tar.gz", certBackup(c+k, "", ""))
+		d := dom(meta.Analysis, "shop.test")
+		if d.Cert == nil || !d.Cert.Installable || d.Cert.Trusted {
+			t.Fatalf("cert %+v", d.Cert)
+		}
+		if _, err := e.m.Apply(ctx, ApplySpec{ID: meta.ID, DryRun: true}); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		if _, err := e.m.Apply(ctx, ApplySpec{ID: meta.ID, Domains: []DomainChoice{{Domain: "shop.test", Import: true, Cert: &yes}}}); err != nil {
+			t.Fatal(err)
+		}
+		if len(e.sites.https) != 1 || strings.Contains(e.sites.https[0].Cert, "PRIVATE KEY") {
+			t.Errorf("https %+v", e.sites.https)
+		}
+	})
+
+	t.Run("not installable or HTTPS off: a note", func(t *testing.T) {
+		e := newEnv(t)
+		c, _, _, _ := issued(t, "shop.test", false)
+		meta := e.upload(t, "shop.test.tar.gz", certBackup(c, "", ""))
+		if d := dom(meta.Analysis, "shop.test"); d.Cert == nil || d.Cert.Installable || !strings.Contains(d.Cert.Problem, "no private key") {
+			t.Fatalf("cert %+v", d.Cert)
+		}
+		e2 := newEnv(t)
+		c, k, chain, roots := issued(t, "shop.test", true)
+		certRoots = roots
+		meta = e2.upload(t, "shop.test.tar.gz", certBackup(c, k, chain))
+		res, err := e2.m.Apply(ctx, ApplySpec{ID: meta.ID})
+		if err != nil || len(e2.sites.https) != 0 || !strings.Contains(strings.Join(res.Notes, " "), "HTTPS is not configured") {
+			t.Errorf("%+v %v %v", res, err, e2.sites.https)
+		}
+	})
 }

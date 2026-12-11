@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
@@ -30,6 +31,7 @@ type Sites interface {
 	Delete(domains.DeleteSpec) (*domains.Result, error)
 	Get(string) (*domains.Record, error)
 	SiteDir(domains.Record) string
+	SetHTTPS(domains.HTTPSSpec) (*domains.Result, error)
 }
 
 type DBs interface {
@@ -53,7 +55,9 @@ type Manager struct {
 	UserTaken func(string) bool
 	DBTaken   func(engine, name string) bool
 	// PHP is the version new PHP sites get ("" = none installed).
-	PHP    func() string
+	PHP func() string
+	// HTTPS: certificates can be installed (nil or false: HTTPS is off).
+	HTTPS  func() bool
 	AsUser func(user string, argv []string) []string
 	Now    func() time.Time
 
@@ -296,6 +300,8 @@ type DomainChoice struct {
 	Import bool    `json:"import"`
 	PHP    *string `json:"php,omitempty"` // nil: newest if the site had PHP
 	WebDir *string `json:"web_dir,omitempty"`
+	// Cert: install the site's existing certificate (nil: if browsers trust it).
+	Cert *bool `json:"cert,omitempty"`
 }
 
 type SiteResult struct {
@@ -303,6 +309,14 @@ type SiteResult struct {
 	User   string `json:"user"`
 	PHP    string `json:"php"`
 	WebDir string `json:"web_dir"`
+	// Cert is the existing certificate when it was installed.
+	Cert *CertResult `json:"cert,omitempty"`
+}
+
+type CertResult struct {
+	Names    []string  `json:"names"`
+	NotAfter time.Time `json:"not_after"`
+	Issuer   string    `json:"issuer"`
 }
 
 type DBResult struct {
@@ -333,6 +347,7 @@ type plannedSite struct {
 	php    string
 	webDir string
 	dbs    []Database
+	cert   bool // install the existing certificate
 }
 
 func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
@@ -383,6 +398,12 @@ func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
 			if err := domains.ValidateWebDir(ps.webDir); err != nil {
 				return nil, err
 			}
+			if c := d.Cert; c != nil && c.Installable {
+				ps.cert = c.Trusted
+				if ch, ok := choices[name]; ok && ch.Cert != nil {
+					ps.cert = *ch.Cert
+				}
+			}
 			for _, db := range d.Databases {
 				if user != acc.User {
 					db.Name = ProposeDB(user, d.VirtualminUser, db.Source, func(n string) bool { return m.DBTaken != nil && m.DBTaken(db.Engine, n) })
@@ -402,7 +423,7 @@ func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
 	return out, nil
 }
 
-func describe(p []plannedSite, dbsOn, cronOn bool) []string {
+func describe(p []plannedSite, dbsOn, cronOn, httpsOn bool) []string {
 	var steps []string
 	created := map[string]bool{}
 	for _, s := range p {
@@ -427,6 +448,14 @@ func describe(p []plannedSite, dbsOn, cronOn bool) []string {
 		}
 		if s.d.unit != "" || s.d.Files > 0 {
 			steps = append(steps, fmt.Sprintf("copy %s's files (%d files) as %s, pointing wp-config.php/.env at the new databases", s.d.Domain, s.d.Files, s.user))
+		}
+		if s.cert {
+			c := s.d.Cert
+			if httpsOn {
+				steps = append(steps, fmt.Sprintf("install the existing certificate for %s (%s, expires %s) and switch %s to HTTPS", strings.Join(c.Names, ", "), c.Issuer, c.NotAfter.UTC().Format("2006-01-02"), s.d.Domain))
+			} else {
+				steps = append(steps, fmt.Sprintf("not install the existing certificate of %s: HTTPS is not configured on this server (agent without --acme-email)", s.d.Domain))
+			}
 		}
 		if cronOn && len(s.d.Cron) > 0 {
 			steps = append(steps, fmt.Sprintf("add %d cron job(s) for %s, disabled until you enable them", len(s.d.Cron), s.user))
@@ -458,7 +487,7 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{Status: "planned", Steps: describe(plan, m.DBs != nil, m.Cron != nil), Sites: []SiteResult{}, Databases: []DBResult{}}
+	res := &Result{Status: "planned", Steps: describe(plan, m.DBs != nil, m.Cron != nil, m.httpsOn()), Sites: []SiteResult{}, Databases: []DBResult{}}
 	if spec.DryRun {
 		return res, nil
 	}
@@ -571,6 +600,34 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) (*Result, error) {
 	}
 	res.Files, res.Rewritten, res.Skipped = n, rewritten, skipped
 
+	// 4b. existing certificates, installed like uploads. A certificate that
+	// does not go in leaves a working HTTP site, so it is a note, not a
+	// failure; deleting the site (rollback) removes it.
+	for i, p := range plan {
+		if !p.cert {
+			continue
+		}
+		if !m.httpsOn() {
+			res.Notes = append(res.Notes, p.d.Domain+": the existing certificate was not installed because HTTPS is not configured on this server")
+			continue
+		}
+		certPEM, keyPEM := certUpload(p.d.settings)
+		hr, err := m.Sites.SetHTTPS(domains.HTTPSSpec{Domain: p.d.Domain, Enable: true, Method: domains.MethodUpload, Cert: certPEM, Key: keyPEM,
+			WWW: certCovers(p.d.Cert.Names, "www."+p.d.Domain)})
+		if err != nil {
+			res.Notes = append(res.Notes, p.d.Domain+": the existing certificate was not installed ("+err.Error()+"); enable HTTPS on the domains page")
+			continue
+		}
+		for _, n := range hr.Notes {
+			res.Notes = append(res.Notes, p.d.Domain+": "+n)
+		}
+		for j := range res.Sites {
+			if res.Sites[j].Domain == plan[i].d.Domain {
+				res.Sites[j].Cert = &CertResult{Names: p.d.Cert.Names, NotAfter: p.d.Cert.NotAfter, Issuer: p.d.Cert.Issuer}
+			}
+		}
+	}
+
 	// 5. cron jobs, disabled: the old server may still be running them
 	if m.Cron != nil {
 		byUser := map[string][]cron.Job{}
@@ -620,6 +677,10 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) (*Result, error) {
 	meta.Status, meta.Result = "applied", res
 	return res, m.save(meta)
 }
+
+func (m *Manager) httpsOn() bool { return m.HTTPS != nil && m.HTTPS() }
+
+func certCovers(names []string, host string) bool { return certs.Covers(names, host) }
 
 func prefixNotes(d Domain) []string {
 	var out []string

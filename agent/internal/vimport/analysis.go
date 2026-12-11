@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 )
 
@@ -27,6 +28,13 @@ type Cert struct {
 	HasKey   bool      `json:"has_key"`
 	HasChain bool      `json:"has_chain"`
 	Expired  bool      `json:"expired"`
+	// Installable: it passes the checks of an uploaded certificate, so the
+	// import can install it (Problem says why not). Trusted: browsers
+	// accept it (Virtualmin's default self-signed certificates are not).
+	Installable bool   `json:"installable"`
+	Trusted     bool   `json:"trusted"`
+	Problem     string `json:"problem,omitempty"`
+	Issuer      string `json:"issuer,omitempty"`
 }
 
 type Job struct {
@@ -156,6 +164,49 @@ func parseCert(certPEM, key, chain string) *Cert {
 		break
 	}
 	return c
+}
+
+// certRoots are the roots an existing certificate must chain to for it to
+// count as trusted (nil: the system's). Tests replace it.
+var certRoots *x509.CertPool
+
+// pemBlocks returns the PEM blocks of s whose type contains want, re-encoded.
+func pemBlocks(s, want string) string {
+	var out []byte
+	rest := []byte(s)
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			return string(out)
+		}
+		if strings.Contains(b.Type, want) {
+			out = append(out, pem.EncodeToMemory(b)...)
+		}
+	}
+}
+
+// certUpload is a site's existing certificate in the form an upload takes:
+// the certificate and its chain, and the key (Virtualmin may keep the key
+// in the certificate file).
+func certUpload(st map[string]string) (certPEM, keyPEM string) {
+	certPEM = pemBlocks(st["__ssl_cert"], "CERTIFICATE") + pemBlocks(st["__ssl_ca"], "CERTIFICATE")
+	keyPEM = pemBlocks(st["__ssl_key"], "PRIVATE KEY")
+	if keyPEM == "" {
+		keyPEM = pemBlocks(st["__ssl_cert"], "PRIVATE KEY")
+	}
+	return certPEM, keyPEM
+}
+
+// checkCert applies the checks of an uploaded certificate to c.
+func checkCert(c *Cert, domain string, st map[string]string, now time.Time) {
+	certPEM, keyPEM := certUpload(st)
+	up, err := certs.ParseUpload([]byte(certPEM), []byte(keyPEM), domain, now, certRoots)
+	if err != nil {
+		c.Problem = err.Error()
+		return
+	}
+	c.Installable, c.Trusted, c.Issuer = true, up.Trusted, up.Info.Issuer
 }
 
 func parseCron(s string) []Job {
@@ -352,7 +403,15 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 		}
 		if c := st["__ssl_cert"]; c != "" {
 			d.Cert = parseCert(c, st["__ssl_key"], st["__ssl_ca"])
-			d.Notes = append(d.Notes, "has an SSL certificate: enable HTTPS (Let's Encrypt) after the import; installing the existing certificate comes with roadmap step 14")
+			checkCert(d.Cert, name, st, time.Now())
+			switch {
+			case !d.Cert.Installable:
+				d.Notes = append(d.Notes, "its SSL certificate cannot be used here ("+d.Cert.Problem+"): enable HTTPS (Let's Encrypt) after the import")
+			case !d.Cert.Trusted:
+				d.Notes = append(d.Notes, "its SSL certificate is not trusted by browsers (self-signed or a private CA): it is installed only if you tick it; Let's Encrypt is the better choice once DNS points here")
+			default:
+				d.Notes = append(d.Notes, "its SSL certificate is installed with the site unless you untick it (as an uploaded certificate: not renewed here, so switch to Let's Encrypt once DNS points here)")
+			}
 		}
 		if d.Mail {
 			d.Notes = append(d.Notes, "has mail: mailboxes are imported with mail support (roadmap step 13)")
