@@ -26,10 +26,14 @@ Light, dark or the system's setting.
 
 ## Deleting your account
 
-Deleting your account (it asks for your password) cannot be undone. Your
-sites, databases and mail are not deleted with it: they keep running
-without an owner until an administrator deals with them. Ask your
-administrator before deleting an account that still has sites.
+Your account can only be deleted once nothing of yours is left on the
+server: no sites (with their mail, DNS zones, apps and backups), no
+databases and no system accounts kept with their files. Until then,
+Settings lists what is left; ask your administrator to remove it.
+
+Deleting the account (it asks for your password) also removes your
+passkeys, two-factor settings, API tokens and sessions. It cannot be
+undone. The audit log keeps its record of what you did.
 
 ## Audit log
 

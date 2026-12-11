@@ -368,6 +368,18 @@ class AgentClient
         return $this->post('/v1/databases/query', ['engine' => $engine, 'name' => $name, 'sql' => $sql, 'max_rows' => $maxRows], 90);
     }
 
+    /** @return array{accounts: list<array{user: string, home: string, since: string}>} system users kept after their last site */
+    public function keptAccounts(): array
+    {
+        return $this->get('/v1/accounts/kept');
+    }
+
+    /** Deletes a kept system user and its home directory (irreversible). */
+    public function deleteKeptAccount(string $user, bool $dryRun = false): array
+    {
+        return $this->post('/v1/accounts/delete', ['user' => $user, 'dry_run' => $dryRun], 300);
+    }
+
     public function deleteDatabase(string $engine, string $name, bool $dryRun = false): array
     {
         return $this->post('/v1/databases/delete', ['engine' => $engine, 'name' => $name, 'dry_run' => $dryRun], $dryRun ? 120 : 1900);

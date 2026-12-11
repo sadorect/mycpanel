@@ -571,16 +571,25 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 	// site that reuses it inherits that: otherwise deleting the sites in the
 	// "wrong" order would leave a mycpanel-made account behind forever.
 	userIsOurs := createUser
+	var kept *KeptAccount
 	if userExists {
 		other, err := m.otherSiteOf(spec.User, spec.Domain)
 		if err != nil {
 			return nil, err
 		}
 		if other == nil {
-			return nil, conflict(fmt.Sprintf("system user %q already exists and is not managed by mycpanel", spec.User))
+			if kept, err = m.loadKept(spec.User); err != nil {
+				return nil, err
+			}
+			if kept == nil {
+				return nil, conflict(fmt.Sprintf("system user %q already exists and is not managed by mycpanel", spec.User))
+			}
+			userIsOurs = true
+			res.Notes = append(res.Notes, fmt.Sprintf("reusing system user %q (kept since its last site was deleted)", spec.User))
+		} else {
+			userIsOurs = other.CreatedUser
+			res.Notes = append(res.Notes, fmt.Sprintf("reusing system user %q (already owns %s)", spec.User, other.Domain))
 		}
-		userIsOurs = other.CreatedUser
-		res.Notes = append(res.Notes, fmt.Sprintf("reusing system user %q (already owns %s)", spec.User, other.Domain))
 	}
 
 	rec := Record{Domain: spec.Domain, User: spec.User, CreatedUser: userIsOurs, WebServer: m.Web.Kind, DocRoot: docRoot,
@@ -610,6 +619,17 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 				},
 			})
 		}
+	}
+	if kept != nil {
+		k := *kept
+		steps = append(steps, mutate.Step{
+			Desc: "the kept account " + spec.User + " has a site again",
+			Do:   func() error { return removeIfExists(m.keptPath(spec.User)) },
+			Undo: func() error {
+				b, _ := json.MarshalIndent(k, "", "  ")
+				return writeAtomic(m.keptPath(spec.User), b, 0o600)
+			},
+		})
 	}
 	idxName, idxBody := placeholder(spec.Domain, spec.PHP)
 	steps = append(steps,
@@ -945,6 +965,7 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 		})
 	}
 
+	removing := false
 	if spec.RemoveUser {
 		switch {
 		case !rec.CreatedUser:
@@ -953,6 +974,7 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 			res.Notes = append(res.Notes, fmt.Sprintf("system user %q is still used by %s; kept", rec.User, other.Domain))
 		case m.usedElsewhere(rec.User, res):
 		default:
+			removing = true
 			// Irreversible, so it runs last, after everything else has succeeded.
 			steps = append(steps, mutate.Step{
 				Desc: fmt.Sprintf("delete system user %s and its home directory (irreversible)", rec.User),
@@ -972,6 +994,10 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 				},
 			})
 		}
+	}
+	if other == nil && rec.CreatedUser && !removing {
+		steps = append(steps, m.keepStep(rec.User))
+		res.Notes = append(res.Notes, fmt.Sprintf("system user %q has no site now; it is kept and can be deleted later", rec.User))
 	}
 	if !spec.RemoveUser || len(res.Notes) > 0 {
 		res.Notes = append(res.Notes, "site files kept in "+siteDir)

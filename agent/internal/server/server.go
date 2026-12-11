@@ -452,6 +452,25 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.Domains.Delete(spec)
 		return spec, res, err
 	}))
+	// system users whose last site was deleted without them
+	mux.HandleFunc("/v1/accounts/kept", s.op("accounts.kept", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if s.Domains == nil {
+			return nil, nil, errNotConfigured
+		}
+		accs, err := s.Domains.KeptAccounts()
+		return nil, map[string]any{"accounts": accs}, err
+	}))
+	mux.HandleFunc("/v1/accounts/delete", s.opFor(http.MethodPost, "accounts.delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.DeleteAccountSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Domains == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Domains.DeleteAccount(spec)
+		return spec, res, err
+	}))
 	s.backupRoutes(mux)
 	s.fileRoutes(mux)
 	s.importRoutes(mux)

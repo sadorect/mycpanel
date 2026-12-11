@@ -5,11 +5,13 @@ use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Jobs\CreateDomain;
 use App\Jobs\DeleteDomain;
+use App\Jobs\DeleteKeptAccount;
 use App\Jobs\UpdateAliases;
 use App\Jobs\UpdateDomain;
 use App\Jobs\ConfigureHttps;
 use App\Services\CertificateSync;
 use App\Models\Domain;
+use App\Models\KeptAccount;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
@@ -193,7 +195,8 @@ new #[Title('Domains')] class extends Component {
             'ownerId' => ['required', 'integer', Rule::exists('users', 'id')],
             'systemUser' => ['required', 'string', 'regex:'.self::USER_RE, function ($attr, $value, $fail) {
                 // One system account must never hold two panel users' files.
-                $taken = Domain::where('system_user', $value)->where('owner_id', '!=', (int) $this->ownerId)->exists();
+                $taken = Domain::where('system_user', $value)->where('owner_id', '!=', (int) $this->ownerId)->exists()
+                    || KeptAccount::where('system_user', $value)->where('owner_id', '!=', (int) $this->ownerId)->exists();
                 if ($taken) {
                     $fail(__('This system user already belongs to another owner.'));
                 }
@@ -606,6 +609,38 @@ new #[Title('Domains')] class extends Component {
         Flux::toast(variant: 'success', text: __('Deleting :domain…', ['domain' => $domain->domain]));
     }
 
+    public ?int $keptId = null;
+
+    public string $keptConfirm = '';
+
+    public function confirmDeleteKept(int $id): void
+    {
+        $this->authorizeAdmin();
+        $this->keptId = KeptAccount::findOrFail($id)->id;
+        $this->keptConfirm = '';
+        $this->resetErrorBag('keptConfirm');
+        Flux::modal('delete-kept')->show();
+    }
+
+    public function deleteKept(): void
+    {
+        $this->authorizeAdmin();
+        $kept = KeptAccount::findOrFail($this->keptId);
+        abort_unless($kept->status === 'kept', 422);
+        $this->resetErrorBag('keptConfirm');
+        if ($this->keptConfirm !== $kept->system_user) {
+            $this->addError('keptConfirm', __('Type the account name exactly to confirm.'));
+
+            return;
+        }
+        $kept->forceFill(['status' => 'deleting', 'last_error' => null])->save();
+        AuditLogger::record('account.delete_requested', $kept->owner, ['system_user' => $kept->system_user]);
+        DeleteKeptAccount::dispatch($kept->id, Auth::id());
+        $this->reset('keptId', 'keptConfirm');
+        Flux::modal('delete-kept')->close();
+        Flux::toast(variant: 'success', text: __('Deleting :user…', ['user' => $kept->system_user]));
+    }
+
     private function authorizeAdmin(): void
     {
         abort_unless(Auth::user()?->isAdmin(), 403);
@@ -615,11 +650,14 @@ new #[Title('Domains')] class extends Component {
     {
         $this->authorizeAdmin();
         $domains = Domain::with('owner')->orderBy('domain')->paginate(20);
+        $kept = KeptAccount::with('owner')->orderBy('system_user')->get();
 
         return [
+            'kept' => $kept,
+            'keptDeleting' => $this->keptId ? KeptAccount::find($this->keptId) : null,
             'domains' => $domains,
             'owners' => User::orderBy('name')->get(['id', 'name', 'email']),
-            'busy' => $domains->getCollection()->contains(fn ($d) => $d->status->isBusy()),
+            'busy' => $domains->getCollection()->contains(fn ($d) => $d->status->isBusy()) || $kept->contains('status', 'deleting'),
             'deleting' => $this->deletingId ? Domain::find($this->deletingId) : null,
             'editing' => $this->editingId ? Domain::find($this->editingId) : null,
             'httpsDomain' => $this->httpsId ? Domain::find($this->httpsId) : null,
@@ -750,6 +788,54 @@ new #[Title('Domains')] class extends Component {
             @endforelse
         </flux:table.rows>
     </flux:table>
+
+    @if ($kept->isNotEmpty())
+        <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="kept-accounts">
+            <flux:heading size="lg">{{ __('System accounts without sites') }}</flux:heading>
+            <flux:text class="mb-3">{{ __('Their last site was deleted, but the account and its files were kept. They still belong to their owner, who cannot be deleted until they are gone. Create a site for the same owner with this system user to use one again.') }}</flux:text>
+            <flux:table>
+                <flux:table.columns>
+                    <flux:table.column>{{ __('System user') }}</flux:table.column>
+                    <flux:table.column>{{ __('Owner') }}</flux:table.column>
+                    <flux:table.column>{{ __('Kept since') }}</flux:table.column>
+                    <flux:table.column></flux:table.column>
+                </flux:table.columns>
+                <flux:table.rows>
+                    @foreach ($kept as $k)
+                        <flux:table.row :key="'kept-'.$k->id">
+                            <flux:table.cell class="font-mono">{{ $k->system_user }}</flux:table.cell>
+                            <flux:table.cell>{{ $k->owner?->name }}</flux:table.cell>
+                            <flux:table.cell>{{ $k->created_at->toDateString() }}</flux:table.cell>
+                            <flux:table.cell class="text-right">
+                                @if ($k->status === 'deleting')
+                                    <flux:badge color="amber">{{ __('deleting') }}</flux:badge>
+                                @else
+                                    @if ($k->last_error)
+                                        <flux:text size="sm" class="mb-1 text-red-600">{{ $k->last_error }}</flux:text>
+                                    @endif
+                                    <flux:button size="sm" variant="danger" wire:click="confirmDeleteKept({{ $k->id }})">{{ __('Delete with its files') }}</flux:button>
+                                @endif
+                            </flux:table.cell>
+                        </flux:table.row>
+                    @endforeach
+                </flux:table.rows>
+            </flux:table>
+        </div>
+    @endif
+
+    <flux:modal name="delete-kept" class="max-w-xl">
+        @if ($keptDeleting)
+            <form wire:submit="deleteKept" class="space-y-4">
+                <flux:heading size="lg">{{ __('Delete system user :user?', ['user' => $keptDeleting->system_user]) }}</flux:heading>
+                <flux:callout variant="danger" icon="exclamation-triangle">{{ __('The account, its home directory with all files, its cron jobs and SFTP keys are deleted. This cannot be undone.') }}</flux:callout>
+                <flux:input wire:model="keptConfirm" :label="__('Type :user to confirm', ['user' => $keptDeleting->system_user])" autocomplete="off" />
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                    <flux:button type="submit" variant="danger">{{ __('Delete') }}</flux:button>
+                </div>
+            </form>
+        @endif
+    </flux:modal>
 
     <flux:modal name="edit-domain" class="max-w-2xl">
         @if ($editing)

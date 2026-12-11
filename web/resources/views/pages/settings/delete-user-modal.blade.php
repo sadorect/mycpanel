@@ -2,6 +2,7 @@
 
 use App\Audit\AuditLogger;
 use App\Concerns\PasswordValidationRules;
+use App\Hosting\AccountDeletion;
 use App\Livewire\Actions\Logout;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
@@ -20,9 +21,17 @@ new class extends Component {
             'password' => $this->currentPasswordRules(),
         ]);
 
-        // Logout happens before delete, so attribute the deletion to the user explicitly.
         $user = Auth::user();
-        AuditLogger::actingAs($user, fn () => tap($user, $logout(...))->delete());
+        // nothing may be left on the server without an owner
+        if ($blockers = AccountDeletion::blockers($user)) {
+            $this->addError('password', __('You still have :what. Ask an administrator to remove them first.', ['what' => implode(', ', $blockers)]));
+
+            return;
+        }
+        // Log out first: logging out saves the user's remember token, which
+        // would write a deleted user back. The deletion is attributed to them.
+        $logout();
+        AuditLogger::actingAs($user, fn () => AccountDeletion::delete($user));
 
         $this->redirect('/', navigate: true);
     }
@@ -34,7 +43,7 @@ new class extends Component {
             <flux:heading size="lg">{{ __('Are you sure you want to delete your account?') }}</flux:heading>
 
             <flux:subheading>
-                {{ __('Once your account is deleted, all of its resources and data will be permanently deleted. Please enter your password to confirm you would like to permanently delete your account.') }}
+                {{ __('Your account, its passkeys, two-factor settings and API tokens are deleted permanently. Enter your password to confirm.') }}
             </flux:subheading>
         </div>
 

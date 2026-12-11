@@ -47,6 +47,25 @@ For domains whose DNS is elsewhere, certificates by DNS can use a stored
 Cloudflare or Route 53 account, or a CNAME from `_acme-challenge` into a
 zone hosted here.
 
+## System accounts without sites
+
+When a site is deleted without its system user, and it was that
+account's last site, the account and its files stay on the server. They
+are listed under **System accounts without sites** on the Domains page and
+still belong to their owner:
+
+- create a site for the same owner with that system user to use it again;
+- or **Delete with its files**: the account, its home directory, cron
+  jobs and SFTP keys are removed (type the name to confirm; it cannot be
+  undone). Databases of the account must be deleted first.
+
+## Deleting a customer
+
+Customers delete their own panel account under **Settings**, and only
+once they own nothing on the server: no sites, databases or kept system
+accounts. Delete those first (sites with **Delete** on this page,
+databases on **Databases**, kept accounts as above).
+
 ## Databases
 
 **Databases** creates MySQL/MariaDB or PostgreSQL databases for a

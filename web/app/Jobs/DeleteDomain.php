@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Models\Domain;
+use App\Models\KeptAccount;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
@@ -54,6 +55,26 @@ class DeleteDomain implements ShouldBeUnique, ShouldQueue
             'domain' => $domain->domain, 'system_user' => $domain->system_user, 'remove_user' => $this->removeUser, 'notes' => $notes,
         ], actor: $this->actor());
         $domain->delete();
+        $this->rememberKeptAccount($agent, $domain);
+    }
+
+    /** The account's last site went without the account: it stays the owner's until it is deleted too. */
+    private function rememberKeptAccount(AgentClient $agent, Domain $domain): void
+    {
+        if ($this->removeUser || $domain->owner_id === null
+            || Domain::where('system_user', $domain->system_user)->where('status', '!=', DomainStatus::Failed)->exists()) {
+            return;
+        }
+        try {
+            $kept = array_column($agent->keptAccounts()['accounts'] ?? [], 'user');
+        } catch (AgentException $e) {
+            report($e);
+            // safer to remember one too many: it only blocks deleting the owner
+            $kept = [$domain->system_user];
+        }
+        if (in_array($domain->system_user, $kept, true)) {
+            KeptAccount::firstOrCreate(['system_user' => $domain->system_user], ['owner_id' => $domain->owner_id]);
+        }
     }
 
     public function failed(Throwable $e): void

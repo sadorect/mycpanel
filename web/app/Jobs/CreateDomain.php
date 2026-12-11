@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Models\Domain;
+use App\Models\KeptAccount;
 use App\Models\User;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
@@ -51,6 +52,8 @@ class CreateDomain implements ShouldBeUnique, ShouldQueue
         }
 
         $domain->forceFill(['status' => DomainStatus::Active, 'last_error' => null])->save();
+        // a kept account that has a site again is an ordinary account
+        KeptAccount::where('system_user', $domain->system_user)->delete();
         // a new account gets the resource limits of the owner's plan
         if ($domain->owner?->plan?->limits) {
             ApplyPlanLimits::dispatch($domain->owner_id);

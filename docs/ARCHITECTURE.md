@@ -95,6 +95,8 @@ manager were ported (removed in step 22; it is in git history, and
 | `GET /v1/sites/logs` | the last lines of a site's access, error, PHP error or slow log, optionally filtered |
 | `GET /v1/sites/stats` | a site's visitor statistics per day for up to 90 days, from its access logs |
 | `POST /v1/wordpress/install` | installs the current WordPress into an empty PHP site with a given database; returns the admin password once |
+| `GET /v1/accounts/kept` | system users mycpanel created whose last site was deleted without them (still on the server, no site) |
+| `POST /v1/accounts/delete` | deletes such a kept account and its home (irreversible); refused for any other account, or while something (a database) still uses it |
 | `POST /v1/databases/query` | runs SQL in a database as a temporary login with the database's own rights (the database web UI) |
 | `GET /v1/update` | installed and latest version, settings, the last update (`--updates`) |
 | `POST /v1/update/check` · `/v1/update/settings` · `/v1/update/apply` | look for releases now; automatic updates and channel; download, check and install a release |
@@ -1299,6 +1301,25 @@ TOKEN`, and is limited to 120 requests a minute per token.
   nothing. Plan limits apply as in the panel.
 - Audit entries of API changes carry `via: api token "NAME"`; creating and
   revoking tokens is audited.
+
+### Kept accounts and deleting panel accounts
+
+Deleting a site without its system user used to leave an account nobody
+managed when it was the account's last site: the agent forgot it with the
+site's record and refused to give it a new site. Now the agent remembers
+it (`state/domains/kept-accounts/USER.json`), lists it
+(`GET /v1/accounts/kept`), lets a new site reuse it, and deletes it on
+request (`POST /v1/accounts/delete`: cron jobs, SFTP keys and limits go
+through the usual removal hooks, then `userdel --remove`). Only accounts it
+recorded this way can be deleted through that call.
+
+The panel keeps the owner of each kept account (`kept_accounts`, a foreign
+key that refuses deleting the owner) and lists them on the Domains page
+with **Delete with its files**. A customer deletes their own panel account
+only when they own nothing on the server (`App\Hosting\AccountDeletion`):
+no sites (other than failed ones, which left nothing), databases or kept
+accounts. Deleting it also removes failed site entries, API tokens and
+sessions; passkeys go by their foreign key.
 
 ### Self-update (step 25)
 
