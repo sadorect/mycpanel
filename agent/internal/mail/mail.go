@@ -87,6 +87,14 @@ type Manager struct {
 	// (socketmap:unix:mycpanel-srs, inside Postfix's queue directory), the
 	// user it runs as and its chroot ("" for neither).
 	PostSRSd, SRSDir, SRSUnit, SRSSocket, SRSMap, SRSUser, SRSChroot string
+	// Webmail: Roundcube's code (/usr/share/roundcube), its web root
+	// (/var/lib/roundcube/public_html) and the package's configuration
+	// directory (/etc/roundcube); ours (/etc/mycpanel/roundcube) and its
+	// state (/var/lib/mycpanel/roundcube); the PHP CLI for its initdb; the
+	// web server and PHP-FPM it is served by.
+	Roundcube, RoundcubeWeb, RoundcubeConfDir, WebmailDir, WebmailState string
+	WebmailPHP                                                          []string
+	WebmailHost                                                         func() (*WebHost, error)
 	// MinUID: mail sent on this server by a lower user id is not counted
 	// against an account's sending limit (system users; default 1000).
 	MinUID int
@@ -96,13 +104,14 @@ type Manager struct {
 
 // Setup is the server-wide mail configuration.
 type Setup struct {
-	Enabled     bool         `json:"enabled"`
-	Hostname    string       `json:"hostname"`    // the name clients and other servers connect to
-	CertDomain  string       `json:"cert_domain"` // the site whose certificate covers Hostname ("" = self-signed)
-	SizeLimitMB int          `json:"size_limit_mb"`
-	Spam        SpamSettings `json:"spam"`
-	SRS         bool         `json:"srs"`
-	Limits      Limits       `json:"limits"`
+	Enabled     bool            `json:"enabled"`
+	Hostname    string          `json:"hostname"`    // the name clients and other servers connect to
+	CertDomain  string          `json:"cert_domain"` // the site whose certificate covers Hostname ("" = self-signed)
+	SizeLimitMB int             `json:"size_limit_mb"`
+	Spam        SpamSettings    `json:"spam"`
+	SRS         bool            `json:"srs"`
+	Limits      Limits          `json:"limits"`
+	Webmail     WebmailSettings `json:"webmail"`
 	// the host key (mail sent on this server from ACCOUNT@HOSTNAME)
 	HostSelector   string `json:"host_selector,omitempty"`
 	HostDKIMPublic string `json:"host_dkim_public,omitempty"`
@@ -158,8 +167,10 @@ type SetupSpec struct {
 	// Spam: nil keeps the current spam filtering settings.
 	Spam *SpamSettings `json:"spam,omitempty"`
 	// SRS: rewrite the sender of forwarded mail (nil keeps the setting)
-	SRS    *bool `json:"srs,omitempty"`
-	DryRun bool  `json:"dry_run"`
+	SRS *bool `json:"srs,omitempty"`
+	// Webmail: nil keeps the setting
+	Webmail *WebmailSettings `json:"webmail,omitempty"`
+	DryRun  bool             `json:"dry_run"`
 }
 
 type DomainSpec struct {
@@ -1145,6 +1156,10 @@ type Overview struct {
 	// server), published automatically when HostZone is hosted here.
 	HostRecords []dns.Record `json:"host_records"`
 	HostZone    string       `json:"host_zone,omitempty"`
+	// Webmail: whether Roundcube can be offered, and where it is
+	WebmailAvailable bool   `json:"webmail_available"`
+	WebmailProblem   string `json:"webmail_problem,omitempty"`
+	WebmailURL       string `json:"webmail_url,omitempty"`
 }
 
 func (m *Manager) Overview() (*Overview, error) {
@@ -1166,6 +1181,12 @@ func (m *Manager) Overview() (*Overview, error) {
 	} else {
 		o.SpamAvailable = true
 	}
+	if err := m.webmailAvailable(); err != nil {
+		o.WebmailProblem = err.Error()
+	} else {
+		o.WebmailAvailable = true
+	}
+	o.WebmailURL = WebmailURL(s)
 	o.HostRecords = []dns.Record{}
 	if s.Enabled && hostSigned(s, ds) {
 		o.HostRecords, o.HostZone = hr, m.hostZone(s.Hostname)
@@ -1188,6 +1209,7 @@ type DomainView struct {
 	Hostname    string       `json:"hostname"`    // what mail clients use: mail.DOMAIN when a certificate covers it
 	ServerHost  string       `json:"server_host"` // the server's mail host name (MX)
 	SizeLimitMB int          `json:"size_limit_mb"`
+	WebmailURL  string       `json:"webmail_url,omitempty"`
 }
 
 // View returns a mail domain with mailbox usage and the DNS records it needs.
@@ -1204,7 +1226,7 @@ func (m *Manager) View(domain string) (*DomainView, error) {
 	}
 	s := m.setup()
 	v := &DomainView{Domain: d.Domain, User: d.User, Selector: d.Selector, Aliases: d.Aliases, Records: m.records(d, true),
-		Hostname: m.ClientHost(s, d.Domain), ServerHost: s.Hostname, SizeLimitMB: s.SizeLimitMB, Mailboxes: []Mailbox{}}
+		Hostname: m.ClientHost(s, d.Domain), ServerHost: s.Hostname, SizeLimitMB: s.SizeLimitMB, Mailboxes: []Mailbox{}, WebmailURL: WebmailURL(s)}
 	v.ZoneHosted = m.ZoneHosted != nil && m.ZoneHosted(domain)
 	for _, b := range d.Mailboxes {
 		b.Hash = ""

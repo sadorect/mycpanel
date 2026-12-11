@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"hash/crc32"
 	"log"
 	"os"
@@ -11,8 +13,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/dns"
+	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/mail"
 	"github.com/sadorect/mycpanel/agent/internal/server"
@@ -119,6 +123,8 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 	doveadm := []string{"doveadm"}
 	rspamd, sievePlugin, sievec := "/etc/rspamd", "/usr/lib/dovecot/modules/lib90_sieve_plugin.so", []string{"sievec"}
 	postsrsd := "/usr/sbin/postsrsd"
+	roundcube, roundcubeWeb, roundcubeConf := "/usr/share/roundcube", "/var/lib/roundcube/public_html", "/etc/roundcube"
+	webmailState := "/var/lib/mycpanel/roundcube"
 	var redisPing func() error
 	if sandbox != "" {
 		root := sandboxRoot(sandbox)
@@ -127,6 +133,8 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		rspamd, sievePlugin, sievec = filepath.Join(root, "etc/rspamd"), filepath.Join(root, "usr/lib/dovecot/modules/lib90_sieve_plugin.so"), nil
 		redisPing = func() error { return nil }
 		postsrsd = filepath.Join(root, "usr/sbin/postsrsd")
+		roundcube, roundcubeWeb, roundcubeConf = filepath.Join(root, "usr/share/roundcube"), filepath.Join(root, "var/lib/roundcube/public_html"), filepath.Join(root, "etc/roundcube")
+		webmailState = filepath.Join(root, "var/lib/mycpanel/roundcube")
 		uid = func(name string) (int, int, error) {
 			n := 20000 + int(crc32.ChecksumIEEE([]byte(name))%10000)
 			return n, n, nil
@@ -134,7 +142,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		// stand-ins for the files setup checks for
 		opendkim = filepath.Join(root, "usr/sbin/opendkim")
 		snakeCert, snakeKey = filepath.Join(root, "etc/ssl/snakeoil.pem"), filepath.Join(root, "etc/ssl/snakeoil.key")
-		for _, f := range []string{opendkim, snakeCert, snakeKey, filepath.Join(rspamd, "rspamd.conf"), sievePlugin, postsrsd} {
+		for _, f := range []string{opendkim, snakeCert, snakeKey, filepath.Join(rspamd, "rspamd.conf"), sievePlugin, postsrsd, filepath.Join(roundcube, "index.php")} {
 			os.MkdirAll(filepath.Dir(f), 0o755)
 			if _, err := os.Stat(f); err != nil {
 				os.WriteFile(f, []byte("sandbox stand-in\n"), 0o755)
@@ -166,6 +174,8 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		// postsrsd's own socket inside Postfix's queue directory (cleanup may be chrooted there)
 		PostSRSd: postsrsd, SRSDir: filepath.Join(etc, "mycpanel", "postsrsd"), SRSUnit: filepath.Join(etc, "systemd", "system", "mycpanel-postsrsd.service"),
 		SRSSocket: "unix:/var/spool/postfix/mycpanel-srs", SRSMap: "socketmap:unix:mycpanel-srs", SRSUser: "postsrsd", SRSChroot: "/var/lib/postsrsd",
+		Roundcube: roundcube, RoundcubeWeb: roundcubeWeb, RoundcubeConfDir: roundcubeConf,
+		WebmailDir: filepath.Join(etc, "mycpanel", "roundcube"), WebmailState: webmailState, WebmailPHP: []string{"php"},
 		StateDir: state, HomeBase: dm.HomeBase, Run: run, Users: dm.Users, UID: uid, Own: own, Sites: dm.List,
 	}
 	if dm.Certs != nil {
@@ -188,6 +198,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		}
 		d.Contrib = mm.Contrib
 	}
+	mm.WebmailHost = func() (*mail.WebHost, error) { return webmailHost(dm, run) }
 	s.Mail = mm
 	services.DKIMConf = filepath.Join(mm.DKIMDir, "opendkim.conf")
 	dm.DomainInUse = func(domain string) ([]string, error) {
@@ -201,4 +212,53 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 	dm.CertsRenewed = mm.CertsRenewed
 	dm.CertChanged = mm.CertChanged
 	log.Printf("mail enabled (Dovecot %s configuration)", version)
+}
+
+// webmailHost: webmail's site goes to the web server the sites use, its
+// PHP into a pool of the newest distribution PHP-FPM, run as the web
+// server's user.
+func webmailHost(dm *domains.Manager, run execx.Runner) (*mail.WebHost, error) {
+	if dm.Web == nil {
+		return nil, errors.New("no web server is configured")
+	}
+	if dm.PHP == nil {
+		return nil, errors.New("PHP-FPM is not installed")
+	}
+	v, ok := dm.PHP.Newest()
+	if !ok || v.PoolDir == "" {
+		return nil, errors.New("PHP-FPM is not installed (Roundcube needs it)")
+	}
+	w := dm.Web
+	user := dm.PHP.WebGroup
+	if user == "" {
+		user = "www-data"
+	}
+	systemctl := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if out, err := run(ctx, "systemctl", args...); err != nil {
+			return fmt.Errorf("systemctl %s: %v %s", strings.Join(args, " "), err, out)
+		}
+		return nil
+	}
+	return &mail.WebHost{
+		Kind: w.Kind, Conf: filepath.Join(w.AvailableDir, "mycpanel-webmail.conf"), Link: filepath.Join(w.EnabledDir, "mycpanel-webmail.conf"),
+		HTTP2On: w.HTTP2On, Test: func() error { return w.Test(run) }, Reload: func() error { _, err := w.Reload(run); return err },
+		Pool: filepath.Join(v.PoolDir, "mycpanel-webmail.conf"), Socket: filepath.Join(dm.PHP.SocketDir, "mycpanel-webmail.sock"),
+		PoolTest: func() error { return domains.TestFPM(run, v) },
+		// the distribution's master may be stopped (sites run their own): webmail needs it
+		PoolReload: func() error {
+			if err := systemctl("enable", "--now", "--", v.Service+".service"); err != nil {
+				return err
+			}
+			return systemctl("reload", "--", v.Service+".service")
+		},
+		WebUser: user,
+		Check: func() error {
+			if err := w.CheckTLSSupport(run, false); err != nil {
+				return err
+			}
+			return w.CheckPHPSupport(run)
+		},
+	}, nil
 }

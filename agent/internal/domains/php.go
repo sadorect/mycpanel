@@ -267,6 +267,19 @@ func (p *PHP) renderPool(v PHPVersion, domain, user, home, logDir string, s PHPS
 	return b.String(), err
 }
 
+// TestFPM checks a PHP-FPM version's configuration (for pools of others,
+// such as webmail's).
+func TestFPM(run execx.Runner, v PHPVersion) error { return testFPM(run, v) }
+
+// Newest is the newest installed PHP-FPM.
+func (p *PHP) Newest() (PHPVersion, bool) {
+	l := p.List()
+	if len(l) == 0 {
+		return PHPVersion{}, false
+	}
+	return p.Versions[l[len(l)-1]], true
+}
+
 func testFPM(run execx.Runner, v PHPVersion) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

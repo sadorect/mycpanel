@@ -466,6 +466,9 @@ new #[Title('Mail')] class extends Component {
                 @endif
                 <flux:text size="sm">{{ __('IMAP: port 993 (SSL/TLS). POP3: port 995 (SSL/TLS). Sending (SMTP): port 465 (SSL/TLS) or 587 (STARTTLS), with login.') }}</flux:text>
                 <flux:text size="sm">{{ __('Messages up to :n MB. Sub-addresses work: name+anything@:d arrives in name@:d.', ['n' => $view['size_limit_mb'], 'd' => $domain]) }}</flux:text>
+                @if (! empty($view['webmail_url']))
+                    <flux:text size="sm">{{ __('Webmail:') }} <flux:link :href="$view['webmail_url']" target="_blank" data-test="webmail-link">{{ $view['webmail_url'] }}</flux:link> {{ __('(sign in with the full address)') }}</flux:text>
+                @endif
             </flux:card>
 
             <flux:heading size="lg">{{ __('Mailboxes') }}</flux:heading>

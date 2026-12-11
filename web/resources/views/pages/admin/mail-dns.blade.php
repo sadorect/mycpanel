@@ -33,6 +33,9 @@ new #[Title('Mail & DNS settings')] class extends Component {
     public float $rejectScore = 15;
     public bool $srs = false;
 
+    public bool $webmail = false;
+    public int $webmailPort = 2096;
+
     public int $defaultPerHour = 0;
     /** @var array<string, string> per account: '' = the default, else recipients per hour (0 = may not send) */
     public array $accountLimits = [];
@@ -74,6 +77,8 @@ new #[Title('Mail & DNS settings')] class extends Component {
             // on by default where postsrsd is installed
             $this->srs = ($m['enabled'] ?? false) ? (bool) ($m['srs'] ?? false) : (bool) ($ov['srs_available'] ?? false);
             $this->defaultPerHour = (int) ($m['limits']['default_per_hour'] ?? 0);
+            $this->webmail = (bool) ($m['webmail']['enabled'] ?? false);
+            $this->webmailPort = (int) (($m['webmail']['port'] ?? 0) ?: 2096);
             foreach ($m['limits']['accounts'] ?? [] as $user => $n) {
                 $this->accountLimits[$user] = (string) $n;
             }
@@ -113,7 +118,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
 
         return match ($this->action) {
             'dns' => $agent->setDnsSettings($this->dnsSettings(), $dryRun),
-            'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun, $this->spamSettings(), $this->srs),
+            'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun, $this->spamSettings(), $this->srs, ['enabled' => $this->webmail, 'port' => $this->webmailPort]),
             'teardown' => $agent->mailTeardown($dryRun),
             'limits' => $agent->setMailLimits($this->defaultPerHour, $this->limitOverrides(), $dryRun),
         };
@@ -151,6 +156,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
         }
         if ($action === 'setup') {
             $this->validate(['mailHostname' => ['required', 'string', 'max:253'], 'sizeLimit' => ['integer', 'min:1', 'max:200'],
+                'webmailPort' => ['integer', 'min:1024', 'max:65535', 'not_in:8080,8443'],
                 'junkScore' => ['numeric', 'min:1', 'max:50'], 'rejectScore' => ['numeric', 'min:2', 'max:100', 'gt:junkScore']],
                 ['rejectScore.gt' => __('Refusing must take a higher score than filing as Junk.')]);
         }
@@ -180,7 +186,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
         }
         $meta = match ($this->action) {
             'dns' => $this->dnsSettings(),
-            'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit, 'spam' => $this->spamSettings(), 'srs' => $this->srs],
+            'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit, 'spam' => $this->spamSettings(), 'srs' => $this->srs, 'webmail' => ['enabled' => $this->webmail, 'port' => $this->webmailPort]],
             'teardown' => [],
             'limits' => ['default_per_hour' => $this->defaultPerHour, 'accounts' => $this->limitOverrides()],
         };
@@ -294,6 +300,22 @@ new #[Title('Mail & DNS settings')] class extends Component {
                         @endforeach
                     </flux:table.rows>
                 </flux:table>
+            @endif
+            <flux:separator />
+            <flux:heading>{{ __('Webmail') }}</flux:heading>
+            @if (($mail['webmail_available'] ?? false) || $webmail)
+                <flux:text size="sm">{{ __('Roundcube, on its own port of the mail host name with the mail certificate. Mailbox owners sign in with their address and password; mail they send follows the same rules as from a mail program.') }}</flux:text>
+                <div class="grid grid-cols-3 items-end gap-3">
+                    <flux:switch wire:model.live="webmail" :label="__('Offer webmail')" />
+                    @if ($webmail)
+                        <flux:input wire:model="webmailPort" type="number" min="1024" max="65535" :label="__('Port')" />
+                    @endif
+                </div>
+                @if (! empty($mail['webmail_url']))
+                    <flux:text size="sm">{{ __('Live at') }} <flux:link :href="$mail['webmail_url']" target="_blank" data-test="webmail-url">{{ $mail['webmail_url'] }}</flux:link></flux:text>
+                @endif
+            @else
+                <flux:text size="sm" class="text-zinc-500" data-test="webmail-unavailable">{{ __('Not available: :p', ['p' => $mail['webmail_problem'] ?? __('Roundcube is not installed')]) }}</flux:text>
             @endif
             <flux:separator />
             <flux:heading>{{ __('Forwarded mail') }}</flux:heading>

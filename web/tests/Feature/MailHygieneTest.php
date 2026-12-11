@@ -195,4 +195,40 @@ class MailHygieneTest extends TestCase
             ->assertDontSee('Sending limits')->assertSee('mc202612._domainkey.mail.host.net')->assertSee('Publish these records');
         Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/mail/sending'));
     }
+
+    public function test_admin_turns_on_webmail_and_owners_get_the_link(): void
+    {
+        Http::fake([
+            'agent/v1/mail/setup' => Http::response(['status' => 'planned', 'steps' => ["write webmail's site on port 2096"], 'notes' => ['webmail will be at https://mail.host.net:2096/: open port 2096 in the firewall']]),
+            'agent/v1/dns' => Http::response(['error' => 'off'], 503),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => true, 'hostname' => 'mail.host.net', 'webmail' => ['enabled' => false]], 'domains' => [], 'webmail_available' => true]),
+        ]);
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.mail-dns')
+            ->assertSee('Offer webmail')->set('webmail', true)->set('webmailPort', 80)
+            ->call('ask', 'setup')->assertHasErrors('webmailPort')
+            ->set('webmailPort', 2096)->call('ask', 'setup')->assertSee('open port 2096')->call('apply');
+
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/mail/setup') && $r['dry_run'] === false && $r['webmail'] === ['enabled' => true, 'port' => 2096]);
+
+        $owner = User::factory()->create();
+        $this->site($owner);
+        Http::fake([
+            'agent/v1/mail/domain?*' => Http::response($this->mailView() + ['webmail_url' => 'https://mail.host.net:2096/']),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => true], 'sieve_available' => true]),
+        ]);
+        Livewire::actingAs($owner)->test('pages::mail')->assertSeeHtml('href="https://mail.host.net:2096/"');
+    }
+
+    public function test_webmail_says_what_is_missing(): void
+    {
+        Http::fake([
+            'agent/v1/dns' => Http::response(['error' => 'off'], 503),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => true], 'domains' => [], 'webmail_available' => false,
+                'webmail_problem' => 'Roundcube is not installed (packages roundcube-core and roundcube-sqlite3)']),
+        ]);
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.mail-dns')
+            ->assertSee('roundcube-sqlite3')->assertDontSee('Offer webmail');
+    }
 }

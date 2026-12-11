@@ -80,7 +80,7 @@ and will be retired once auth and files are ported.
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
 | `GET /v1/mail` | mail setup (host name, certificate site, size limit), Dovecot version, mail domains with counts |
 | `GET /v1/mail/domain?domain=` / `GET /v1/mail/check?domain=` | one mail domain: mailboxes with usage, aliases, the DNS records it needs, whether its zone is hosted here / MX, SPF, DKIM, DMARC and reverse DNS as public DNS answers |
-| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","spam","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist). `spam` `{"enabled","greylisting","junk_score","reject_score"}` turns rspamd on or off, `srs` sender rewriting (left out: kept). `GET /v1/mail` says whether spam filtering (`spam_available`, `spam_problem`) and Sieve (`sieve_available`) can be offered |
+| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","spam","srs","webmail","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist). `spam` `{"enabled","greylisting","junk_score","reject_score"}` turns rspamd on or off, `srs` sender rewriting, `webmail` `{"enabled","port"}` Roundcube (left out: kept). `GET /v1/mail` says whether spam filtering (`spam_available`, `spam_problem`), Sieve (`sieve_available`) and webmail (`webmail_available`, `webmail_problem`, `webmail_url`) can be offered |
 | `POST /v1/mail/domains` `{"domain","dry_run"}` / `/v1/mail/domains/delete` | turn mail on for a site domain (DKIM key, records published into a hosted zone) / off (refused while mailboxes exist) |
 | `POST /v1/mail/mailboxes` `{"domain","local","quota_mb","password","dry_run"}` | create a mailbox; a generated password is returned once (never logged). `/update` (quota), `/password` (new password returned once), `/delete` (the mail goes too; refused while a forwarder points at it) |
 | `POST /v1/mail/aliases` `{"domain","aliases":[{"local","to"}],"dry_run"}` | replace a domain's forwarders; `local: "*"` is the catch-all |
@@ -644,6 +644,27 @@ id counts and is deferred, a system user id is not limited, and after a
 reload a suspended account is refused; the agent reads the counters
 back.
 
+**Webmail.** With the distribution's Roundcube (`roundcube-core`,
+`roundcube-sqlite3`), setup can serve it on its own port of the mail
+host name (default 2096; not 8080/8443, which the panel uses) with the
+mail certificate: a vhost `mycpanel-webmail.conf` for the sites' web
+server (nginx or Apache; only `index.php` runs, the package's internals
+and `.htaccess` files are not used) and a pool of the newest PHP-FPM run
+as the web server's user (the distribution master is enabled for it).
+Our settings in `/etc/mycpanel/roundcube` are loaded after the package's
+(`RCUBE_CONFIG_PATH`): a SQLite database in `/var/lib/mycpanel/roundcube`
+created from the package's schema, IMAP on localhost:143, sending
+through the submission port with the user's own login, so mail sent
+from webmail is authenticated, limited and signed like any client's,
+and a session key made once (mode 0600). Turning it off removes the
+vhost and pool and keeps the database. Setup notes the port to open in
+the firewall; owners see the link on `/mail`.
+
+Verified: Roundcube 1.6.11 (Debian's package, unpacked) served by a real
+Apache 2.4 and PHP-FPM 8.2 started from the generated vhost and pool
+(bwrap): the login page is served over TLS, internals are refused, skin
+assets load, and a login attempt reaches IMAP.
+
 ### Virtualmin import (step 12)
 
 `--imports` (`--import-dir`, default `STATE/imports/incoming`, must be on
@@ -870,7 +891,7 @@ without root and without touching the real host.
 | 14 (done) | HTTPS dialog: Let's Encrypt over HTTP or DNS (wildcards), or an uploaded certificate (checked in the preview, installed directly); "also cover mail.domain"; badges for wildcard and uploaded certificates, 30-day warnings for uploads; mail page shows mail.domain when covered | DNS-01 through hosted zones (records published, served by every name server, removed), delegation check, uploads with chain ordering and key checks, previous certificate restored on failure, SNI in Postfix (postmap -F) and Dovecot, rebuilt on renewal |
 | 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
 | 16 (done) | "Aliases" dialog on the domains page (checked, previewed, queued `UpdateAliases`), aliases with certificate coverage in the table and on "My sites", alias zones on the DNS page; import wizard: aliases and existing certificates per site; audit entries | aliases in nginx/Apache vhosts (uncovered ones redirect to the site over HTTP), one site per name, certificates extended to aliases (HTTP-01: resolving; DNS-01: hosted zones) with the old one kept if the CA refuses, alias zones in DNS hosting; import of Virtualmin alias domains and ServerAliases, and of existing certificates (upload checks; trusted ones by default) |
-| 17 | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
+| 17 (done) | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
 | 18 | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
 | 19 | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 

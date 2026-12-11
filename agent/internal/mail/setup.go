@@ -130,6 +130,18 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 	if spec.SRS != nil {
 		ns.SRS = *spec.SRS
 	}
+	if spec.Webmail != nil {
+		w := *spec.Webmail
+		if w.Enabled {
+			if w, err = w.normalize(); err != nil {
+				return nil, err
+			}
+			if err := m.webmailAvailable(); err != nil {
+				return nil, err
+			}
+		}
+		ns.Webmail = w
+	}
 	if err := m.spamChecks(ns); err != nil {
 		return nil, err
 	}
@@ -287,6 +299,14 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 	steps = append(steps, ss2...)
 	// postsrsd before Postfix's reload: cleanup asks it for every message
 	steps = append(steps, m.srsSteps(old, ns)...)
+	wm, err := m.webmailSteps(old, ns)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, wm...)
+	if ns.Webmail.Enabled && !(old.Enabled && old.Webmail.Enabled) {
+		res.Notes = append(res.Notes, fmt.Sprintf("webmail will be at %s: open port %d in the firewall", WebmailURL(ns), ns.Webmail.Port))
+	}
 	steps = append(steps, mutate.Step{
 		Desc: "record the mail settings",
 		Do:   func() error { return writeJSON(m.setupPath(), ns) },
@@ -407,6 +427,12 @@ func (m *Manager) Teardown(dryRun bool) (*Result, error) {
 	steps = append(steps, spamOff...)
 	off.SRS = false
 	steps = append(steps, m.srsSteps(s, off)...)
+	off.Webmail.Enabled = false
+	wm, err := m.webmailSteps(s, off)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, wm...)
 	steps = append(steps, m.srsRemoveSteps()...)
 	paths := []string{m.authDropIn(), m.mainDropIn(), m.DKIMUnit}
 	if s.HostSelector != "" {
