@@ -101,6 +101,23 @@ func newRig(t *testing.T) *rig {
 		Now:        func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) },
 	}
 	os.MkdirAll(filepath.Join(r.m.HomeBase, "shop"), 0o755)
+	// rspamd: its real configuration test when RSPAMD_TEST names a wrapper
+	// running rspamadm with the packaged /etc/rspamd and $RSPAMD_LOCAL as local.d
+	r.m.RspamdDir = filepath.Join(dir, "rspamd")
+	os.MkdirAll(filepath.Join(r.m.RspamdDir, "local.d"), 0o755)
+	os.WriteFile(filepath.Join(r.m.RspamdDir, "rspamd.conf"), []byte("# stand-in\n"), 0o644)
+	r.m.RspamdTest = []string{"true"}
+	if w := os.Getenv("RSPAMD_TEST"); w != "" {
+		r.m.RspamdTest = []string{"env", "RSPAMD_LOCAL=" + filepath.Join(r.m.RspamdDir, "local.d"), w, "configtest"}
+	}
+	r.m.RedisPing = func() error { return nil }
+	// Sieve: on when SIEVE_PLUGIN names the plugin (doveconf then checks the settings)
+	if p := os.Getenv("SIEVE_PLUGIN"); p != "" {
+		r.m.SievePlugin, r.m.SieveDir = p, filepath.Join(dir, "sieve")
+		if have("sievec") && os.Getenv("DOVECOT_DIST") != "" {
+			r.m.Sievec = []string{"sievec", "-c", filepath.Join(dove, "dovecot.conf")}
+		}
+	}
 	r.m.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		call := name + " " + strings.Join(args, " ")
 		r.calls = append(r.calls, call)
@@ -509,4 +526,212 @@ func hasCall(calls []string, prefix string) bool {
 		}
 	}
 	return false
+}
+
+func TestSpamFilteringAndSieve(t *testing.T) {
+	r := newRig(t)
+	r.setup(t)
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{Enabled: true, JunkScore: 9, RejectScore: 8}}); domains.KindOf(err) != domains.KindInvalid {
+		t.Fatalf("scores: %v", err)
+	}
+	r.m.RedisPing = func() error { return errors.New("connection refused") }
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{Enabled: true}}); err == nil || !strings.Contains(err.Error(), "Redis") {
+		t.Fatalf("redis: %v", err)
+	}
+	r.m.RedisPing = func() error { return nil }
+	if o, _ := r.m.Overview(); !o.SpamAvailable || o.Setup.Spam.Enabled {
+		t.Errorf("overview %+v", o)
+	}
+
+	r.calls = nil
+	res, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{Enabled: true, Greylisting: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.postconf(t, "-h", "smtpd_milters"); got != "inet:127.0.0.1:11332, inet:127.0.0.1:8891" {
+		t.Errorf("milters %q", got)
+	}
+	actions, _ := os.ReadFile(r.m.rspamdLocal("actions.conf"))
+	if !strings.Contains(string(actions), "reject = 15;\nadd_header = 6;\ngreylist = 4;") {
+		t.Errorf("actions:\n%s", actions)
+	}
+	if g, _ := os.ReadFile(r.m.rspamdLocal("greylist.conf")); !strings.Contains(string(g), "enabled = true;") {
+		t.Errorf("greylist %s", g)
+	}
+	if !hasCall(r.calls, "systemctl restart -- rspamd.service") || !strings.Contains(strings.Join(res.Steps, "\n"), "rspamadm configtest") {
+		t.Errorf("calls %v", r.calls)
+	}
+	// the restart comes before Postfix starts using the milter
+	ri, pi := -1, -1
+	for i, c := range r.calls {
+		if c == "systemctl restart -- rspamd.service" {
+			ri = i
+		}
+		if strings.HasPrefix(c, "systemctl reload -- postfix") {
+			pi = i
+		}
+	}
+	if ri < 0 || pi < ri {
+		t.Errorf("order %v", r.calls)
+	}
+	if r.m.sieveOn() {
+		main, _ := os.ReadFile(r.m.mainDropIn())
+		if !strings.Contains(string(main), r.m.beforeScript()) {
+			t.Errorf("dovecot settings lack Sieve:\n%s", main)
+		}
+		if b, _ := os.ReadFile(r.m.beforeScript()); !strings.Contains(string(b), `fileinto :create "Junk"`) {
+			t.Error("before script")
+		}
+		if len(r.m.Sievec) > 0 {
+			if _, err := os.Stat(strings.TrimSuffix(r.m.beforeScript(), ".sieve") + ".svbin"); err != nil {
+				t.Errorf("not compiled: %v", err)
+			}
+		}
+		if have("doveconf") && os.Getenv("DOVECOT_DIST") != "" {
+			out, err := exec.Command(r.m.DovecotTest[0], r.m.DovecotTest[1:]...).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "sieve") {
+				t.Errorf("doveconf: %v\n%s", err, out)
+			}
+		}
+	}
+	// a file of rspamd's that is not ours is never overwritten
+	os.WriteFile(r.m.rspamdLocal("redis.conf"), []byte("servers = \"10.0.0.5\";\n"), 0o644)
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{Enabled: true, JunkScore: 5}}); domains.KindOf(err) != domains.KindConflict {
+		t.Fatalf("foreign file: %v", err)
+	}
+	os.Remove(r.m.rspamdLocal("redis.conf"))
+
+	// off again: our files go, the milter goes, rspamd stops
+	r.calls = nil
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.m.rspamdLocal("actions.conf")); err == nil {
+		t.Error("actions.conf left")
+	}
+	if got := r.postconf(t, "-h", "smtpd_milters"); got != "inet:127.0.0.1:8891" {
+		t.Errorf("milters %q", got)
+	}
+	if !hasCall(r.calls, "systemctl disable --now -- rspamd.service") {
+		t.Errorf("calls %v", r.calls)
+	}
+	// settings left out keep what is there
+	r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{Enabled: true}})
+	r.m.Setup(SetupSpec{Hostname: "mail.shop.com"})
+	if o, _ := r.m.Overview(); !o.Setup.Spam.Enabled || o.Setup.Spam.JunkScore != 6 {
+		t.Errorf("kept %+v", o.Setup.Spam)
+	}
+	if _, err := r.m.Teardown(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.m.rspamdLocal("actions.conf")); err == nil {
+		t.Error("teardown left rspamd files")
+	}
+	if r.m.SieveDir != "" {
+		if _, err := os.Stat(r.m.beforeScript()); err == nil {
+			t.Error("teardown left the Sieve script")
+		}
+	}
+}
+
+func TestFiltersAndVacation(t *testing.T) {
+	r := newRig(t)
+	if !r.m.sieveOn() {
+		t.Skip("set SIEVE_PLUGIN to Dovecot's Sieve plugin")
+	}
+	r.setup(t)
+	if _, err := r.m.EnableDomain(DomainSpec{Domain: "shop.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.CreateMailbox(MailboxSpec{Domain: "shop.com", Local: "info"}); err != nil {
+		t.Fatal(err)
+	}
+	home := r.m.mailboxHome("shop", "shop.com", "info")
+	script := filepath.Join(home, sieveFile)
+	for _, bad := range []FiltersSpec{
+		{Filters: []Filter{{Field: "body", Match: "is", Value: "x", Action: "discard"}}},
+		{Filters: []Filter{{Field: "header", Header: "X Bad", Match: "is", Value: "x", Action: "discard"}}},
+		{Filters: []Filter{{Field: "subject", Match: "is", Value: "x", Action: "move", Target: "../etc"}}},
+		{Filters: []Filter{{Field: "subject", Match: "is", Value: "x", Action: "forward", Target: "info@shop.com"}}},
+		{Filters: []Filter{{Field: "subject", Match: "is", Value: "a\nb", Action: "discard"}}},
+		{Vacation: &Vacation{Enabled: true, Body: ""}},
+		{Vacation: &Vacation{Enabled: true, Body: "away", Start: "2026-12-20", End: "2026-12-01"}},
+		{Vacation: &Vacation{Enabled: true, Body: "away", Days: 90}},
+	} {
+		bad.Domain, bad.Local = "shop.com", "info"
+		if _, err := r.m.SetFilters(bad); domains.KindOf(err) != domains.KindInvalid {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	spec := FiltersSpec{Domain: "shop.com", Local: "info", Filters: []Filter{
+		{Field: "subject", Match: "contains", Value: `Invoice "Q4"`, Action: "move", Target: "Bills"},
+		{Field: "from", Match: "is", Value: "boss@corp.com", Action: "copy", Target: "Me@Phone.net"},
+		{Field: "header", Header: "List-Id", Match: "contains", Value: "noise", Action: "discard"},
+	}, Vacation: &Vacation{Enabled: true, Subject: "Away", Body: "Back on Monday.\nRegards", Start: "2026-12-01", End: "2027-01-05", Days: 3}}
+	plan, err := r.m.SetFilters(FiltersSpec{Domain: spec.Domain, Local: spec.Local, Filters: spec.Filters, Vacation: spec.Vacation, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(script); err == nil || !strings.Contains(strings.Join(plan.Steps, "\n"), "Sieve script") {
+		t.Fatalf("dry run: %v %+v", err, plan)
+	}
+	if _, err := r.m.SetFilters(spec); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{`fileinto :create "Bills"`, `redirect :copy "me@phone.net"`, `header :contains "List-Id" "noise"`, `"Invoice \"Q4\""`,
+		`currentdate :value "le" "date" "2027-01-05"`, `:addresses ["info@shop.com"]`, ":days 3"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("script lacks %s:\n%s", want, s)
+		}
+	}
+	v, _ := r.m.View("shop.com")
+	if len(v.Mailboxes[0].Filters) != 3 || v.Mailboxes[0].Vacation == nil {
+		t.Errorf("view %+v", v.Mailboxes[0])
+	}
+	if res, _ := r.m.SetFilters(spec); res.Status != "unchanged" {
+		t.Errorf("again: %s", res.Status)
+	}
+	// what Pigeonhole does with it
+	if have("sieve-test") && os.Getenv("DOVECOT_DIST") != "" {
+		msg := filepath.Join(r.dir, "msg.eml")
+		os.WriteFile(msg, []byte("From: someone@else.org\r\nTo: info@shop.com\r\nSubject: Your Invoice \"Q4\" is ready\r\nMessage-ID: <1@else.org>\r\n\r\nhello\r\n"), 0o644)
+		cf := filepath.Join(filepath.Dir(r.m.ConfD), "dovecot.conf")
+		out, err := exec.Command("sieve-test", "-c", cf, "-a", "info@shop.com", "-r", "info@shop.com", "-f", "someone@else.org", script, msg).CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "store message in folder: Bills") {
+			t.Errorf("sieve-test: %v\n%s", err, out)
+		}
+	}
+	// an alias reaching the mailbox is answered too
+	if _, err := r.m.SetAliases(AliasesSpec{Domain: "shop.com", Aliases: []Alias{{Local: "sales", To: []string{"info@shop.com"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(script); !strings.Contains(string(b), `:addresses ["info@shop.com", "sales@shop.com"]`) {
+		t.Errorf("alias not answered:\n%s", b)
+	}
+	// none left: the script goes
+	if _, err := r.m.SetFilters(FiltersSpec{Domain: "shop.com", Local: "info"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(script); err == nil {
+		t.Error("script left")
+	}
+	// a link planted in the account's tree is not followed
+	elsewhere := filepath.Join(r.dir, "elsewhere")
+	os.MkdirAll(elsewhere, 0o755)
+	os.RemoveAll(home)
+	os.Symlink(elsewhere, home)
+	if _, err := r.m.SetFilters(spec); err == nil {
+		t.Error("followed a link")
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, sieveFile)); err == nil {
+		t.Error("wrote through a link")
+	}
+	if v, _ := r.m.View("shop.com"); len(v.Mailboxes[0].Filters) != 0 {
+		t.Error("state not rolled back")
+	}
 }

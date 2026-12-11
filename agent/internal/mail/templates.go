@@ -24,7 +24,7 @@ func (m *Manager) mainParams(s Setup, cert, key string) [][2]string {
 		{"virtual_alias_maps", "texthash:" + m.mapPath("aliases")},
 		{"virtual_transport", "lmtp:unix:private/dovecot-lmtp"},
 		{"smtpd_sender_login_maps", "texthash:" + m.mapPath("senders")},
-		{"smtpd_milters", "inet:127.0.0.1:" + strconv.Itoa(dkimPort)},
+		{"smtpd_milters", m.milters(s)},
 		{"non_smtpd_milters", "$smtpd_milters"},
 		{"milter_default_action", "accept"},
 		{"message_size_limit", strconv.Itoa(s.SizeLimitMB * 1024 * 1024)},
@@ -60,6 +60,8 @@ const dkimPort = 8891
 type dovecotData struct {
 	Passwd, Cert, Key string
 	SNI               []sniEntry // certificates per host name (the first is the default)
+	// SieveBefore: Sieve is on, with this script run before each mailbox's own.
+	SieveBefore string
 }
 
 // Authentication comes first (05-): Dovecot asks passdbs in order, so
@@ -154,6 +156,19 @@ namespace inbox {
     auto = subscribe
   }
 }
+{{- if .SieveBefore}}
+# Sieve on delivery: the panel's script (spam into Junk), then the
+# mailbox's own (filters and vacation replies the panel writes).
+protocol lmtp {
+  mail_plugins = $mail_plugins sieve
+}
+plugin {
+  sieve = file:~/.dovecot.sieve
+  sieve_before = {{.SieveBefore}}
+  sieve_max_redirects = 4
+  sieve_vacation_min_period = 1d
+}
+{{- end}}
 `)),
 	"2.4": template.Must(template.New("m24").Parse(`# ` + marker + ` (do not edit: changes are overwritten)
 # Delivery from Postfix (LMTP), logins for Postfix's submission ports,
@@ -210,6 +225,26 @@ namespace inbox {
     auto = subscribe
   }
 }
+{{- if .SieveBefore}}
+# Sieve on delivery: the panel's script (spam into Junk), then the
+# mailbox's own (filters and vacation replies the panel writes).
+protocol lmtp {
+  mail_plugins {
+    sieve = yes
+  }
+}
+sieve_script personal {
+  driver = file
+  path = ~/.dovecot.sieve
+}
+sieve_script mycpanel {
+  type = before
+  driver = file
+  path = {{.SieveBefore}}
+}
+sieve_max_redirects = 4
+sieve_vacation_min_period = 1d
+{{- end}}
 `)),
 }
 
@@ -231,6 +266,9 @@ func (m *Manager) renderDovecot(s Setup, sni []sniEntry) (auth, main string) {
 	}
 	cert, key := m.certPaths(s)
 	d := dovecotData{Passwd: m.PasswdFile, Cert: cert, Key: key}
+	if m.sieveOn() {
+		d.SieveBefore = m.beforeScript()
+	}
 	if len(sni) > 1 {
 		d.SNI = sni[1:] // the first is the default certificate
 	}

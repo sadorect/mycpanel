@@ -27,6 +27,11 @@ new #[Title('Mail & DNS settings')] class extends Component {
     public string $certDomain = '';
     public int $sizeLimit = 25;
 
+    public bool $spamEnabled = false;
+    public bool $greylisting = true;
+    public float $junkScore = 6;
+    public float $rejectScore = 15;
+
     /** dns | setup | teardown */
     public ?string $action = null;
     public ?array $preview = null;
@@ -55,6 +60,11 @@ new #[Title('Mail & DNS settings')] class extends Component {
             $this->mailHostname = $m['hostname'] ?? '';
             $this->certDomain = $m['cert_domain'] ?? '';
             $this->sizeLimit = ($m['size_limit_mb'] ?? 0) ?: 25;
+            $spam = $m['spam'] ?? [];
+            $this->spamEnabled = (bool) ($spam['enabled'] ?? false);
+            $this->greylisting = (bool) ($spam['greylisting'] ?? ! $this->spamEnabled);
+            $this->junkScore = (float) (($spam['junk_score'] ?? 0) ?: 6);
+            $this->rejectScore = (float) (($spam['reject_score'] ?? 0) ?: 15);
         } catch (AgentException $e) {
             $this->mailOn = $e->getCode() !== 503;
         }
@@ -91,9 +101,14 @@ new #[Title('Mail & DNS settings')] class extends Component {
 
         return match ($this->action) {
             'dns' => $agent->setDnsSettings($this->dnsSettings(), $dryRun),
-            'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun),
+            'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun, $this->spamSettings()),
             'teardown' => $agent->mailTeardown($dryRun),
         };
+    }
+
+    private function spamSettings(): array
+    {
+        return ['enabled' => $this->spamEnabled, 'greylisting' => $this->greylisting, 'junk_score' => $this->junkScore, 'reject_score' => $this->rejectScore];
     }
 
     public function ask(string $action): void
@@ -104,7 +119,9 @@ new #[Title('Mail & DNS settings')] class extends Component {
             $this->validate(['ttl' => ['integer', 'min:60', 'max:604800'], 'hostmaster' => ['nullable', 'email']]);
         }
         if ($action === 'setup') {
-            $this->validate(['mailHostname' => ['required', 'string', 'max:253'], 'sizeLimit' => ['integer', 'min:1', 'max:200']]);
+            $this->validate(['mailHostname' => ['required', 'string', 'max:253'], 'sizeLimit' => ['integer', 'min:1', 'max:200'],
+                'junkScore' => ['numeric', 'min:1', 'max:50'], 'rejectScore' => ['numeric', 'min:2', 'max:100', 'gt:junkScore']],
+                ['rejectScore.gt' => __('Refusing must take a higher score than filing as Junk.')]);
         }
         $this->action = $action;
         $this->reset('preview', 'error');
@@ -132,7 +149,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
         }
         $meta = match ($this->action) {
             'dns' => $this->dnsSettings(),
-            'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit],
+            'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit, 'spam' => $this->spamSettings()],
             'teardown' => [],
         };
         AuditLogger::record(['dns' => 'dns.settings_changed', 'setup' => 'mail.setup', 'teardown' => 'mail.teardown'][$this->action], null, $meta + ['status' => $res['status'] ?? null]);
@@ -210,6 +227,24 @@ new #[Title('Mail & DNS settings')] class extends Component {
                 </flux:select>
                 <flux:input wire:model="sizeLimit" type="number" min="1" max="200" :label="__('Message size limit (MB)')" />
             </div>
+            <flux:separator />
+            <flux:heading>{{ __('Spam filtering') }}</flux:heading>
+            @if (! ($mail['spam_available'] ?? false) && ! $spamEnabled)
+                <flux:callout icon="information-circle" data-test="spam-unavailable">{{ __('Not available: :p', ['p' => $mail['spam_problem'] ?? __('rspamd is not installed')]) }}</flux:callout>
+            @else
+                <flux:text size="sm">{{ __('rspamd scores every message. Spam is filed into each mailbox\'s Junk folder; very likely spam is refused. Greylisting asks unknown, doubtful senders to retry a few minutes later, which real mail servers do.') }}</flux:text>
+                <flux:switch wire:model.live="spamEnabled" :label="__('Filter spam')" />
+                @if ($spamEnabled)
+                    <div class="grid grid-cols-3 gap-3">
+                        <flux:switch wire:model="greylisting" :label="__('Greylisting')" />
+                        <flux:input wire:model="junkScore" type="number" step="0.5" min="1" max="50" :label="__('Junk from score')" />
+                        <flux:input wire:model="rejectScore" type="number" step="0.5" min="2" max="100" :label="__('Refuse from score')" />
+                    </div>
+                @endif
+            @endif
+            @if (! ($mail['sieve_available'] ?? true))
+                <flux:text size="sm" class="text-zinc-500">{{ __('Filters and vacation answers need Dovecot\'s Sieve plugin (package dovecot-sieve); install it and save these settings again.') }}</flux:text>
+            @endif
             <div class="flex gap-2">
                 <flux:button variant="primary" wire:click="ask('setup')">{{ ($mail['setup']['enabled'] ?? false) ? __('Review and save') : __('Set up mail') }}</flux:button>
                 @if ($mail['setup']['enabled'] ?? false)

@@ -80,10 +80,11 @@ and will be retired once auth and files are ported.
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
 | `GET /v1/mail` | mail setup (host name, certificate site, size limit), Dovecot version, mail domains with counts |
 | `GET /v1/mail/domain?domain=` / `GET /v1/mail/check?domain=` | one mail domain: mailboxes with usage, aliases, the DNS records it needs, whether its zone is hosted here / MX, SPF, DKIM, DMARC and reverse DNS as public DNS answers |
-| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist) |
+| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","spam","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist). `spam` `{"enabled","greylisting","junk_score","reject_score"}` turns rspamd on or off (left out: kept). `GET /v1/mail` says whether spam filtering (`spam_available`, `spam_problem`) and Sieve (`sieve_available`) can be offered |
 | `POST /v1/mail/domains` `{"domain","dry_run"}` / `/v1/mail/domains/delete` | turn mail on for a site domain (DKIM key, records published into a hosted zone) / off (refused while mailboxes exist) |
 | `POST /v1/mail/mailboxes` `{"domain","local","quota_mb","password","dry_run"}` | create a mailbox; a generated password is returned once (never logged). `/update` (quota), `/password` (new password returned once), `/delete` (the mail goes too; refused while a forwarder points at it) |
 | `POST /v1/mail/aliases` `{"domain","aliases":[{"local","to"}],"dry_run"}` | replace a domain's forwarders; `local: "*"` is the catch-all |
+| `POST /v1/mail/filters` `{"domain","local","filters":[{"field","header","match","value","action","target"}],"vacation":{"enabled","subject","body","start","end","days"},"dry_run"}` | replace a mailbox's Sieve filters (from/to/subject/header; contains/is/not_contains; move/forward/copy/discard) and vacation answer; the generated script is compiled with `sievec` before it is written |
 | `GET /v1/limits?user=` | defaults, whether disk quotas are enforced (and why not), and each account's limits (`custom` or following the defaults) with usage: disk bytes/files (from the quota system, or the last scan), memory, processes and total CPU time of its slices |
 | `POST /v1/limits` `{"user","custom","limits":{"cpu_percent","memory_mb","tasks","disk_mb"},"dry_run"}` | set an account's limits (0 = no limit); `custom:false` returns it to the defaults |
 | `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
@@ -556,6 +557,45 @@ drop-ins; real Dovecot 2.3.21 and 2.4 (sandboxed with bwrap) log in with
 the agent's hash, deliver over LMTP into the account home, report and
 enforce quotas; `opendkim -n` accepts the configuration. Not exercised
 here (needs root and port 25): mail between servers.
+
+### Mail hygiene (step 17)
+
+**Spam filtering.** rspamd runs as a milter (`127.0.0.1:11332`) ahead
+of OpenDKIM in `smtpd_milters`; mail it marks (score at or above the
+Junk score, default 6) gets `X-Spam: Yes`, and from the refusal score
+(default 15) it is refused during the SMTP session. Greylisting (on by
+default) applies between those, a little below the Junk score. Bayes
+statistics learn automatically. Our files in `/etc/rspamd/local.d`
+(redis, actions, greylist, classifier-bayes, milter_headers,
+dkim_signing: OpenDKIM keeps signing) carry the mycpanel marker; a file
+there that is not ours is never overwritten (409). `rspamadm configtest`
+runs before rspamd is restarted, and rspamd starts before Postfix uses
+the milter. Redis (127.0.0.1:6379) must answer, or spam filtering is
+refused with the reason; the settings page shows why it is unavailable.
+Turning it off removes our files and the milter and stops rspamd;
+teardown does the same.
+
+**Sieve.** With Dovecot's Sieve plugin installed (`dovecot-sieve`,
+detected by its module), the Dovecot drop-in enables Sieve on LMTP
+delivery: a global script `/etc/mycpanel/sieve/before.sieve` (compiled
+by root with `sievec`) files `X-Spam: Yes` mail into Junk and stops, so
+filters and vacation answers never act on spam; then the mailbox's own
+script, `~/.dovecot.sieve` in its home. The panel generates that script
+from the mailbox's filters and vacation answer (kept in the agent's
+domain state), compiles it in a private directory first, and writes it
+as the account with `openat`/`O_NOFOLLOW` from `/home` down, so a link
+planted in the account's tree is never followed; Dovecot compiles it
+again as the account. Vacation answers use the Sieve vacation extension
+(once per sender every 1-30 days, optional dates, never to lists or
+automatic mail) and answer the mailbox's address and every forwarder
+that reaches it; changing forwarders rewrites those scripts.
+ManageSieve is not enabled: the panel is the only editor.
+
+Verified: real `rspamadm configtest` (rspamd 3.8, sandboxed with bwrap)
+accepts the local.d files and rejects a broken one; `doveconf` and
+`sievec` of Dovecot 2.3.21 (Pigeonhole 0.5.21) and 2.4.2 accept the
+settings and scripts; `sieve-test` runs a generated script against a
+message (vacation sent, message stored in the filter's folder).
 
 ### Virtualmin import (step 12)
 

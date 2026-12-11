@@ -518,9 +518,28 @@ class AgentClient
         return $this->get('/v1/mail/check', ['domain' => $domain], 30)['checks'] ?? [];
     }
 
-    public function mailSetup(string $hostname, string $certDomain, int $sizeLimitMb, bool $dryRun = false): array
+    /**
+     * @param  array{enabled: bool, greylisting: bool, junk_score: float, reject_score: float}|null  $spam  null keeps the current spam filtering
+     */
+    public function mailSetup(string $hostname, string $certDomain, int $sizeLimitMb, bool $dryRun = false, ?array $spam = null): array
     {
-        return $this->post('/v1/mail/setup', ['hostname' => $hostname, 'cert_domain' => $certDomain, 'size_limit_mb' => $sizeLimitMb, 'dry_run' => $dryRun], 180);
+        $body = ['hostname' => $hostname, 'cert_domain' => $certDomain, 'size_limit_mb' => $sizeLimitMb, 'dry_run' => $dryRun];
+        if ($spam !== null) {
+            $body['spam'] = $spam;
+        }
+
+        return $this->post('/v1/mail/setup', $body, 180);
+    }
+
+    /**
+     * A mailbox's Sieve filters and vacation answer (replaced as a whole).
+     *
+     * @param  list<array{field: string, header?: string, match: string, value: string, action: string, target?: string}>  $filters
+     * @param  array{enabled: bool, subject: string, body: string, start?: string, end?: string, days: int}|null  $vacation
+     */
+    public function setMailFilters(string $domain, string $local, array $filters, ?array $vacation, bool $dryRun = false): array
+    {
+        return $this->post('/v1/mail/filters', ['domain' => $domain, 'local' => $local, 'filters' => array_values($filters), 'vacation' => $vacation, 'dry_run' => $dryRun], 60);
     }
 
     public function mailTeardown(bool $dryRun = false): array

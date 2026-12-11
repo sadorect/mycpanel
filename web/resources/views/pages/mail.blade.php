@@ -28,6 +28,17 @@ new #[Title('Mail')] class extends Component {
     public ?string $deleting = null;
     public string $confirmAddress = '';
 
+    /** the mailbox whose filters and vacation answer are being edited */
+    public ?string $filtersFor = null;
+    /** @var list<array{field: string, header: string, match: string, value: string, action: string, target: string}> */
+    public array $filters = [];
+    public bool $vacationOn = false;
+    public string $vacationSubject = '';
+    public string $vacationBody = '';
+    public string $vacationStart = '';
+    public string $vacationEnd = '';
+    public int $vacationDays = 1;
+
     public ?string $aliasOriginal = null; // '' = new alias
     public string $aliasLocal = '';
     public string $aliasTo = '';
@@ -257,6 +268,77 @@ new #[Title('Mail')] class extends Component {
         $this->reset('deleting', 'confirmAddress');
     }
 
+    // ---- filters and vacation answer (Sieve) ----
+
+    public function editFilters(string $local): void
+    {
+        $this->authorizeDomain();
+        $box = collect($this->mailView()['mailboxes'] ?? [])->firstWhere('local', $local);
+        abort_unless($box, 404);
+        $this->filtersFor = $local;
+        $this->filters = array_map(fn ($f) => ['field' => $f['field'], 'header' => $f['header'] ?? '', 'match' => $f['match'], 'value' => $f['value'],
+            'action' => $f['action'], 'target' => $f['target'] ?? ''], $box['filters'] ?? []);
+        $v = $box['vacation'] ?? null;
+        $this->vacationOn = (bool) ($v['enabled'] ?? false);
+        $this->vacationSubject = $v['subject'] ?? __('Out of office');
+        $this->vacationBody = $v['body'] ?? '';
+        $this->vacationStart = $v['start'] ?? '';
+        $this->vacationEnd = $v['end'] ?? '';
+        $this->vacationDays = $v['days'] ?? 1;
+        $this->resetErrorBag();
+        $this->error = null;
+        Flux::modal('mail-filters')->show();
+    }
+
+    public function addFilter(): void
+    {
+        $this->filters[] = ['field' => 'subject', 'header' => '', 'match' => 'contains', 'value' => '', 'action' => 'move', 'target' => ''];
+    }
+
+    public function removeFilter(int $i): void
+    {
+        unset($this->filters[$i]);
+        $this->filters = array_values($this->filters);
+    }
+
+    public function saveFilters(): void
+    {
+        $this->authorizeDomain();
+        abort_unless($this->filtersFor !== null, 422);
+        $this->validate([
+            'filters' => ['array', 'max:50'],
+            'filters.*.field' => ['required', 'in:from,to,subject,header'],
+            'filters.*.header' => ['required_if:filters.*.field,header', 'nullable', 'regex:/^[A-Za-z0-9-]{1,64}$/'],
+            'filters.*.match' => ['required', 'in:contains,is,not_contains'],
+            'filters.*.value' => ['required', 'string', 'max:200'],
+            'filters.*.action' => ['required', 'in:move,forward,copy,discard'],
+            'filters.*.target' => ['exclude_if:filters.*.action,discard', 'required', 'string', 'max:254'],
+            'vacationSubject' => ['exclude_unless:vacationOn,true', 'nullable', 'string', 'max:200'],
+            'vacationBody' => ['exclude_unless:vacationOn,true', 'required', 'string', 'max:4000'],
+            'vacationStart' => ['exclude_unless:vacationOn,true', 'nullable', 'date_format:Y-m-d'],
+            'vacationEnd' => ['exclude_unless:vacationOn,true', 'nullable', 'date_format:Y-m-d', 'after_or_equal:vacationStart'],
+            'vacationDays' => ['exclude_unless:vacationOn,true', 'integer', 'min:1', 'max:30'],
+        ], [], ['filters.*.value' => __('value'), 'filters.*.target' => __('folder or address'), 'vacationBody' => __('message')]);
+        $filters = array_map(fn ($f) => array_filter([
+            'field' => $f['field'], 'header' => $f['field'] === 'header' ? trim($f['header']) : '', 'match' => $f['match'], 'value' => trim($f['value']),
+            'action' => $f['action'], 'target' => $f['action'] === 'discard' ? '' : trim($f['target']),
+        ], fn ($v) => $v !== ''), $this->filters);
+        $vacation = $this->vacationOn ? array_filter(['enabled' => true, 'subject' => trim($this->vacationSubject), 'body' => $this->vacationBody,
+            'start' => $this->vacationStart, 'end' => $this->vacationEnd, 'days' => $this->vacationDays], fn ($v) => $v !== '') : null;
+        $this->error = null;
+        try {
+            app(AgentClient::class)->setMailFilters($this->domain, $this->filtersFor, $filters, $vacation);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return;
+        }
+        $this->audit('mail.filters_changed', ['address' => $this->filtersFor.'@'.$this->domain, 'filters' => count($filters), 'vacation' => $this->vacationOn]);
+        Flux::modal('mail-filters')->close();
+        Flux::toast(variant: 'success', text: __('Filters saved.'));
+        $this->filtersFor = null;
+    }
+
     // ---- forwarders ----
 
     public function editAlias(string $local = ''): void
@@ -338,7 +420,8 @@ new #[Title('Mail')] class extends Component {
             }
         }
 
-        return ['view' => $view, 'setup' => $overview['setup'] ?? null, 'domainList' => $this->domains(), 'agentError' => $agentError];
+        return ['view' => $view, 'setup' => $overview['setup'] ?? null, 'sieve' => $overview['sieve_available'] ?? false,
+            'domainList' => $this->domains(), 'agentError' => $agentError];
     }
 };
 ?>
@@ -408,7 +491,15 @@ new #[Title('Mail')] class extends Component {
                             $pct = $m['quota_mb'] > 0 && $used !== null ? min(100, (int) round($used * 100 / ($m['quota_mb'] * 1048576))) : null;
                         @endphp
                         <flux:table.row :key="$m['local']" data-test="mailbox">
-                            <flux:table.cell class="font-mono">{{ $m['address'] }}</flux:table.cell>
+                            <flux:table.cell class="font-mono">
+                                {{ $m['address'] }}
+                                @if (! empty($m['vacation']['enabled']))
+                                    <flux:badge size="sm" color="amber">{{ __('vacation answer') }}</flux:badge>
+                                @endif
+                                @if (! empty($m['filters']))
+                                    <flux:badge size="sm">{{ trans_choice(':n filter|:n filters', count($m['filters']), ['n' => count($m['filters'])]) }}</flux:badge>
+                                @endif
+                            </flux:table.cell>
                             <flux:table.cell class="min-w-48">
                                 <div class="text-sm">{{ $used !== null ? $human($used) : '?' }} {{ $m['quota_mb'] > 0 ? __('of :q', ['q' => $human($m['quota_mb'] * 1048576)]) : __('(no quota)') }}</div>
                                 @if ($pct !== null)
@@ -419,6 +510,9 @@ new #[Title('Mail')] class extends Component {
                                 <div class="flex justify-end gap-2">
                                     <flux:button size="sm" wire:click="resetPassword('{{ $m['local'] }}')">{{ __('New password') }}</flux:button>
                                     <flux:button size="sm" wire:click="editQuota('{{ $m['local'] }}')">{{ __('Quota') }}</flux:button>
+                                    @if ($sieve)
+                                        <flux:button size="sm" wire:click="editFilters('{{ $m['local'] }}')">{{ __('Filters') }}</flux:button>
+                                    @endif
                                     <flux:button size="sm" variant="danger" wire:click="askDelete('{{ $m['local'] }}')">{{ __('Delete') }}</flux:button>
                                 </div>
                             </flux:table.cell>
@@ -542,6 +636,65 @@ new #[Title('Mail')] class extends Component {
             <div class="flex justify-end gap-2">
                 <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
                 <flux:button type="submit" variant="danger">{{ __('Delete') }}</flux:button>
+            </div>
+        </form>
+    </flux:modal>
+
+    <flux:modal name="mail-filters" class="max-w-3xl">
+        <form wire:submit="saveFilters" class="space-y-4">
+            <flux:heading size="lg">{{ __('Filters for :a', ['a' => $filtersFor.'@'.$domain]) }}</flux:heading>
+            <flux:text size="sm">{{ __('Applied to arriving mail in order; the first that matches decides. Spam goes to Junk before any filter runs.') }}</flux:text>
+            @foreach ($filters as $i => $f)
+                <div class="grid grid-cols-12 items-start gap-2" wire:key="filter-{{ $i }}" data-test="filter-row">
+                    <flux:select wire:model.live="filters.{{ $i }}.field" class="col-span-2">
+                        <flux:select.option value="from">{{ __('From') }}</flux:select.option>
+                        <flux:select.option value="to">{{ __('To / Cc') }}</flux:select.option>
+                        <flux:select.option value="subject">{{ __('Subject') }}</flux:select.option>
+                        <flux:select.option value="header">{{ __('Header…') }}</flux:select.option>
+                    </flux:select>
+                    @if ($f['field'] === 'header')
+                        <flux:input wire:model="filters.{{ $i }}.header" class="col-span-2 font-mono" placeholder="List-Id" />
+                    @endif
+                    <flux:select wire:model="filters.{{ $i }}.match" class="col-span-2">
+                        <flux:select.option value="contains">{{ __('contains') }}</flux:select.option>
+                        <flux:select.option value="is">{{ __('is') }}</flux:select.option>
+                        <flux:select.option value="not_contains">{{ __('does not contain') }}</flux:select.option>
+                    </flux:select>
+                    <flux:input wire:model="filters.{{ $i }}.value" class="{{ $f['field'] === 'header' ? 'col-span-2' : 'col-span-3' }}" />
+                    <flux:select wire:model.live="filters.{{ $i }}.action" class="col-span-2">
+                        <flux:select.option value="move">{{ __('move to folder') }}</flux:select.option>
+                        <flux:select.option value="forward">{{ __('forward to') }}</flux:select.option>
+                        <flux:select.option value="copy">{{ __('send a copy to') }}</flux:select.option>
+                        <flux:select.option value="discard">{{ __('delete') }}</flux:select.option>
+                    </flux:select>
+                    @if ($f['action'] !== 'discard')
+                        <flux:input wire:model="filters.{{ $i }}.target" class="{{ $f['field'] === 'header' ? 'col-span-1' : 'col-span-2' }}" :placeholder="$f['action'] === 'move' ? 'Receipts' : 'me@example.net'" />
+                    @endif
+                    <flux:button class="col-span-1" icon="x-mark" variant="ghost" wire:click="removeFilter({{ $i }})" />
+                    @foreach (['header', 'value', 'target'] as $k)
+                        @error('filters.'.$i.'.'.$k) <flux:text class="col-span-12 text-red-600">{{ $message }}</flux:text> @enderror
+                    @endforeach
+                </div>
+            @endforeach
+            <div><flux:button size="sm" icon="plus" wire:click="addFilter">{{ __('Add filter') }}</flux:button></div>
+            <flux:separator />
+            <flux:switch wire:model.live="vacationOn" :label="__('Vacation answer')" />
+            @if ($vacationOn)
+                <flux:text size="sm">{{ __('Answers each sender once per period; mailing lists, automatic mail and spam get no answer.') }}</flux:text>
+                <flux:input wire:model="vacationSubject" :label="__('Subject')" />
+                <flux:textarea wire:model="vacationBody" rows="4" :label="__('Message')" />
+                <div class="grid grid-cols-3 gap-3">
+                    <flux:input type="date" wire:model="vacationStart" :label="__('From (optional)')" />
+                    <flux:input type="date" wire:model="vacationEnd" :label="__('Until (optional)')" />
+                    <flux:input type="number" min="1" max="30" wire:model="vacationDays" :label="__('Answer a sender again after (days)')" />
+                </div>
+            @endif
+            @if ($error)
+                <flux:callout variant="danger" icon="exclamation-triangle"><pre class="whitespace-pre-wrap text-xs">{{ $error }}</pre></flux:callout>
+            @endif
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary">{{ __('Save') }}</flux:button>
             </div>
         </form>
     </flux:modal>

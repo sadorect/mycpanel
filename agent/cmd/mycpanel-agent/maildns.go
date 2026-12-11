@@ -117,10 +117,14 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 	snakeCert, snakeKey := "/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key"
 	version := "2.4"
 	doveadm := []string{"doveadm"}
+	rspamd, sievePlugin, sievec := "/etc/rspamd", "/usr/lib/dovecot/modules/lib90_sieve_plugin.so", []string{"sievec"}
+	var redisPing func() error
 	if sandbox != "" {
 		root := sandboxRoot(sandbox)
 		etc, state = filepath.Join(root, "etc"), filepath.Join(root, "var/lib/mycpanel/mail")
 		run, own, protocols, doveadm = simulated, nil, "", nil
+		rspamd, sievePlugin, sievec = filepath.Join(root, "etc/rspamd"), filepath.Join(root, "usr/lib/dovecot/modules/lib90_sieve_plugin.so"), nil
+		redisPing = func() error { return nil }
 		uid = func(name string) (int, int, error) {
 			n := 20000 + int(crc32.ChecksumIEEE([]byte(name))%10000)
 			return n, n, nil
@@ -128,7 +132,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		// stand-ins for the files setup checks for
 		opendkim = filepath.Join(root, "usr/sbin/opendkim")
 		snakeCert, snakeKey = filepath.Join(root, "etc/ssl/snakeoil.pem"), filepath.Join(root, "etc/ssl/snakeoil.key")
-		for _, f := range []string{opendkim, snakeCert, snakeKey} {
+		for _, f := range []string{opendkim, snakeCert, snakeKey, filepath.Join(rspamd, "rspamd.conf"), sievePlugin} {
 			os.MkdirAll(filepath.Dir(f), 0o755)
 			if _, err := os.Stat(f); err != nil {
 				os.WriteFile(f, []byte("sandbox stand-in\n"), 0o755)
@@ -155,6 +159,8 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		PasswdFile: filepath.Join(etc, "dovecot", "mycpanel", "passwd"),
 		DKIMDir:    filepath.Join(etc, "mycpanel", "opendkim"), DKIMUnit: filepath.Join(etc, "systemd", "system", "mycpanel-opendkim.service"),
 		OpenDKIM: opendkim, Doveadm: doveadm, SnakeoilCert: snakeCert, SnakeoilKey: snakeKey,
+		RspamdDir: rspamd, RspamdTest: []string{"rspamadm", "configtest"}, RedisPing: redisPing,
+		SievePlugin: sievePlugin, Sievec: sievec, SieveDir: filepath.Join(etc, "mycpanel", "sieve"),
 		StateDir: state, HomeBase: dm.HomeBase, Run: run, Users: dm.Users, UID: uid, Own: own, Sites: dm.List,
 	}
 	if dm.Certs != nil {

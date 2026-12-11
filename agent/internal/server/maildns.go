@@ -120,4 +120,5 @@ func (s *Server) mailRoutes(mux *http.ServeMux) {
 	postOp(s, mux, "/v1/mail/mailboxes/password", "mail.mailbox_password", off, red, func(sp mail.MailboxSpec) (any, error) { return s.Mail.SetPassword(sp) })
 	postOp(s, mux, "/v1/mail/mailboxes/delete", "mail.mailbox_delete", off, red, func(sp mail.MailboxSpec) (any, error) { return s.Mail.DeleteMailbox(sp) })
 	postOp(s, mux, "/v1/mail/aliases", "mail.aliases", off, nil, func(sp mail.AliasesSpec) (any, error) { return s.Mail.SetAliases(sp) })
+	postOp(s, mux, "/v1/mail/filters", "mail.filters", off, nil, func(sp mail.FiltersSpec) (any, error) { return s.Mail.SetFilters(sp) })
 }

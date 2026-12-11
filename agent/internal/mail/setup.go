@@ -118,7 +118,24 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 	}
 	ns := old
 	ns.Enabled, ns.Hostname, ns.CertDomain, ns.SizeLimitMB = true, host, spec.CertDomain, spec.SizeLimitMB
+	if spec.Spam != nil {
+		sp := *spec.Spam
+		if sp.Enabled {
+			if sp, err = sp.normalize(); err != nil {
+				return nil, err
+			}
+		}
+		ns.Spam = sp
+	}
+	if err := m.spamChecks(ns); err != nil {
+		return nil, err
+	}
 	first := !old.Enabled
+	// a copy: the undo of "record the mail settings" writes the old one back
+	ns.Original = map[string]*string{}
+	for k, v := range old.Original {
+		ns.Original[k] = v
+	}
 	if first {
 		ns.Original, ns.MasterAdded = map[string]*string{}, nil
 	}
@@ -197,7 +214,8 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		if first {
+		// settings managed since a later version are recorded when first set
+		if _, known := ns.Original[p[0]]; first || !known {
 			ns.Original[p[0]] = cur
 		}
 		if cur != nil && *cur == p[1] {
@@ -242,11 +260,18 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 			Undo: func() error { _, err := m.postconf("-MX", svc.Name); return err },
 		})
 	}
+	steps = append(steps, m.sieveSteps()...)
 	steps = append(steps,
 		m.test("check Postfix's configuration (postfix check)", m.PostfixCheck, "postfix"),
 		m.test("check Dovecot's configuration (doveconf)", m.DovecotTest, "dovecot"),
 		m.test("check the DKIM configuration (opendkim -n)", []string{m.OpenDKIM, "-n", "-x", m.dkimConfPath()}, "opendkim"),
 	)
+	// rspamd before Postfix's reload: the milter must answer when Postfix uses it
+	ss2, err := m.spamSteps(old, ns)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, ss2...)
 	steps = append(steps, mutate.Step{
 		Desc: "record the mail settings",
 		Do:   func() error { return writeJSON(m.setupPath(), ns) },
@@ -348,7 +373,18 @@ func (m *Manager) Teardown(dryRun bool) (*Result, error) {
 			Undo: func() error { _, err := m.postconf("-e", name+"="+cur[name]); return err },
 		})
 	}
-	for _, p := range []string{m.authDropIn(), m.mainDropIn(), m.DKIMUnit} {
+	off := s
+	off.Spam.Enabled = false
+	spamOff, err := m.spamSteps(s, off)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, spamOff...)
+	paths := []string{m.authDropIn(), m.mainDropIn(), m.DKIMUnit}
+	if m.SieveDir != "" {
+		paths = append(paths, m.beforeScript(), strings.TrimSuffix(m.beforeScript(), ".sieve")+".svbin")
+	}
+	for _, p := range paths {
 		p := p
 		old, err := os.ReadFile(p)
 		if err != nil {

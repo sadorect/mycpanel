@@ -71,15 +71,28 @@ type Manager struct {
 	Lookup     Resolver
 	Now        func() time.Time
 
+	// Spam filtering: rspamd's configuration directory (/etc/rspamd; ""
+	// = not offered), its test command and Redis (default 127.0.0.1:6379).
+	RspamdDir  string
+	RspamdTest []string
+	RedisAddr  string
+	RedisPing  func() error
+	// Sieve: the Pigeonhole plugin (its presence turns Sieve on), sievec,
+	// and where the panel's global scripts live (/etc/mycpanel/sieve).
+	SievePlugin string
+	Sievec      []string
+	SieveDir    string
+
 	mu sync.Mutex
 }
 
 // Setup is the server-wide mail configuration.
 type Setup struct {
-	Enabled     bool   `json:"enabled"`
-	Hostname    string `json:"hostname"`    // the name clients and other servers connect to
-	CertDomain  string `json:"cert_domain"` // the site whose certificate covers Hostname ("" = self-signed)
-	SizeLimitMB int    `json:"size_limit_mb"`
+	Enabled     bool         `json:"enabled"`
+	Hostname    string       `json:"hostname"`    // the name clients and other servers connect to
+	CertDomain  string       `json:"cert_domain"` // the site whose certificate covers Hostname ("" = self-signed)
+	SizeLimitMB int          `json:"size_limit_mb"`
+	Spam        SpamSettings `json:"spam"`
 	// Original holds main.cf values from before setup (nil = was unset).
 	Original    map[string]*string `json:"original,omitempty"`
 	MasterAdded []string           `json:"master_added,omitempty"`
@@ -101,6 +114,9 @@ type Mailbox struct {
 	Hash      string    `json:"hash,omitempty"`
 	QuotaMB   int       `json:"quota_mb"`
 	CreatedAt time.Time `json:"created_at"`
+	// Sieve: the mailbox's filters and vacation answer
+	Filters  []Filter  `json:"filters,omitempty"`
+	Vacation *Vacation `json:"vacation,omitempty"`
 	// listings only
 	Address   string `json:"address,omitempty"`
 	UsedBytes *int64 `json:"used_bytes,omitempty"`
@@ -126,7 +142,9 @@ type SetupSpec struct {
 	Hostname    string `json:"hostname"`
 	CertDomain  string `json:"cert_domain"`
 	SizeLimitMB int    `json:"size_limit_mb"`
-	DryRun      bool   `json:"dry_run"`
+	// Spam: nil keeps the current spam filtering settings.
+	Spam   *SpamSettings `json:"spam,omitempty"`
+	DryRun bool          `json:"dry_run"`
 }
 
 type DomainSpec struct {
@@ -1006,6 +1024,14 @@ func (m *Manager) SetAliases(spec AliasesSpec) (*Result, error) {
 		}
 	}
 done:
+	if extra := m.aliasScriptSteps(dom, nd); len(extra) > 0 {
+		ss, err := m.syncSteps(replace(all, nd.Domain, nd))
+		if err != nil {
+			return nil, err
+		}
+		steps := append([]mutate.Step{m.stateStep(nd, dom)}, ss...)
+		return m.finish(res, append(steps, extra...), spec.DryRun, "updated")
+	}
 	return m.commitDomain(res, dom, nd, all, spec.DryRun, "updated", false)
 }
 
@@ -1085,6 +1111,11 @@ type Overview struct {
 	Setup          Setup           `json:"setup"`
 	DovecotVersion string          `json:"dovecot_version"`
 	Domains        []DomainSummary `json:"domains"`
+	// What this server can offer: spam filtering needs rspamd (and Redis),
+	// filters and vacation replies Dovecot's Sieve plugin.
+	SpamAvailable  bool   `json:"spam_available"`
+	SpamProblem    string `json:"spam_problem,omitempty"`
+	SieveAvailable bool   `json:"sieve_available"`
 }
 
 func (m *Manager) Overview() (*Overview, error) {
@@ -1097,7 +1128,14 @@ func (m *Manager) Overview() (*Overview, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Overview{Setup: s, DovecotVersion: m.DovecotVersion, Domains: []DomainSummary{}}
+	o := &Overview{Setup: s, DovecotVersion: m.DovecotVersion, Domains: []DomainSummary{}, SieveAvailable: m.sieveOn()}
+	probe := s
+	probe.Spam.Enabled = true
+	if err := m.spamChecks(probe); err != nil {
+		o.SpamProblem = err.Error()
+	} else {
+		o.SpamAvailable = true
+	}
 	for _, d := range ds {
 		o.Domains = append(o.Domains, DomainSummary{Domain: d.Domain, User: d.User, Mailboxes: len(d.Mailboxes), Aliases: len(d.Aliases)})
 	}
