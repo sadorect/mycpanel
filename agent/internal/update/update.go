@@ -57,12 +57,12 @@ type Release struct {
 
 // Run is the last update, as the installer reports it.
 type Run struct {
-	State    string    `json:"state"` // started, running, done, failed, rolled-back
-	From     string    `json:"from"`
-	To       string    `json:"to"`
-	Started  time.Time `json:"started"`
+	State    string     `json:"state"` // started, running, done, failed, rolled-back
+	From     string     `json:"from"`
+	To       string     `json:"to"`
+	Started  time.Time  `json:"started"`
 	Finished *time.Time `json:"finished,omitempty"`
-	Message  string    `json:"message,omitempty"`
+	Message  string     `json:"message,omitempty"`
 }
 
 // Running is whether the update has not finished.
@@ -70,14 +70,14 @@ func (r *Run) Running() bool { return r != nil && (r.State == "started" || r.Sta
 
 // Status is what the panel shows.
 type Status struct {
-	Current    string    `json:"current"`
-	Latest     *Release  `json:"latest,omitempty"`
-	Available  bool      `json:"available"`
-	Settings   Settings  `json:"settings"`
+	Current    string     `json:"current"`
+	Latest     *Release   `json:"latest,omitempty"`
+	Available  bool       `json:"available"`
+	Settings   Settings   `json:"settings"`
 	CheckedAt  *time.Time `json:"checked_at,omitempty"`
-	CheckError string    `json:"check_error,omitempty"`
-	Last       *Run      `json:"last,omitempty"`
-	Log        string    `json:"log"`
+	CheckError string     `json:"check_error,omitempty"`
+	Last       *Run       `json:"last,omitempty"`
+	Log        string     `json:"log"`
 }
 
 type checkCache struct {
