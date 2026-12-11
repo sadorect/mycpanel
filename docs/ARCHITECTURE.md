@@ -1267,6 +1267,39 @@ at once, at most 500 rows per result shown, 60 seconds per request).
   server's files or its password tables, create databases or logins, or
   become another role.
 
+### API tokens and REST API (step 26f)
+
+Settings > API tokens (behind password confirmation) creates personal
+access tokens (Laravel Sanctum) for scripts: a name, **read only** or
+**read and change**, and an expiry (30/90/365 days or never). The token is
+shown once (`ID|mycp_…`, a prefix secret scanners can match); only its
+hash is stored. Revoking it stops it at once.
+
+The API lives at `/api/v1`, answers JSON, takes `Authorization: Bearer
+TOKEN`, and is limited to 120 requests a minute per token.
+
+| Method and path | Ability | Does |
+|---|---|---|
+| `GET /me` | read | the account, the token, plan usage |
+| `GET /sites`, `GET /sites/{domain}` | read | the account's sites |
+| `GET /sites/{domain}/stats?days=` | read | visitor statistics (as 26b) |
+| `GET /sites/{domain}/logs?file=&lines=&grep=` | read | log tail (access, error, php-error, php-slow) |
+| `GET /sites/{domain}/mailboxes` | read | mailboxes and usage |
+| `GET /databases` | read | the account's databases |
+| `GET /wordpress/{id}` | read | an install's progress; the admin password once, to a write token |
+| `POST /sites/{domain}/mailboxes` | write | a mailbox (`local`, `quota_mb`); its password in the answer, once |
+| `DELETE /sites/{domain}/mailboxes/{local}` | write | removes a mailbox |
+| `POST /sites/{domain}/wordpress` | write | starts a one-click install (`title`, `admin`, `email`) |
+
+- A token acts only on its owner's own sites, also for admins: no token can
+  administer the server, and other accounts' sites answer 404.
+- Browser sessions never authenticate API calls (Sanctum's stateful mode
+  is off), so the API needs no CSRF exemptions.
+- Disabled or unverified accounts get 403; their tokens stay but do
+  nothing. Plan limits apply as in the panel.
+- Audit entries of API changes carry `via: api token "NAME"`; creating and
+  revoking tokens is audited.
+
 ### Self-update (step 25)
 
 - **Finding releases**: with `--updates` the agent lists GitHub's releases
@@ -1390,7 +1423,7 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens | matching agent operations |
+| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens and REST API (26f, done) | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

@@ -1,0 +1,27 @@
+<?php
+
+use App\Http\Controllers\Api\V1\AccountController;
+use App\Http\Controllers\Api\V1\MailboxController;
+use App\Http\Controllers\Api\V1\WordPressController;
+use Illuminate\Support\Facades\Route;
+
+// REST API v1: personal access tokens (Settings > API tokens), the
+// token owner's own sites only. "read" tokens may only read; "write"
+// tokens may also change things.
+Route::prefix('v1')->middleware(['auth:sanctum', 'api.active', 'throttle:api'])->name('api.')->group(function () {
+    Route::middleware('abilities:read')->group(function () {
+        Route::get('me', [AccountController::class, 'me'])->name('me');
+        Route::get('sites', [AccountController::class, 'sites'])->name('sites');
+        Route::get('sites/{domain}', [AccountController::class, 'show'])->name('site');
+        Route::get('sites/{domain}/stats', [AccountController::class, 'stats'])->name('stats');
+        Route::get('sites/{domain}/logs', [AccountController::class, 'logs'])->name('logs');
+        Route::get('sites/{domain}/mailboxes', [MailboxController::class, 'index'])->name('mailboxes');
+        Route::get('databases', [AccountController::class, 'databases'])->name('databases');
+        Route::get('wordpress/{id}', [WordPressController::class, 'show'])->whereNumber('id')->name('wordpress.show');
+    });
+    Route::middleware('abilities:write')->group(function () {
+        Route::post('sites/{domain}/mailboxes', [MailboxController::class, 'store'])->name('mailboxes.store');
+        Route::delete('sites/{domain}/mailboxes/{local}', [MailboxController::class, 'destroy'])->name('mailboxes.destroy');
+        Route::post('sites/{domain}/wordpress', [WordPressController::class, 'store'])->name('wordpress.store');
+    });
+});

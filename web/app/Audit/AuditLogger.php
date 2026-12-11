@@ -31,6 +31,10 @@ class AuditLogger
     {
         $actor ??= self::$actorOverride ?? Auth::user();
         $request = request();
+        // what an API token did says so, and which token
+        if ($request?->is('api/*') && $actor instanceof User && ($token = $actor->currentAccessToken()) && isset($token->name)) {
+            $metadata['via'] = 'api token "'.$token->name.'"';
+        }
 
         try {
             AuditLog::create([
