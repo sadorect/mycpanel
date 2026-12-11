@@ -33,6 +33,10 @@ new #[Title('Mail & DNS settings')] class extends Component {
     public float $rejectScore = 15;
     public bool $srs = false;
 
+    public int $defaultPerHour = 0;
+    /** @var array<string, string> per account: '' = the default, else recipients per hour (0 = may not send) */
+    public array $accountLimits = [];
+
     /** dns | setup | teardown */
     public ?string $action = null;
     public ?array $preview = null;
@@ -69,6 +73,10 @@ new #[Title('Mail & DNS settings')] class extends Component {
             $this->rejectScore = (float) (($spam['reject_score'] ?? 0) ?: 15);
             // on by default where postsrsd is installed
             $this->srs = ($m['enabled'] ?? false) ? (bool) ($m['srs'] ?? false) : (bool) ($ov['srs_available'] ?? false);
+            $this->defaultPerHour = (int) ($m['limits']['default_per_hour'] ?? 0);
+            foreach ($m['limits']['accounts'] ?? [] as $user => $n) {
+                $this->accountLimits[$user] = (string) $n;
+            }
         } catch (AgentException $e) {
             $this->mailOn = $e->getCode() !== 503;
         }
@@ -107,7 +115,22 @@ new #[Title('Mail & DNS settings')] class extends Component {
             'dns' => $agent->setDnsSettings($this->dnsSettings(), $dryRun),
             'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun, $this->spamSettings(), $this->srs),
             'teardown' => $agent->mailTeardown($dryRun),
+            'limits' => $agent->setMailLimits($this->defaultPerHour, $this->limitOverrides(), $dryRun),
         };
+    }
+
+    /** @return array<string, int> */
+    private function limitOverrides(): array
+    {
+        $out = [];
+        foreach ($this->accountLimits as $user => $n) {
+            if (trim((string) $n) !== '') {
+                $out[$user] = (int) $n;
+            }
+        }
+        ksort($out);
+
+        return $out;
     }
 
     private function spamSettings(): array
@@ -118,7 +141,11 @@ new #[Title('Mail & DNS settings')] class extends Component {
     public function ask(string $action): void
     {
         $this->authorizeAdmin();
-        abort_unless(in_array($action, ['dns', 'setup', 'teardown'], true), 400);
+        abort_unless(in_array($action, ['dns', 'setup', 'teardown', 'limits'], true), 400);
+        if ($action === 'limits') {
+            $this->validate(['defaultPerHour' => ['integer', 'min:0', 'max:100000'], 'accountLimits.*' => ['nullable', 'integer', 'min:0', 'max:100000']],
+                [], ['accountLimits.*' => __('limit')]);
+        }
         if ($action === 'dns') {
             $this->validate(['ttl' => ['integer', 'min:60', 'max:604800'], 'hostmaster' => ['nullable', 'email']]);
         }
@@ -155,8 +182,9 @@ new #[Title('Mail & DNS settings')] class extends Component {
             'dns' => $this->dnsSettings(),
             'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit, 'spam' => $this->spamSettings(), 'srs' => $this->srs],
             'teardown' => [],
+            'limits' => ['default_per_hour' => $this->defaultPerHour, 'accounts' => $this->limitOverrides()],
         };
-        AuditLogger::record(['dns' => 'dns.settings_changed', 'setup' => 'mail.setup', 'teardown' => 'mail.teardown'][$this->action], null, $meta + ['status' => $res['status'] ?? null]);
+        AuditLogger::record(['dns' => 'dns.settings_changed', 'setup' => 'mail.setup', 'teardown' => 'mail.teardown', 'limits' => 'mail.limits_changed'][$this->action], null, $meta + ['status' => $res['status'] ?? null]);
         Flux::modal('settings-change')->close();
         Flux::toast(variant: 'success', text: __('Saved.'));
         $this->reset('action', 'preview');
@@ -166,13 +194,17 @@ new #[Title('Mail & DNS settings')] class extends Component {
     {
         $this->authorizeAdmin();
         $mail = null;
+        $sending = [];
         try {
             $mail = $this->mailOn ? app(AgentClient::class)->mailOverview() : null;
+            if ($mail['setup']['spam']['enabled'] ?? false) {
+                $sending = app(AgentClient::class)->mailSending();
+            }
         } catch (AgentException $e) {
             report($e);
         }
 
-        return ['mail' => $mail, 'httpsSites' => Domain::where('https', true)->orderBy('domain')->pluck('domain')->all()];
+        return ['mail' => $mail, 'sending' => $sending, 'httpsSites' => Domain::where('https', true)->orderBy('domain')->pluck('domain')->all()];
     }
 
     private function authorizeAdmin(): void
@@ -246,6 +278,23 @@ new #[Title('Mail & DNS settings')] class extends Component {
                     </div>
                 @endif
             @endif
+            @if (! empty($mail['host_records']))
+                <flux:separator />
+                <flux:heading>{{ __('Mail sent by sites on this server') }}</flux:heading>
+                <flux:text size="sm">{{ __('Mail from PHP\'s mail() and sendmail is signed with the mail domain\'s key, or with the host name\'s key when it comes from ACCOUNT@:h.', ['h' => $mail['setup']['hostname'] ?? '']) }}
+                    {{ ! empty($mail['host_zone']) ? __('These records are published in the zone :z, hosted here.', ['z' => $mail['host_zone']]) : __('Publish these records where the DNS of the host name is hosted:') }}</flux:text>
+                <flux:table>
+                    <flux:table.rows>
+                        @foreach ($mail['host_records'] as $r)
+                            <flux:table.row data-test="host-record">
+                                <flux:table.cell class="font-mono text-xs">{{ $r['name'] }}</flux:table.cell>
+                                <flux:table.cell>{{ $r['type'] }}</flux:table.cell>
+                                <flux:table.cell class="max-w-md"><flux:input :value="$r['value']" readonly copyable size="sm" class="font-mono text-xs" /></flux:table.cell>
+                            </flux:table.row>
+                        @endforeach
+                    </flux:table.rows>
+                </flux:table>
+            @endif
             <flux:separator />
             <flux:heading>{{ __('Forwarded mail') }}</flux:heading>
             @if ($mail['srs_available'] ?? false)
@@ -265,9 +314,43 @@ new #[Title('Mail & DNS settings')] class extends Component {
         @endif
     </flux:card>
 
+    @if ($mailOn && ($mail['setup']['spam']['enabled'] ?? false))
+        <flux:card class="space-y-4" data-test="sending-limits">
+            <flux:heading size="lg">{{ __('Sending limits') }}</flux:heading>
+            <flux:text size="sm">{{ __('Recipients each hosting account may send to per hour, through its mailboxes or from its sites (PHP mail(), sendmail). Mail beyond the limit is deferred and retried later; an account limited to 0 cannot send at all.') }}</flux:text>
+            <flux:input wire:model="defaultPerHour" type="number" min="0" class="max-w-xs" :label="__('Default per account (0 = no limit)')" />
+            <flux:table>
+                <flux:table.columns>
+                    <flux:table.column>{{ __('Account') }}</flux:table.column>
+                    <flux:table.column>{{ __('Sent this hour') }}</flux:table.column>
+                    <flux:table.column>{{ __('Own limit (empty = default)') }}</flux:table.column>
+                </flux:table.columns>
+                <flux:table.rows>
+                    @foreach ($sending as $a)
+                        <flux:table.row :key="'lim-'.$a['user']" data-test="sending-row">
+                            <flux:table.cell class="font-mono">{{ $a['user'] }}</flux:table.cell>
+                            <flux:table.cell>
+                                {{ $a['sent'] >= 0 ? $a['sent'] : '?' }}
+                                @if ($a['limit'] === 0)
+                                    <flux:badge size="sm" color="red">{{ __('may not send') }}</flux:badge>
+                                @elseif ($a['limit'] > 0 && $a['sent'] >= $a['limit'])
+                                    <flux:badge size="sm" color="amber">{{ __('limit reached') }}</flux:badge>
+                                @elseif ($a['limit'] > 0)
+                                    <span class="text-zinc-500">/ {{ $a['limit'] }}</span>
+                                @endif
+                            </flux:table.cell>
+                            <flux:table.cell><flux:input wire:model="accountLimits.{{ $a['user'] }}" type="number" min="0" size="sm" class="max-w-32" /></flux:table.cell>
+                        </flux:table.row>
+                    @endforeach
+                </flux:table.rows>
+            </flux:table>
+            <div><flux:button variant="primary" wire:click="ask('limits')">{{ __('Review and save') }}</flux:button></div>
+        </flux:card>
+    @endif
+
     <flux:modal name="settings-change" class="max-w-2xl">
         <div class="space-y-4">
-            <flux:heading size="lg">{{ match ($action) { 'dns' => __('Save DNS settings'), 'setup' => __('Set up mail'), 'teardown' => __('Turn mail off'), default => '' } }}</flux:heading>
+            <flux:heading size="lg">{{ match ($action) { 'dns' => __('Save DNS settings'), 'setup' => __('Set up mail'), 'teardown' => __('Turn mail off'), 'limits' => __('Save sending limits'), default => '' } }}</flux:heading>
             @if ($preview)
                 <ol class="list-decimal space-y-1 ps-5 text-sm">
                     @foreach ($preview['steps'] ?? [] as $s)

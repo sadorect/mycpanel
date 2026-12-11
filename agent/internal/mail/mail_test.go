@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -454,8 +455,14 @@ func TestDomainsMailboxesAndAliasesBecomeTablesPostfixReads(t *testing.T) {
 	if _, err := r.m.DisableDomain(DomainSpec{Domain: "shop.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if lookup(t, filepath.Join(maps, "domains"), "shop.com") != "" || r.m.Contrib("shop.com") != nil {
+	if lookup(t, filepath.Join(maps, "domains"), "shop.com") != "" {
 		t.Error("domain still served")
+	}
+	// only the mail host name's own records (mail.shop.com) stay in the zone
+	for _, rec := range r.m.Contrib("shop.com") {
+		if rec.Name != "mail" && !strings.HasSuffix(rec.Name, "._domainkey.mail") {
+			t.Errorf("record left: %+v", rec)
+		}
 	}
 	if _, err := os.Stat(r.m.dkimKeyPath("shop.com")); err == nil {
 		t.Error("DKIM key kept")
@@ -866,5 +873,232 @@ func TestSenderRewritingForForwardedMail(t *testing.T) {
 	}
 	if got := r.postconf(t, "-n"); got != before {
 		t.Errorf("main.cf not restored:\n%s\nwant\n%s", got, before)
+	}
+}
+
+func TestSendingLimits(t *testing.T) {
+	r := newRig(t)
+	r.setup(t)
+	r.m.Now = time.Now
+	if _, err := r.m.SetLimits(LimitsSpec{DefaultPerHour: 3}); domains.KindOf(err) != domains.KindInvalid {
+		t.Fatalf("without spam filtering: %v", err)
+	}
+	// rspamd for real when RSPAMD_RUN names a wrapper (see rspamdRun), with its own Redis
+	live := os.Getenv("RSPAMD_RUN") != "" && have("redis-server") && have("rspamc")
+	if live {
+		port := freePort(t)
+		redis := exec.Command("redis-server", "--port", port, "--bind", "127.0.0.1", "--save", "", "--appendonly", "no")
+		if err := redis.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer redis.Process.Kill()
+		r.m.RedisAddr = "127.0.0.1:" + port
+	}
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.EnableDomain(DomainSpec{Domain: "shop.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []LimitsSpec{{DefaultPerHour: -1}, {Accounts: map[string]int{"nobody": 5}}, {Accounts: map[string]int{"shop": maxPerHour + 1}}} {
+		if _, err := r.m.SetLimits(bad); domains.KindOf(err) != domains.KindInvalid {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	r.calls = nil
+	res, err := r.m.SetLimits(LimitsSpec{DefaultPerHour: 50, Accounts: map[string]int{"shop": 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lua, _ := os.ReadFile(r.m.limitScriptPath())
+	for _, want := range []string{`["shop.com"] = 2001,`, "[2001] = 2, -- shop", "local default_limit = 50"} {
+		if !strings.Contains(string(lua), want) {
+			t.Errorf("script lacks %s:\n%s", want, lua)
+		}
+	}
+	if !strings.Contains(strings.Join(res.Steps, "\n"), "rspamadm configtest") || !hasCall(r.calls, "systemctl reload -- rspamd.service") {
+		t.Errorf("steps %v calls %v", res.Steps, r.calls)
+	}
+	if res, _ := r.m.SetLimits(LimitsSpec{DefaultPerHour: 50, Accounts: map[string]int{"shop": 2}}); res.Status != "unchanged" {
+		t.Error(res.Status)
+	}
+	// a script of the admin's own is not overwritten
+	os.WriteFile(r.m.limitScriptPath(), []byte("-- mine\n"), 0o644)
+	if _, err := r.m.SetLimits(LimitsSpec{DefaultPerHour: 10}); domains.KindOf(err) != domains.KindConflict {
+		t.Errorf("foreign script: %v", err)
+	}
+	os.WriteFile(r.m.limitScriptPath(), lua, 0o644)
+
+	if live {
+		rspamdRun(t, r)
+	}
+	if a, err := r.m.Sending(); err != nil || len(a) != 1 || a[0].User != "shop" || a[0].Limit != 2 || !a[0].Own {
+		t.Errorf("sending %+v %v", a, err)
+	} else if live && a[0].SentHour < 5 {
+		t.Errorf("counted %d", a[0].SentHour)
+	}
+
+	// spam filtering off: the script goes
+	if _, err := r.m.DisableDomain(DomainSpec{Domain: "shop.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", Spam: &SpamSettings{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.m.limitScriptPath()); err == nil {
+		t.Error("script left")
+	}
+}
+
+// rspamdRun starts rspamd with the rig's configuration and checks what it
+// decides for mail from a mailbox and mail sent on the server.
+func rspamdRun(t *testing.T, r *rig) {
+	local := filepath.Join(r.m.RspamdDir, "local.d")
+	port := freePort(t)
+	for name, c := range map[string]string{
+		"worker-normal.inc": `bind_socket = "127.0.0.1:` + port + `";`, "worker-controller.inc": `bind_socket = "127.0.0.1:` + freePort(t) + `";`,
+		"worker-proxy.inc": `bind_socket = "127.0.0.1:` + freePort(t) + `";`, "logging.inc": "type = \"console\";\nlevel = \"info\";",
+	} {
+		os.WriteFile(filepath.Join(local, name), []byte(c+"\n"), 0o644)
+	}
+	logf := filepath.Join(r.dir, "rspamd.log")
+	lf, _ := os.Create(logf)
+	cmd := exec.Command(os.Getenv("RSPAMD_RUN"))
+	cmd.Env = append(os.Environ(), "RSPAMD_LOCAL="+local, "RSPAMD_STATE="+filepath.Join(r.dir, "rspamd-state"))
+	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); cmd.Wait() }()
+	up := false
+	for i := 0; i < 120 && !up; i++ {
+		if c, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
+			c.Close()
+			up = true
+		} else {
+			time.Sleep(time.Second)
+		}
+	}
+	if !up {
+		b, _ := os.ReadFile(logf)
+		t.Fatalf("rspamd did not start:\n%s", tail(string(b), 3000))
+	}
+	msg := func(received string) string {
+		p := filepath.Join(r.dir, "m.eml")
+		os.WriteFile(p, []byte(received+"From: info@shop.com\r\nTo: a@example.org\r\nSubject: hello\r\nMessage-ID: <x@shop.com>\r\nDate: Thu, 10 Dec 2026 12:00:00 +0000\r\n\r\nhello there\r\n"), 0o644)
+		return p
+	}
+	check := func(args ...string) string {
+		out, err := exec.Command("rspamc", append([]string{"-h", "127.0.0.1:" + port}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("rspamc: %v\n%s", err, out)
+		}
+		for _, l := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(l, "Action:") {
+				return strings.TrimSpace(strings.TrimPrefix(l, "Action:"))
+			}
+		}
+		return string(out)
+	}
+	two := []string{"--rcpt", "a@example.org", "--rcpt", "b@example.org"}
+	if a := check(append(append([]string{"--user", "info@shop.com", "--ip", "198.51.100.7"}, two...), msg(""))...); a == "soft reject" {
+		t.Errorf("first two recipients: %s", a)
+	}
+	if a := check(append(append([]string{"--user", "info@shop.com", "--ip", "198.51.100.7"}, two...), msg(""))...); a != "soft reject" {
+		b, _ := os.ReadFile(logf)
+		t.Errorf("over the limit: %q\n%s", a, tail(string(b), 3000))
+	}
+	// sent on this server (no client address): known by its user id
+	local1 := "Received: by mail.shop.com (Postfix, from userid 2001)\r\n\tid 4ABC; Thu, 10 Dec 2026 12:00:00 +0000 (UTC)\r\n"
+	if a := check("--rcpt", "a@example.org", msg(local1)); a != "soft reject" {
+		t.Errorf("local mail over the limit: %q", a)
+	}
+	system := strings.Replace(local1, "2001", "33", 1)
+	if a := check("--rcpt", "a@example.org", msg(system)); a == "soft reject" || a == "reject" {
+		t.Errorf("system user limited: %q", a)
+	}
+	// a suspended account cannot send at all
+	if _, err := r.m.SetLimits(LimitsSpec{DefaultPerHour: 50, Accounts: map[string]int{"shop": 0}}); err != nil {
+		t.Fatal(err)
+	}
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP) // what "systemctl reload" does
+	a := ""
+	for i := 0; i < 90 && a != "reject"; i++ {
+		time.Sleep(time.Second)
+		a = check("--rcpt", "a@example.org", msg(local1))
+	}
+	if a != "reject" {
+		b, _ := os.ReadFile(logf)
+		t.Errorf("suspended: %q\n%s", a, tail(string(b), 3000))
+	}
+	r.m.SetLimits(LimitsSpec{DefaultPerHour: 50, Accounts: map[string]int{"shop": 2}})
+}
+
+func tail(s string, n int) string {
+	if len(s) > n {
+		return s[len(s)-n:]
+	}
+	return s
+}
+
+func TestHostKeySignsMailSentOnTheServer(t *testing.T) {
+	r := newRig(t)
+	r.m.ZoneHosted = func(z string) bool { return z == "shop.com" }
+	r.setup(t)
+	if got := r.postconf(t, "-h", "myorigin"); got != "$myhostname" {
+		t.Errorf("myorigin %q", got)
+	}
+	o, _ := r.m.Overview()
+	sel := o.Setup.HostSelector
+	key := r.m.dkimKeyPath("mail.shop.com")
+	if fi, err := os.Stat(key); err != nil || fi.Mode().Perm() != 0o600 || sel == "" {
+		t.Fatalf("host key %v %v %q", fi, err, sel)
+	}
+	kt, _ := os.ReadFile(filepath.Join(r.m.DKIMDir, "KeyTable"))
+	st, _ := os.ReadFile(filepath.Join(r.m.DKIMDir, "SigningTable"))
+	if !strings.Contains(string(kt), sel+"._domainkey.mail.shop.com mail.shop.com:"+sel+":"+key) || !strings.Contains(string(st), "*@mail.shop.com "+sel+"._domainkey.mail.shop.com") {
+		t.Errorf("tables:\n%s\n%s", kt, st)
+	}
+	if len(o.HostRecords) != 2 || o.HostZone != "shop.com" || !strings.Contains(o.HostRecords[1].Value, o.Setup.HostDKIMPublic) || o.Setup.HostDKIMPublic == "" {
+		t.Errorf("records %+v zone %q", o.HostRecords, o.HostZone)
+	}
+	if !strings.Contains(strings.Join(r.refresh, " "), "shop.com") {
+		t.Errorf("zone not refreshed: %v", r.refresh)
+	}
+	// the published key is the one OpenDKIM signs with
+	pemBytes, _ := os.ReadFile(key)
+	blk, _ := pem.Decode(pemBytes)
+	priv, _ := x509.ParsePKCS1PrivateKey(blk.Bytes)
+	pub, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if base64.StdEncoding.EncodeToString(pub) != o.Setup.HostDKIMPublic {
+		t.Error("published key differs")
+	}
+	got := map[string]string{}
+	for _, rec := range r.m.Contrib("shop.com") {
+		got[rec.Name+" "+rec.Type] = rec.Value
+	}
+	if got["mail TXT"] != "v=spf1 a mx ~all" || !strings.HasPrefix(got[sel+"._domainkey.mail TXT"], "v=DKIM1;") {
+		t.Errorf("contrib %v", got)
+	}
+	// saving again keeps the key; a new host name gets a new one
+	r.setup(t)
+	if o2, _ := r.m.Overview(); o2.Setup.HostDKIMPublic != o.Setup.HostDKIMPublic {
+		t.Error("key replaced without reason")
+	}
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mx.shop.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(key); err == nil {
+		t.Error("old host key left")
+	}
+	if _, err := os.Stat(r.m.dkimKeyPath("mx.shop.com")); err != nil {
+		t.Error(err)
+	}
+	if _, err := r.m.Teardown(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.m.dkimKeyPath("mx.shop.com")); err == nil {
+		t.Error("teardown left the host key")
 	}
 }

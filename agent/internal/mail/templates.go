@@ -13,6 +13,8 @@ const marker = "managed-by: mycpanel"
 func (m *Manager) mainParams(s Setup, cert, key string) [][2]string {
 	ps := [][2]string{
 		{"myhostname", s.Hostname},
+		// mail sent on this server without a From comes from ACCOUNT@HOSTNAME (signed with the host key)
+		{"myorigin", "$myhostname"},
 		{"smtpd_tls_cert_file", cert},
 		{"smtpd_tls_key_file", key},
 		{"tls_server_sni_maps", m.sniMap()},

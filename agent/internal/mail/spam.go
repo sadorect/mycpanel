@@ -173,8 +173,21 @@ func (m *Manager) spamSteps(old, ns Setup) ([]mutate.Step, error) {
 			changed = true
 		}
 	}
-	if extra, ok := m.limitScriptStep(ns); ok {
-		steps = append(steps, extra)
+	// the sending limits script: written by the shared sync steps (it
+	// lists the mail domains), removed here
+	if ns.Spam.Enabled {
+		if err := m.limitScriptConflict(); err != nil {
+			return nil, err
+		}
+		all, err := m.Domains()
+		if err != nil {
+			return nil, err
+		}
+		if cur, err := os.ReadFile(m.limitScriptPath()); err != nil || string(cur) != m.renderLimits(ns, all) {
+			changed = true
+		}
+	} else if st, ok := m.limitScriptRemove(); ok {
+		steps = append(steps, st)
 		changed = true
 	}
 	switch {

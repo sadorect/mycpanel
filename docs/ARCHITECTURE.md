@@ -85,6 +85,7 @@ and will be retired once auth and files are ported.
 | `POST /v1/mail/mailboxes` `{"domain","local","quota_mb","password","dry_run"}` | create a mailbox; a generated password is returned once (never logged). `/update` (quota), `/password` (new password returned once), `/delete` (the mail goes too; refused while a forwarder points at it) |
 | `POST /v1/mail/aliases` `{"domain","aliases":[{"local","to"}],"dry_run"}` | replace a domain's forwarders; `local: "*"` is the catch-all |
 | `POST /v1/mail/filters` `{"domain","local","filters":[{"field","header","match","value","action","target"}],"vacation":{"enabled","subject","body","start","end","days"},"dry_run"}` | replace a mailbox's Sieve filters (from/to/subject/header; contains/is/not_contains; move/forward/copy/discard) and vacation answer; the generated script is compiled with `sievec` before it is written |
+| `POST /v1/mail/limits` `{"default_per_hour","accounts":{"USER":n},"dry_run"}` / `GET /v1/mail/sending` | sending limits per hosting account (recipients per hour; 0 = may not send; needs spam filtering) / each account's limit and recipients this hour (from Redis) |
 | `GET /v1/limits?user=` | defaults, whether disk quotas are enforced (and why not), and each account's limits (`custom` or following the defaults) with usage: disk bytes/files (from the quota system, or the last scan), memory, processes and total CPU time of its slices |
 | `POST /v1/limits` `{"user","custom","limits":{"cpu_percent","memory_mb","tasks","disk_mb"},"dry_run"}` | set an account's limits (0 = no limit); `custom:false` returns it to the defaults |
 | `POST /v1/limits/defaults` `{"limits","dry_run"}` | change the defaults and apply them to every account that follows them (all restored on failure) |
@@ -605,6 +606,29 @@ once (mode 0600) and kept while the settings change, so addresses in
 flight stay valid. It runs as `postsrsd` in `/var/lib/postsrsd`, next to
 any packaged instance (which uses another socket).
 
+**Sending limits.** A rule in `/etc/rspamd/rspamd.local.lua` (ours,
+with the marker; one of the admin's own there is refused) counts the
+recipients each hosting account sends to per hour in Redis
+(`mycpanel:sent:UID:HOUR`, expiring after two hours) and defers mail
+beyond the account's limit (`soft reject`: clients and Postfix's pickup
+retry later); an account limited to 0 is refused outright. The account
+is the owner of the logged-in mailbox's domain or, for mail without a
+client address (PHP's `mail()`, sendmail, through `non_smtpd_milters`),
+the user id Postfix's pickup writes into the first Received header;
+user ids below 1000 (system mail) are not counted. Counting by user id
+means new accounts get the default without a rewrite; the script lists
+only the mail domains and accounts with limits of their own, and is
+rewritten (and rspamd reloaded) when those change. PHP pools set
+`mail.add_x_header`, so each message names the script that sent it.
+
+**Signing mail sent on the server.** `myorigin` becomes `$myhostname`,
+so mail without a From comes from `ACCOUNT@HOSTNAME`; setup creates a
+DKIM key for the host name (replaced when it changes) and OpenDKIM signs
+`*@HOSTNAME` with it. Its SPF (`v=spf1 a mx ~all`) and DKIM records are
+published when the host name's zone is hosted here, and listed on the
+settings page otherwise. Mail with a From of a mail domain was already
+signed with that domain's key; a site domain without mail is not signed.
+
 Verified: real `rspamadm configtest` (rspamd 3.8, sandboxed with bwrap)
 accepts the local.d files and rejects a broken one; `doveconf` and
 `sievec` of Dovecot 2.3.21 (Pigeonhole 0.5.21) and 2.4.2 accept the
@@ -613,7 +637,12 @@ message (vacation sent, message stored in the filter's folder); real
 postsrsd 2.0.11 started from the generated configuration answers
 Postfix's `postmap -q` over the socketmap (forward to `SRS0=...`, reverse
 back, our domains left alone), and turning SRS off and tearing down
-restore `main.cf`.
+restore `main.cf`; a real rspamd with the generated configuration and
+its own Redis, checked with `rspamc`: a mailbox over its account's limit
+is deferred, mail with a pickup Received header for the account's user
+id counts and is deferred, a system user id is not limited, and after a
+reload a suspended account is refused; the agent reads the counters
+back.
 
 ### Virtualmin import (step 12)
 

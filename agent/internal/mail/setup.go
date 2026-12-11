@@ -178,6 +178,8 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 	if b, err := os.ReadFile(m.mainDropIn()); err == nil && !strings.Contains(firstLine(string(b)), marker) {
 		return nil, domains.Conflict(m.mainDropIn() + " exists and was not written by mycpanel; refusing to overwrite it")
 	}
+	// the host key first: the DKIM tables name it
+	steps = append(steps, m.hostKeySteps(old, &ns)...)
 	// shared files (empty tables on first setup), certificates per name and
 	// Dovecot's main settings
 	ss, err := m.syncStepsFor(ns, all)
@@ -319,14 +321,24 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 			return m.systemctl("restart", "--", "postfix.service")
 		}},
 	)
+	refreshed := map[string]bool{}
 	for _, d := range all {
 		steps = append(steps, m.dnsStep(d.Domain)...)
+		refreshed[d.Domain] = true
+	}
+	// the host name's SPF and DKIM records
+	for _, z := range []string{m.hostZone(host), m.hostZone(old.Hostname)} {
+		if z != "" && !refreshed[z] && m.DNSRefresh != nil {
+			z := z
+			refreshed[z] = true
+			steps = append(steps, mutate.Step{Desc: "publish the host name's mail records in the zone " + z, Do: func() error { return m.DNSRefresh(z) }})
+		}
 	}
 	if first {
 		res.Notes = append(res.Notes,
 			"open these ports in the firewall: 25 (incoming mail), 465 and 587 (sending), 993 (IMAP), 995 (POP3); some providers block outgoing port 25 until asked",
 			"set the reverse DNS (PTR) of the server's address to "+host+" at the hosting provider: many receivers reject mail otherwise",
-			"PHP sites sending with mail() go through Postfix and are DKIM-signed for the panel's mail domains")
+			"PHP sites sending with mail() go through Postfix and are DKIM-signed: with a From of a mail domain by its key, otherwise (ACCOUNT@"+host+") by the host name's key, whose records are on the settings page")
 	}
 	return m.finish(res, steps, spec.DryRun, map[bool]string{true: "enabled", false: "updated"}[first])
 }
@@ -397,6 +409,9 @@ func (m *Manager) Teardown(dryRun bool) (*Result, error) {
 	steps = append(steps, m.srsSteps(s, off)...)
 	steps = append(steps, m.srsRemoveSteps()...)
 	paths := []string{m.authDropIn(), m.mainDropIn(), m.DKIMUnit}
+	if s.HostSelector != "" {
+		paths = append(paths, m.dkimKeyPath(s.Hostname))
+	}
 	if m.SieveDir != "" {
 		paths = append(paths, m.beforeScript(), strings.TrimSuffix(m.beforeScript(), ".sieve")+".svbin")
 	}
@@ -406,7 +421,11 @@ func (m *Manager) Teardown(dryRun bool) (*Result, error) {
 		if err != nil {
 			continue
 		}
-		steps = append(steps, mutate.Step{Desc: "remove " + p, Do: func() error { return removeIfExists(p) }, Undo: func() error { return writeAtomic(p, old, 0o644) }})
+		mode := os.FileMode(0o644)
+		if strings.HasSuffix(p, ".private") {
+			mode = 0o600 // a DKIM key
+		}
+		steps = append(steps, mutate.Step{Desc: "remove " + p, Do: func() error { return removeIfExists(p) }, Undo: func() error { return writeAtomic(p, old, mode) }})
 	}
 	steps = append(steps,
 		m.test("check Postfix's configuration (postfix check)", m.PostfixCheck, "postfix"),

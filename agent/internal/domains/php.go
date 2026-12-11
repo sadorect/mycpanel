@@ -241,6 +241,8 @@ php_value[max_execution_time] = {{.S.MaxExecSec}}
 php_admin_value[error_log] = {{.LogDir}}/php-error.log
 php_admin_flag[log_errors] = on
 php_admin_flag[display_errors] = off
+; mail sent with mail() names the script that sent it (to trace abuse)
+php_admin_flag[mail.add_x_header] = on
 ; confine scripts to the owner's home and PHP's shared libraries
 php_admin_value[open_basedir] = {{.Home}}:/usr/share/php
 php_admin_value[upload_tmp_dir] = {{.Home}}/tmp

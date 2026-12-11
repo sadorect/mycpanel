@@ -534,6 +534,18 @@ class AgentClient
         return $this->post('/v1/mail/setup', $body, 180);
     }
 
+    /** @return list<array{user: string, limit: int, own: bool, sent: int}> limit -1: none, 0: may not send; sent -1: unknown */
+    public function mailSending(): array
+    {
+        return $this->get('/v1/mail/sending', [], 15)['accounts'] ?? [];
+    }
+
+    /** @param  array<string, int>  $accounts  recipients per hour per hosting account (0 = may not send) */
+    public function setMailLimits(int $defaultPerHour, array $accounts, bool $dryRun = false): array
+    {
+        return $this->post('/v1/mail/limits', ['default_per_hour' => $defaultPerHour, 'accounts' => (object) $accounts, 'dry_run' => $dryRun], 120);
+    }
+
     /**
      * A mailbox's Sieve filters and vacation answer (replaced as a whole).
      *

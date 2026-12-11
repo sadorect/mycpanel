@@ -121,4 +121,12 @@ func (s *Server) mailRoutes(mux *http.ServeMux) {
 	postOp(s, mux, "/v1/mail/mailboxes/delete", "mail.mailbox_delete", off, red, func(sp mail.MailboxSpec) (any, error) { return s.Mail.DeleteMailbox(sp) })
 	postOp(s, mux, "/v1/mail/aliases", "mail.aliases", off, nil, func(sp mail.AliasesSpec) (any, error) { return s.Mail.SetAliases(sp) })
 	postOp(s, mux, "/v1/mail/filters", "mail.filters", off, nil, func(sp mail.FiltersSpec) (any, error) { return s.Mail.SetFilters(sp) })
+	postOp(s, mux, "/v1/mail/limits", "mail.limits", off, nil, func(sp mail.LimitsSpec) (any, error) { return s.Mail.SetLimits(sp) })
+	mux.HandleFunc("/v1/mail/sending", s.op("mail.sending", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if err := off(); err != nil {
+			return nil, nil, err
+		}
+		a, err := s.Mail.Sending()
+		return nil, map[string]any{"accounts": a}, err
+	}))
 }

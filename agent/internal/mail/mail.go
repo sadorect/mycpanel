@@ -87,6 +87,9 @@ type Manager struct {
 	// (socketmap:unix:mycpanel-srs, inside Postfix's queue directory), the
 	// user it runs as and its chroot ("" for neither).
 	PostSRSd, SRSDir, SRSUnit, SRSSocket, SRSMap, SRSUser, SRSChroot string
+	// MinUID: mail sent on this server by a lower user id is not counted
+	// against an account's sending limit (system users; default 1000).
+	MinUID int
 
 	mu sync.Mutex
 }
@@ -99,6 +102,10 @@ type Setup struct {
 	SizeLimitMB int          `json:"size_limit_mb"`
 	Spam        SpamSettings `json:"spam"`
 	SRS         bool         `json:"srs"`
+	Limits      Limits       `json:"limits"`
+	// the host key (mail sent on this server from ACCOUNT@HOSTNAME)
+	HostSelector   string `json:"host_selector,omitempty"`
+	HostDKIMPublic string `json:"host_dkim_public,omitempty"`
 	// Original holds main.cf values from before setup (nil = was unset).
 	Original    map[string]*string `json:"original,omitempty"`
 	MasterAdded []string           `json:"master_added,omitempty"`
@@ -378,7 +385,7 @@ func (m *Manager) renderPasswd(ds []Domain) (string, error) {
 	return b.String(), nil
 }
 
-func (m *Manager) renderDKIMTables(ds []Domain) (keyTable, signingTable string) {
+func (m *Manager) renderDKIMTables(setup Setup, ds []Domain) (keyTable, signingTable string) {
 	var k, s strings.Builder
 	head := "# " + marker + " (do not edit: changes are overwritten)\n"
 	k.WriteString(head)
@@ -387,6 +394,11 @@ func (m *Manager) renderDKIMTables(ds []Domain) (keyTable, signingTable string) 
 		name := d.Selector + "._domainkey." + d.Domain
 		fmt.Fprintf(&k, "%s %s:%s:%s\n", name, d.Domain, d.Selector, m.dkimKeyPath(d.Domain))
 		fmt.Fprintf(&s, "*@%s %s\n", d.Domain, name)
+	}
+	if setup.Enabled && hostSigned(setup, ds) {
+		name := setup.HostSelector + "._domainkey." + setup.Hostname
+		fmt.Fprintf(&k, "%s %s:%s:%s\n", name, setup.Hostname, setup.HostSelector, m.dkimKeyPath(setup.Hostname))
+		fmt.Fprintf(&s, "*@%s %s\n", setup.Hostname, name)
 	}
 	return k.String(), s.String()
 }
@@ -458,7 +470,7 @@ func (m *Manager) syncStepsFor(s Setup, ds []Domain) ([]mutate.Step, error) {
 	if st, ok := fileStep("write Dovecot's mailbox list "+m.PasswdFile, m.PasswdFile, pw, 0o640, m.owner(m.PasswdFile, ":dovecot")); ok {
 		steps = append(steps, st)
 	}
-	kt, st := m.renderDKIMTables(ds)
+	kt, st := m.renderDKIMTables(s, ds)
 	dkimChanged := false
 	for _, f := range []struct{ name, content string }{{"KeyTable", kt}, {"SigningTable", st}} {
 		p := filepath.Join(m.DKIMDir, f.name)
@@ -483,6 +495,9 @@ func (m *Manager) syncStepsFor(s Setup, ds []Domain) ([]mutate.Step, error) {
 		}
 	}
 	steps = append(steps, m.srsDomainSteps(s, ds)...)
+	if st, ok := m.limitScriptStep(s, ds); ok {
+		steps = append(steps, st, mutate.Step{Desc: "reload rspamd (sending limits know the mail domains)", Do: func() error { return m.reloadIfActive(rspamdService) }})
+	}
 	if mapsChanged {
 		steps = append(steps, mutate.Step{Desc: "reload Postfix (it reads the tables at start)", Do: func() error { return m.reloadIfActive("postfix") }})
 	}
@@ -1126,6 +1141,10 @@ type Overview struct {
 	SpamProblem    string `json:"spam_problem,omitempty"`
 	SieveAvailable bool   `json:"sieve_available"`
 	SRSAvailable   bool   `json:"srs_available"`
+	// HostRecords: SPF and DKIM for the mail host name (mail sent on this
+	// server), published automatically when HostZone is hosted here.
+	HostRecords []dns.Record `json:"host_records"`
+	HostZone    string       `json:"host_zone,omitempty"`
 }
 
 func (m *Manager) Overview() (*Overview, error) {
@@ -1134,6 +1153,7 @@ func (m *Manager) Overview() (*Overview, error) {
 		return nil, err
 	}
 	s.Original, s.MasterAdded = nil, nil
+	hr := hostRecords(s)
 	ds, err := m.Domains()
 	if err != nil {
 		return nil, err
@@ -1145,6 +1165,10 @@ func (m *Manager) Overview() (*Overview, error) {
 		o.SpamProblem = err.Error()
 	} else {
 		o.SpamAvailable = true
+	}
+	o.HostRecords = []dns.Record{}
+	if s.Enabled && hostSigned(s, ds) {
+		o.HostRecords, o.HostZone = hr, m.hostZone(s.Hostname)
 	}
 	for _, d := range ds {
 		o.Domains = append(o.Domains, DomainSummary{Domain: d.Domain, User: d.User, Mailboxes: len(d.Mailboxes), Aliases: len(d.Aliases)})
@@ -1276,11 +1300,16 @@ func within(host, zone string) (string, bool) {
 // reads state from disk only (no locks: it runs inside DNS changes that a
 // mail change may have started).
 func (m *Manager) Contrib(zone string) []dns.Record {
-	d, err := m.loadDomain(zone)
-	if err != nil || d == nil || !m.setup().Enabled {
+	s := m.setup()
+	if !s.Enabled {
 		return nil
 	}
-	return m.records(d, true)
+	var out []dns.Record
+	if d, err := m.loadDomain(zone); err == nil && d != nil {
+		out = m.records(d, true)
+	}
+	ds, _ := m.Domains()
+	return append(out, hostRecordsIn(s, zone, ds)...)
 }
 
 // ---- helpers -----------------------------------------------------------

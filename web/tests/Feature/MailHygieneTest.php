@@ -156,4 +156,43 @@ class MailHygieneTest extends TestCase
         Livewire::actingAs($other)->test('pages::mail')->set('domain', 'shop.com')->assertForbidden();
         Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/mail/filters'));
     }
+
+    public function test_admin_sets_sending_limits_and_sees_what_accounts_sent(): void
+    {
+        Http::fake([
+            'agent/v1/mail/limits' => Http::response(['status' => 'planned', 'steps' => ["write rspamd's sending limits /etc/rspamd/rspamd.local.lua"]]),
+            'agent/v1/mail/sending' => Http::response(['accounts' => [
+                ['user' => 'blog', 'limit' => 200, 'own' => false, 'sent' => 12],
+                ['user' => 'shop', 'limit' => 50, 'own' => true, 'sent' => 50],
+                ['user' => 'spam', 'limit' => 0, 'own' => true, 'sent' => 0],
+            ]]),
+            'agent/v1/dns' => Http::response(['error' => 'off'], 503),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => true, 'hostname' => 'mail.host.net', 'spam' => ['enabled' => true],
+                'limits' => ['default_per_hour' => 200, 'accounts' => ['shop' => 50, 'spam' => 0]]], 'domains' => [], 'spam_available' => true]),
+        ]);
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.mail-dns')
+            ->assertSet('defaultPerHour', 200)->assertSet('accountLimits', ['shop' => '50', 'spam' => '0'])
+            ->assertSee('Sending limits')->assertSee('limit reached')->assertSee('may not send')
+            ->set('accountLimits.blog', '-3')->call('ask', 'limits')->assertHasErrors('accountLimits.blog')
+            ->set('accountLimits.blog', '20')->set('accountLimits.shop', '')
+            ->call('ask', 'limits')->assertSee('rspamd.local.lua')->call('apply');
+
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/mail/limits') && $r['dry_run'] === false
+            && $r['default_per_hour'] === 200 && (array) $r['accounts'] === ['blog' => 20, 'spam' => 0]);
+        $this->assertSame(['default_per_hour' => 200, 'accounts' => ['blog' => 20, 'spam' => 0], 'status' => 'planned'], AuditLog::where('event', 'mail.limits_changed')->sole()->metadata);
+    }
+
+    public function test_limits_need_spam_filtering_and_host_records_are_listed(): void
+    {
+        Http::fake([
+            'agent/v1/dns' => Http::response(['error' => 'off'], 503),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => true, 'hostname' => 'mail.host.net', 'spam' => ['enabled' => false]], 'domains' => [],
+                'host_records' => [['name' => 'mail.host.net', 'type' => 'TXT', 'value' => 'v=spf1 a mx ~all'], ['name' => 'mc202612._domainkey.mail.host.net', 'type' => 'TXT', 'value' => 'v=DKIM1; k=rsa; p=MIIB']]]),
+        ]);
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.mail-dns')
+            ->assertDontSee('Sending limits')->assertSee('mc202612._domainkey.mail.host.net')->assertSee('Publish these records');
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/mail/sending'));
+    }
 }
