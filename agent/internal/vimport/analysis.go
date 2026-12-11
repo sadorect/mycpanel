@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/certs"
+	"github.com/sadorect/mycpanel/agent/internal/dns"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 )
 
@@ -62,14 +63,24 @@ type Domain struct {
 	Aliases        []string   `json:"aliases,omitempty"`
 	Mail           bool       `json:"mail"`
 	DNS            bool       `json:"dns"`
-	Exists         bool       `json:"exists"`
-	Import         bool       `json:"import"`
-	Notes          []string   `json:"notes,omitempty"`
+	// what comes along: mailbox addresses, forwarders, zone records
+	Mailboxes   []string `json:"mailboxes,omitempty"`
+	Forwarders  int      `json:"forwarders,omitempty"`
+	ZoneRecords int      `json:"zone_records,omitempty"`
+	Exists      bool     `json:"exists"`
+	Import      bool     `json:"import"`
+	Notes       []string `json:"notes,omitempty"`
 
 	settings  map[string]string
 	home      string // its home on the Virtualmin server
 	unit      string // where its home data is in the backup ("" = none)
 	sourceDoc string
+
+	mailUsers   []vmUser
+	mailAliases []vmAlias
+	plain       map[string]string
+	dkim        string
+	zone        string
 }
 
 type Account struct {
@@ -267,8 +278,18 @@ func (s *scan) visit(unit string, e *entry) error {
 			d.Databases = append(d.Databases, Database{Engine: "mysql", Source: strings.TrimPrefix(feature, "mysql_"), Size: e.size, file: e.name})
 		case strings.HasPrefix(feature, "postgres_"):
 			d.Databases = append(d.Databases, Database{Engine: "postgresql", Source: strings.TrimPrefix(feature, "postgres_"), Size: e.size, file: e.name})
+		case feature == "mail_users":
+			d.Mail, d.mailUsers = true, parseMailUsers(readSmall(e))
+		case feature == "mail_aliases":
+			d.Mail, d.mailAliases = true, parseMailAliases(readSmall(e))
+		case feature == "mail_plainpass":
+			d.plain = parseWebminFile(readSmall(e))
+		case feature == "mail_domdkim":
+			d.dkim = strings.TrimSpace(readSmall(e))
 		case strings.HasPrefix(feature, "mail"):
 			d.Mail = true
+		case feature == "dns":
+			d.DNS, d.zone = true, readSmall(e)
 		case strings.HasPrefix(feature, "dns"):
 			d.DNS = true
 		case feature == "dir":
@@ -586,6 +607,25 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 			d.Notes = append(d.Notes, "files taken from "+d.Parent+"'s home (domains/"+name+")")
 		}
 		a.Domains = append(a.Domains, *d)
+	}
+	// what of the mail and zones can come along (counted on the final list)
+	for i := range a.Domains {
+		d := &a.Domains[i]
+		if d.Kind == "alias" {
+			continue
+		}
+		var recs []dns.Record
+		if d.zone != "" {
+			recs, _, _ = dns.ParseZone(d.zone, d.Domain)
+			d.ZoneRecords = len(recs)
+		}
+		if len(d.mailUsers) > 0 || len(d.mailAliases) > 0 {
+			exp, _, _ := mailFor(a, *d, "x", false, recs)
+			for _, b := range exp.Domain.Mailboxes {
+				d.Mailboxes = append(d.Mailboxes, b.Local+"@"+d.Domain)
+			}
+			d.Forwarders = len(exp.Domain.Aliases)
+		}
 	}
 	return a, nil
 }

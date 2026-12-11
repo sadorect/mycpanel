@@ -444,7 +444,7 @@ class AgentClient
 
     /**
      * @param  list<array{virtualmin_user: string, user: string}>  $accounts
-     * @param  list<array{domain: string, import: bool, php?: string, web_dir?: string}>  $domains
+     * @param  list<array{domain: string, import: bool, php?: string, web_dir?: string, cert?: bool, aliases?: bool, mail?: bool, dns?: bool}>  $domains
      */
     public function applyImport(string $id, array $accounts, array $domains, bool $dryRun = false): array
     {

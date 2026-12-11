@@ -33,7 +33,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
     /** @var list<array{virtualmin_user: string, user: string, owner_id: int|string|null}> */
     public array $accounts = [];
 
-    /** @var list<array{domain: string, import: bool, php: string, web_dir: string, cert: bool, aliases: bool}> */
+    /** @var list<array{domain: string, import: bool, php: string, web_dir: string, cert: bool, aliases: bool, mail: bool, dns: bool}> */
     public array $domains = [];
 
     public ?string $agentError = null;
@@ -111,6 +111,8 @@ new #[Title('Import from Virtualmin')] class extends Component {
                 // the existing certificate: offered when it can be installed, ticked when browsers trust it
                 'cert' => ($d['cert']['installable'] ?? false) && (bool) ($s['cert'] ?? ($d['cert']['trusted'] ?? false)),
                 'aliases' => (bool) ($s['aliases'] ?? true),
+                'mail' => (bool) ($s['mail'] ?? true),
+                'dns' => (bool) ($s['dns'] ?? true),
             ];
         }
     }
@@ -207,6 +209,8 @@ new #[Title('Import from Virtualmin')] class extends Component {
             'domains.*.web_dir' => ['nullable', 'string', 'max:140', 'regex:'.self::WEB_DIR_RE],
             'domains.*.cert' => ['boolean'],
             'domains.*.aliases' => ['boolean'],
+            'domains.*.mail' => ['boolean'],
+            'domains.*.dns' => ['boolean'],
         ], [
             'accounts.*.user.regex' => __('3-16 lowercase letters or digits, starting with a letter.'),
             'domains.*.web_dir.regex' => __('A relative folder such as "public" (lowercase letters, digits, _ and -, up to 4 levels).'),
@@ -231,7 +235,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
         }
         $imp->forceFill(['choices' => [
             'accounts' => array_map(fn ($a) => ['virtualmin_user' => $a['virtualmin_user'], 'user' => $a['user'], 'owner_id' => (int) $a['owner_id']], $this->accounts),
-            'domains' => array_map(fn ($d) => ['domain' => $d['domain'], 'import' => (bool) $d['import'], 'php' => (string) ($d['php'] ?? ''), 'web_dir' => (string) ($d['web_dir'] ?? ''), 'cert' => (bool) ($d['cert'] ?? false), 'aliases' => (bool) ($d['aliases'] ?? true)], $this->domains),
+            'domains' => array_map(fn ($d) => ['domain' => $d['domain'], 'import' => (bool) $d['import'], 'php' => (string) ($d['php'] ?? ''), 'web_dir' => (string) ($d['web_dir'] ?? ''), 'cert' => (bool) ($d['cert'] ?? false), 'aliases' => (bool) ($d['aliases'] ?? true), 'mail' => (bool) ($d['mail'] ?? true), 'dns' => (bool) ($d['dns'] ?? true)], $this->domains),
         ]])->save();
 
         return true;
@@ -487,6 +491,16 @@ new #[Title('Import from Virtualmin')] class extends Component {
                                 <flux:checkbox wire:model="domains.{{ $i }}.aliases" data-test="plan-aliases"
                                     :label="__('Also serve :names (as aliases)', ['names' => implode(', ', $info['aliases'])])" />
                             @endif
+                            @if (! empty($info['mailboxes']) || ($info['forwarders'] ?? 0) > 0)
+                                <flux:checkbox wire:model="domains.{{ $i }}.mail" data-test="plan-mail"
+                                    :label="__('Bring its mail: :boxes with their mail and passwords, :fwd', ['boxes' => trans_choice(':n mailbox|:n mailboxes', count($info['mailboxes'] ?? []), ['n' => count($info['mailboxes'] ?? [])]), 'fwd' => trans_choice(':n forwarder|:n forwarders', $info['forwarders'] ?? 0, ['n' => $info['forwarders'] ?? 0])])"
+                                    :description="implode(', ', $info['mailboxes'] ?? [])" />
+                            @endif
+                            @if (($info['zone_records'] ?? 0) > 0)
+                                <flux:checkbox wire:model="domains.{{ $i }}.dns" data-test="plan-dns"
+                                    :label="__('Host its DNS zone here (:n records; addresses of the old server point here)', ['n' => $info['zone_records']])"
+                                    :description="__('Nothing changes for visitors until the domain\'s name servers point to this server.')" />
+                            @endif
                             @if ($info['cert']['installable'] ?? false)
                                 <flux:checkbox wire:model="domains.{{ $i }}.cert" data-test="plan-cert"
                                     :label="__('Install its existing certificate and turn on HTTPS')"
@@ -535,6 +549,12 @@ new #[Title('Import from Virtualmin')] class extends Component {
                         <li>{{ trans_choice(':n file copied|:n files copied', $r['files'] ?? 0, ['n' => $r['files'] ?? 0]) }}</li>
                         @if (($r['cron_jobs'] ?? 0) > 0)
                             <li>{{ trans_choice(':n cron job added (disabled)|:n cron jobs added (disabled)', $r['cron_jobs'], ['n' => $r['cron_jobs']]) }}</li>
+                        @endif
+                        @if (($r['mailboxes'] ?? 0) > 0)
+                            <li data-test="result-mail">{{ __(':boxes with :msgs', ['boxes' => trans_choice(':n mailbox|:n mailboxes', $r['mailboxes'], ['n' => $r['mailboxes']]), 'msgs' => trans_choice(':n message|:n messages', $r['messages'] ?? 0, ['n' => $r['messages'] ?? 0])]) }}</li>
+                        @endif
+                        @if (! empty($r['zones']))
+                            <li data-test="result-zones">{{ __('DNS zones hosted: :z', ['z' => implode(', ', $r['zones'])]) }}</li>
                         @endif
                     </ul>
                     @if (! empty($r['rewritten']))

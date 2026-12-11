@@ -560,6 +560,15 @@ func main() {
 		// site backups include the site's mail and zones
 		s.Backups.Mail, s.Backups.DNS = s.Mail, s.DNS
 	}
+	if s.Imports != nil {
+		// imports bring the domains' mail and zones (a nil pointer must not become a non-nil interface)
+		if s.Mail != nil {
+			s.Imports.Mail = s.Mail
+		}
+		if s.DNS != nil {
+			s.Imports.Zones = s.DNS
+		}
+	}
 
 	// Service control: the web server and installed PHP-FPMs are always
 	// listed; the impact preview counts what a stop or restart affects.

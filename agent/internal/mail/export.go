@@ -283,3 +283,55 @@ func (m *Manager) writeDKIMKey(path string, key []byte) error {
 	}
 	return nil
 }
+
+// ValidLocal checks the part of an address before @ as mailbox names are
+// checked here.
+func ValidLocal(l string) error { return validLocal(l) }
+
+// UsableHash reports whether a password hash from elsewhere can be used
+// as it is (a crypt(3) hash Dovecot reads).
+func UsableHash(h string) bool { return cryptRe.MatchString(h) }
+
+// DKIMPublic returns the public key (base64, as published in DNS) of a
+// DKIM private key in PEM.
+func DKIMPublic(key string) (string, error) {
+	_, pub, err := parseDKIMKey(key)
+	return pub, err
+}
+
+// Remove forgets a mail domain entirely, with its mailboxes and their mail
+// and its DKIM key: it undoes an import that brought the domain in.
+func (m *Manager) Remove(domain string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dom, err := m.loadDomain(domain)
+	if err != nil || dom == nil {
+		return err
+	}
+	all, err := m.Domains()
+	if err != nil {
+		return err
+	}
+	path := m.domainPath(domain)
+	steps := []mutate.Step{{
+		Desc: "forget mail domain " + domain,
+		Do:   func() error { return removeIfExists(path) },
+		Undo: func() error { return writeJSON(path, dom) },
+	}}
+	ss, err := m.syncSteps(replace(all, domain, nil))
+	if err != nil {
+		return err
+	}
+	steps = append(steps, ss...)
+	steps = append(steps, m.dnsStep(domain)...)
+	steps = append(steps, mutate.Step{
+		Desc: "remove the DKIM key and the mail of " + domain,
+		Do: func() error {
+			if err := os.RemoveAll(m.Folder(dom.User, domain)); err != nil {
+				return err
+			}
+			return removeIfExists(m.dkimKeyPath(domain))
+		},
+	})
+	return mutate.Apply(steps)
+}

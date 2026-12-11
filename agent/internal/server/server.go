@@ -35,7 +35,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
-const Version = "0.17.0"
+const Version = "0.18.0"
 
 type ctxKey struct{}
 

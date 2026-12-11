@@ -781,6 +781,58 @@ format); in the dev preview end to end through the wizard (import, the
 site's config reaching the imported database with the new password,
 rollback leaving nothing behind).
 
+**Mail and zones (step 18).** The analysis reads Virtualmin's mail
+feature files: `_mail_users` (two lines per user:
+`user:hash:uid:gid:real:home:shell:email:quota:...`, then its
+destinations, `\LOGIN` meaning its own mailbox), `_mail_aliases`
+(`from: to,...`, `@DOMAIN` = catch-all), `_mail_plainpass` (Webmin
+`login=password`) and `_mail_domdkim` (the domain's own DKIM key). It
+also reads `_dns`, the zone in BIND's text format, through
+`dns.ParseZone`. That parser handles `$ORIGIN`, owners carried over from
+the previous line, multi-line parentheses, quoted TXT strings and TTL
+units. It keeps the types served here and lists the rest. Each domain
+shows the mailboxes, forwarders and zone records that would come along,
+with a choice for each (default on when mail or DNS hosting is enabled).
+
+On apply, a domain's mail becomes the same `mail.Export` a backup holds
+and goes through `RestoreSteps`, so it gets every check a restore gets:
+- A mailbox is the user's address before @ (web-only logins without an
+  address are skipped). The domain owner's mailbox comes with its server
+  domain only.
+- crypt hashes are kept, so passwords keep working. A locked or
+  unreadable hash uses the kept plain password if there is one;
+  otherwise the mailbox gets a random password and a note to set a new
+  one.
+- Forwarding to programs, files, autoreplies, bounces and alias-domain
+  rewrites is left out with a note. So is a destination in the domain
+  that does not exist.
+- The domain's own DKIM key is kept when the zone's `SEL._domainkey`
+  record carries its public key, so the published record still matches.
+  Otherwise a new key is made.
+- Mail for the site's aliases is turned on when its Virtualmin alias
+  domains had mail.
+
+The Maildirs are copied from the home data (`homes/LOGIN/Maildir`, the
+owner's `Maildir`) into `~/mailboxes/DOMAIN/LOCAL/Maildir`. tar runs as
+the account and receives only directories and files, never links. A mail
+problem is a note, not a failure: the site works without its mail.
+
+The zone is hosted with the old zone's records, with these changes:
+- SOA and the zone's NS records come from the settings.
+- A/AAAA records holding the old server's addresses (`ip`, `ip6` in its
+  settings) point to this server's.
+- When mail moves too, the old MX, SPF, DMARC and DKIM records give way
+  to the panel's.
+- When mail stays behind, the MX host keeps its old address.
+
+Rollback removes the mail domain (its mailboxes, mail and key) before
+the site, and the site takes its zone. Tested against Virtualmin's own
+formats (read from its `backup_mail`/`backup_dns` code) with the real
+mail and DNS managers: passwords, forwarders, catch-all, DKIM key and
+selector, Maildirs copied with links refused, address rewriting, the
+panel's mail records, rollback leaving no mail behind, and an import
+without mail keeping the old mail host.
+
 ### Resource limits (step 11)
 
 `--limits`. Every hosting account has CPU (100% = one core), memory,
@@ -930,7 +982,7 @@ without root and without touching the real host.
 | 15 (done) | Files page (owners: their accounts; admins: all): browse, editor with change detection, uploads, downloads, rename/move, copy, delete, permissions, extract, compress; long operations queued; audit entries | file helper run as the account in its slice (`systemd-run --pipe`), paths resolved with `openat2(RESOLVE_IN_ROOT)` like the SFTP chroot, atomic writes, safe archive extraction, streaming read/write routes |
 | 16 (done) | "Aliases" dialog on the domains page (checked, previewed, queued `UpdateAliases`), aliases with certificate coverage in the table and on "My sites", alias zones on the DNS page; import wizard: aliases and existing certificates per site; audit entries | aliases in nginx/Apache vhosts (uncovered ones redirect to the site over HTTP), one site per name, certificates extended to aliases (HTTP-01: resolving; DNS-01: hosted zones) with the old one kept if the CA refuses, alias zones in DNS hosting; import of Virtualmin alias domains and ServerAliases, and of existing certificates (upload checks; trusted ones by default) |
 | 17 (done) | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
-| 18 | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
+| 18 (done) | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
 | 19 | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 
 Every step ships with the operational pieces it needs to run well (tests

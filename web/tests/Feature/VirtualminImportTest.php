@@ -33,6 +33,7 @@ class VirtualminImportTest extends TestCase
                 ['domain' => 'example.com', 'kind' => 'server', 'php' => true, 'web_dir' => '', 'files' => 120, 'bytes' => 12000,
                     'databases' => [['engine' => 'mysql', 'source' => 'example', 'name' => 'example_example', 'size' => 100]], 'exists' => false, 'import' => true,
                     'cert' => ['names' => ['example.com'], 'not_after' => '2027-01-01T00:00:00Z', 'installable' => true, 'trusted' => true, 'issuer' => 'Sectigo RSA'], 'cron' => [['schedule' => '@daily', 'command' => 'x']],
+                    'mailboxes' => ['info@example.com', 'sales@example.com'], 'forwarders' => 3, 'zone_records' => 9,
                     'notes' => ['has an SSL certificate: enable HTTPS']],
                 ['domain' => 'alias.example.org', 'kind' => 'alias', 'php' => false, 'exists' => false, 'import' => false, 'databases' => [], 'notes' => ['alias domains are not supported yet']],
             ]];
@@ -52,7 +53,7 @@ class VirtualminImportTest extends TestCase
                 $path === '/v1/imports/analyze' => tap(Http::response(['id' => self::ID, 'status' => 'analyzed']), fn () => $this->state['status'] = 'analyzed'),
                 $path === '/v1/imports/apply' && $r['dry_run'] => Http::response(['status' => 'planned', 'steps' => ['create the site example.com with the new account shop (PHP 8.3)']]),
                 $path === '/v1/imports/apply' && $failApply => Http::response(['error' => 'loading example into shop_example: SQL error (everything done was undone)'], 500),
-                $path === '/v1/imports/apply' => tap(Http::response(['status' => 'applied', 'files' => 123, 'cron_jobs' => 1, 'rewritten' => ['example.com: public_html/wp-config.php'],
+                $path === '/v1/imports/apply' => tap(Http::response(['status' => 'applied', 'files' => 123, 'cron_jobs' => 1, 'mailboxes' => 2, 'messages' => 57, 'zones' => ['example.com'], 'rewritten' => ['example.com: public_html/wp-config.php'],
                     'sites' => [['domain' => 'example.com', 'user' => 'shop', 'php' => '8.3', 'web_dir' => '', 'cert' => ['names' => ['example.com'], 'not_after' => '2027-01-01T00:00:00Z', 'issuer' => 'Sectigo RSA']], ['domain' => 'blog.example.com', 'user' => 'shop', 'php' => '', 'web_dir' => '']],
                     'databases' => [['engine' => 'mysql', 'name' => 'shop_example', 'owner' => 'shop', 'domain' => 'example.com', 'source' => 'example']],
                     'notes' => ['cron jobs were added disabled']]), fn () => $this->state['status'] = 'applied'),
@@ -83,14 +84,17 @@ class VirtualminImportTest extends TestCase
             ->assertSee('alias domains are not supported yet')->assertSee('cron management is off')
             ->assertSet('accounts.0.owner_id', $owner->id)->assertSet('domains.1.php', '8.3')
             ->set('accounts.0.user', 'Bad')->call('preview')->assertHasErrors('accounts.0.user')
-            ->set('accounts.0.user', 'shop')->set('domains.0.php', '')
+            ->assertSee('Bring its mail: 2 mailboxes with their mail and passwords, 3 forwarders')->assertSee('info@example.com, sales@example.com')
+            ->assertSee('Host its DNS zone here (9 records')
+            ->set('accounts.0.user', 'shop')->set('domains.0.php', '')->set('domains.1.mail', false)
             ->call('preview')->assertHasNoErrors()->assertSee('create the site example.com with the new account shop');
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/v1/imports/apply') && $r['dry_run'] === true && $r['accounts'][0]['user'] === 'shop'
-            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '', 'cert' => false, 'aliases' => true]
-            && $r['domains'][1]['cert'] === true
+            && $r['domains'][0] === ['domain' => 'blog.example.com', 'import' => true, 'php' => '', 'web_dir' => '', 'cert' => false, 'aliases' => true, 'mail' => true, 'dns' => true]
+            && $r['domains'][1]['cert'] === true && $r['domains'][1]['mail'] === false && $r['domains'][1]['dns'] === true
             && $r['accounts'] === [['virtualmin_user' => 'example', 'user' => 'shop']]); // the agent refuses unknown fields
 
-        $page->call('apply')->assertHasNoErrors()->assertSee('wp-config.php')->assertSee('123 files copied');
+        $page->call('apply')->assertHasNoErrors()->assertSee('wp-config.php')->assertSee('123 files copied')
+            ->assertSee('2 mailboxes with 57 messages')->assertSee('DNS zones hosted: example.com');
         $imp->refresh();
         $this->assertSame('applied', $imp->status);
         $site = Domain::where('domain', 'example.com')->sole();

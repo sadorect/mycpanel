@@ -50,8 +50,10 @@ type Manager struct {
 	Dir      string // /var/lib/mycpanel/imports: one folder per import
 	Incoming string // where admins may copy backups (scp) to import them
 	Sites    Sites
-	DBs      DBs  // nil without --databases
-	Cron     Cron // nil without --cron
+	DBs      DBs   // nil without --databases
+	Cron     Cron  // nil without --cron
+	Mail     Mail  // nil without --mail
+	Zones    Zones // nil without --dns
 	// UserTaken: the name is a system user or a mycpanel account.
 	UserTaken func(string) bool
 	DBTaken   func(engine, name string) bool
@@ -305,6 +307,10 @@ type DomainChoice struct {
 	Cert *bool `json:"cert,omitempty"`
 	// Aliases: serve the site's other names (nil: yes).
 	Aliases *bool `json:"aliases,omitempty"`
+	// Mail: its mailboxes, their mail and forwarders; DNS: host its zone
+	// here (nil: yes, when the backup has them and the feature is on).
+	Mail *bool `json:"mail,omitempty"`
+	DNS  *bool `json:"dns,omitempty"`
 }
 
 type SiteResult struct {
@@ -341,6 +347,9 @@ type Result struct {
 	Files     int          `json:"files"`
 	Rewritten []string     `json:"rewritten,omitempty"`
 	CronJobs  int          `json:"cron_jobs"`
+	Mailboxes int          `json:"mailboxes"`
+	Messages  int          `json:"messages"`
+	Zones     []string     `json:"zones,omitempty"`
 	Skipped   []string     `json:"skipped,omitempty"`
 	Notes     []string     `json:"notes,omitempty"`
 }
@@ -354,6 +363,8 @@ type plannedSite struct {
 	dbs     []Database
 	cert    bool // install the existing certificate
 	aliases []string
+	mail    bool // its mailboxes and forwarders
+	dns     bool // its zone
 }
 
 func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
@@ -417,6 +428,14 @@ func (m *Manager) resolve(a *Analysis, spec ApplySpec) ([]plannedSite, error) {
 					ps.cert = *ch.Cert
 				}
 			}
+			ps.mail = m.Mail != nil && len(d.Mailboxes)+d.Forwarders > 0
+			if c.Mail != nil {
+				ps.mail = ps.mail && *c.Mail
+			}
+			ps.dns = m.Zones != nil && d.ZoneRecords > 0
+			if c.DNS != nil {
+				ps.dns = ps.dns && *c.DNS
+			}
 			for _, db := range d.Databases {
 				if user != acc.User {
 					db.Name = ProposeDB(user, d.VirtualminUser, db.Source, func(n string) bool { return m.DBTaken != nil && m.DBTaken(db.Engine, n) })
@@ -472,6 +491,12 @@ func describe(p []plannedSite, dbsOn, cronOn, httpsOn bool) []string {
 			} else {
 				steps = append(steps, fmt.Sprintf("not install the existing certificate of %s: HTTPS is not configured on this server (agent without --acme-email)", s.d.Domain))
 			}
+		}
+		if s.mail {
+			steps = append(steps, fmt.Sprintf("set up mail for %s: %d mailbox(es) with their mail and passwords, %d forwarder(s)", s.d.Domain, len(s.d.Mailboxes), s.d.Forwarders))
+		}
+		if s.dns {
+			steps = append(steps, fmt.Sprintf("host the DNS zone of %s with its %d record(s) (addresses of the old server pointed here)", s.d.Domain, s.d.ZoneRecords))
 		}
 		if cronOn && len(s.d.Cron) > 0 {
 			steps = append(steps, fmt.Sprintf("add %d cron job(s) for %s, disabled until you enable them", len(s.d.Cron), s.user))
@@ -636,6 +661,13 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) (*Result, error) {
 			}
 		}
 	}
+
+	// 4b'. mail: settings first (checked like a restore), then the Maildirs
+	if err := m.applyMail(ctx, meta, a, plan, res, journal); err != nil {
+		return fail(err)
+	}
+	// 4b''. zones; a site's zone goes with the site on rollback
+	m.applyZones(plan, res)
 
 	// 4c. existing certificates, installed like uploads. A certificate that
 	// does not go in leaves a working HTTP site, so it is a note, not a
@@ -954,6 +986,8 @@ func (m *Manager) undo(meta *Meta) error {
 			if domains.KindOf(err) == domains.KindNotFound {
 				err = nil
 			}
+		case "mail":
+			err = m.Mail.Remove(act.Domain)
 		case "site":
 			removeUser := act.CreatedUser
 			for j := 0; j < i; j++ {
