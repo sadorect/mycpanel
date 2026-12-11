@@ -99,6 +99,23 @@ class AgentClient
         return $this->post('/v1/domains/aliases', ['domain' => $domain, 'aliases' => array_values($aliases), 'dry_run' => $dryRun], $dryRun ? 60 : 360);
     }
 
+    /**
+     * Replaces a site's redirects, preferred host, protected folders and
+     * error pages. Users' passwords are sent only when set ("" keeps one).
+     *
+     * @param  array{canonical?: string, redirects?: list<array{from: string, to: string, code: int, prefix: bool}>, protected?: list<array{path: string, realm: string, users: list<array{name: string, password?: string}>}>, error_pages?: array<string, string>}  $rules
+     */
+    public function setSiteRules(string $domain, array $rules): array
+    {
+        // empty PHP arrays would go as [], which the agent refuses where it wants an object
+        $rules = array_filter($rules, fn ($v) => $v !== [] && $v !== '' && $v !== null);
+        if (isset($rules['error_pages'])) {
+            $rules['error_pages'] = (object) $rules['error_pages'];
+        }
+
+        return $this->post('/v1/domains/rules', ['domain' => $domain, 'rules' => (object) $rules], 120);
+    }
+
     public function updateDomain(string $domain, ?string $php, string $webDir = '', bool $dryRun = false, ?array $phpSettings = null): array
     {
         $body = ['domain' => $domain, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun];

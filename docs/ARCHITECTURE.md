@@ -91,6 +91,7 @@ manager were ported (removed in step 22; it is in git history, and
 | `POST /v1/apps/delete` `{"domain","name","dry_run"}` | gives its path back to the site, then stops and removes the service |
 | `GET /v1/apps/logs?domain=&name=&lines=` | the app's last lines in the journal |
 | `GET /v1/panel` · `POST /v1/panel/certificate` | the panel's own address and certificate; get Let's Encrypt's now |
+| `POST /v1/domains/rules` | a site's preferred host, redirects, protected folders (passwords hashed, never logged) and error pages |
 | `GET /v1/update` | installed and latest version, settings, the last update (`--updates`) |
 | `POST /v1/update/check` · `/v1/update/settings` · `/v1/update/apply` | look for releases now; automatic updates and channel; download, check and install a release |
 | `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
@@ -1119,6 +1120,37 @@ unit checked by `systemd-analyze verify`, which caught a quoted
   mail for alerts, two-factor, firewall, disk quotas, outgoing port 25 and
   reverse DNS when mail is on, off-site backups.
 
+### Redirects, protected folders and error pages (step 26a)
+
+A site's own web rules (`Record.Rules`, `POST /v1/domains/rules`, the page
+**Redirects & access**), saved as one change that the web server tests
+before it is reloaded:
+
+- **Preferred address**: both, `DOMAIN` or `www.DOMAIN`; the other form is
+  redirected with 301 (nginx `if ($host …)` at server level, Apache
+  mod_rewrite), Let's Encrypt's checks excepted. With HTTPS the preferred
+  name must be on the certificate.
+- **Redirects**: a path to a path of the site or to an http(s) address, 301
+  or 302, optionally with everything below it (`/old/x` → `TARGET/x`). The
+  query string is kept. Exact paths become `location =` / `RedirectMatch
+  ^/old$`; a redirected path an app serves is refused, and on Apache the
+  path is excluded from the app proxy so the redirect wins.
+- **Protected folders**: HTTP Basic authentication for a path and everything
+  below it (`/` protects the site, except `/.well-known/acme-challenge/`).
+  nginx sets `auth_basic` and its user file from variables chosen by
+  server-level `if` blocks (the most specific folder wins); Apache uses one
+  `<LocationMatch>` per folder. Passwords reach the agent once, are hashed
+  with bcrypt (`$2y$`, read by Apache and by nginx through libxcrypt) into
+  `/var/lib/mycpanel/htpasswd/DOMAIN/` (0640, group www-data), and are never
+  stored or logged in plain text; the record keeps user names only, and an
+  empty password keeps a user's hash.
+- **Error pages**: a file of the site for 400/401/403/404/405/410/429/500/
+  502/503/504 (`error_page`, `ErrorDocument`).
+- Every value is checked against a strict pattern (no spaces, quotes,
+  `;`, `{}`, `$`, `//`, `..`, nothing under `/.well-known`) before it
+  reaches a template; tests feed every combination to real Apache and nginx
+  and check the answers live (`RULES_LIVE=apache|nginx`).
+
 ### Self-update (step 25)
 
 - **Finding releases**: with `--updates` the agent lists GitHub's releases
@@ -1242,7 +1274,7 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
+| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), database web UI, one-click WordPress, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

@@ -160,6 +160,31 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.Domains.Update(spec)
 		return spec, res, err
 	}))
+	mux.HandleFunc("/v1/domains/rules", s.opFor(http.MethodPost, "domains.rules", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.RulesSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		// the audit log gets the rules without passwords
+		logged := spec
+		logged.Rules.Protected = nil
+		for _, p := range spec.Rules.Protected {
+			c := p
+			c.Users = nil
+			for _, u := range p.Users {
+				if u.Password != "" {
+					u.Password = "(new)"
+				}
+				c.Users = append(c.Users, u)
+			}
+			logged.Rules.Protected = append(logged.Rules.Protected, c)
+		}
+		if s.Domains == nil {
+			return logged, nil, errNotConfigured
+		}
+		res, err := s.Domains.SetRules(spec)
+		return logged, res, err
+	}))
 	mux.HandleFunc("/v1/domains/aliases", s.opFor(http.MethodPost, "domains.aliases", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec domains.AliasSpec
 		if err := decodeJSON(w, r, &spec); err != nil {

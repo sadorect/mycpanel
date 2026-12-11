@@ -43,7 +43,9 @@ func apacheSyntax(t *testing.T, phpSocket string, tls, apps bool) {
 		v.Uncovered = []string{"old.example.info"}
 	}
 	if apps {
-		v.RootProxy, v.PathProxies = 8001, testProxies
+		v.RootProxy, v.PathProxies, v.Rules = 8001, testProxies, testRules("bare")
+	} else {
+		v.Rules = testRules("www")
 	}
 	os.MkdirAll(d+"/acme/.well-known/acme-challenge", 0o755)
 	if tls {
@@ -75,6 +77,11 @@ func apacheSyntax(t *testing.T, phpSocket string, tls, apps bool) {
 		`LoadModule ssl_module ` + mods + `/mod_ssl.so`,
 		`LoadModule headers_module ` + mods + `/mod_headers.so`,
 		`LoadModule http2_module ` + mods + `/mod_http2.so`,
+		`LoadModule rewrite_module ` + mods + `/mod_rewrite.so`,
+		`LoadModule auth_basic_module ` + mods + `/mod_auth_basic.so`,
+		`LoadModule authn_core_module ` + mods + `/mod_authn_core.so`,
+		`LoadModule authn_file_module ` + mods + `/mod_authn_file.so`,
+		`LoadModule authz_user_module ` + mods + `/mod_authz_user.so`,
 		`Listen 127.0.0.1:18443`,
 		`LogFormat "%h %l %u %t \"%r\" %>s %b" combined`,
 		`Include "` + d + `/vhost.conf"`, ``,
@@ -96,7 +103,7 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	web, _ := NewWebServer("nginx", d)
 	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock",
 		ACMEWebroot: d + "/acme", CertFile: d + "/fullchain.pem", KeyFile: d + "/privkey.pem", HSTS: true,
-		Aliases: []string{"example.net"}, Uncovered: []string{"old.example.info", "other.example.org"}, PathProxies: testProxies})
+		Aliases: []string{"example.net"}, Uncovered: []string{"old.example.info", "other.example.org"}, PathProxies: testProxies, Rules: testRules("www")})
 	writeSelfSigned(d+"/fullchain.pem", d+"/privkey.pem", []string{"example.com"}, time.Now(), time.Now().Add(time.Hour))
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
@@ -142,6 +149,19 @@ func TestPoolTemplateIsValidFPMSyntax(t *testing.T) {
 	}
 }
 
+// testRules: every kind of rule, protecting the whole site and a folder.
+func testRules(canonical string) vhostRules {
+	m := &Manager{AuthDir: "/var/lib/mycpanel/htpasswd"}
+	r, err := normalizeRules(Rules{Canonical: canonical,
+		Redirects:  []Redirect{{From: "/old", To: "/new"}, {From: "/blog", To: "https://blog.example.net/?from=site", Code: 302}, {From: "/shop", To: "https://shop.example.net/", Prefix: true}},
+		Protected:  []Protected{{Path: "/", Users: []ProtectedUser{{Name: "ann", Password: "longenough"}}}, {Path: "/admin.v2", Realm: "Staff only", Users: []ProtectedUser{{Name: "bob", Password: "longenough"}}}},
+		ErrorPages: map[string]string{"404": "/errors/404.html", "503": "/maintenance.html"}})
+	if err != nil {
+		panic(err)
+	}
+	return m.renderRules(Record{Domain: "example.com", Rules: &r})
+}
+
 var testProxies = []Proxy{{Path: "/api/v2", Port: 8003, App: "api"}, {Path: "/app", Port: 8080, App: "reverb"}}
 
 // A site whose whole root is an app (with an extra path app).
@@ -153,7 +173,7 @@ func TestNginxRootProxyIsValidNginxSyntax(t *testing.T) {
 	d := t.TempDir()
 	web, _ := NewWebServer("nginx", d)
 	conf, _ := web.Render(vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: "/run/php/x.sock",
-		ACMEWebroot: d + "/acme", RootProxy: 8001, PathProxies: testProxies})
+		ACMEWebroot: d + "/acme", RootProxy: 8001, PathProxies: testProxies, Rules: testRules("bare")})
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
 	copyFastCGIParams(d)

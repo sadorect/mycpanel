@@ -28,6 +28,10 @@ type Manager struct {
 	HomeBase  string // normally /home
 	StateDir  string // normally /var/lib/mycpanel/domains
 	BackupDir string // normally /var/lib/mycpanel/backups
+	// AuthDir holds the password files of protected folders (readable by
+	// the web server's group AuthGID); "" disables protected folders.
+	AuthDir string
+	AuthGID int
 	// LogrotateDir is normally /etc/logrotate.d; empty disables log rotation config.
 	LogrotateDir string
 	// UserInUse lists other resources (e.g. databases) still owned by a
@@ -101,6 +105,8 @@ type Record struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// Proxies are paths served by app processes (longest first).
 	Proxies []Proxy `json:"proxies,omitempty"`
+	// Rules: redirects, preferred host, protected folders, error pages.
+	Rules *Rules `json:"rules,omitempty"`
 	// Cert is filled in for API listings only, from the installed file.
 	Cert *certs.Info `json:"cert,omitempty"`
 }
@@ -283,6 +289,7 @@ func (m *Manager) renderRecord(r Record) (string, error) {
 			v.PathProxies = append(v.PathProxies, p)
 		}
 	}
+	v.Rules = m.renderRules(r)
 	for _, a := range r.Aliases {
 		if v.CertFile != "" && !certs.Covers(r.HTTPS.Names, a) {
 			v.Uncovered = append(v.Uncovered, a)
@@ -924,6 +931,12 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 		Do:   func() error { return removeIfExists(m.recordPath(rec.Domain)) },
 		Undo: func() error { return m.saveRecord(*rec) },
 	})
+	if rec.Rules != nil && len(rec.Rules.Protected) > 0 {
+		steps = append(steps, mutate.Step{
+			Desc: "remove the password files of " + rec.Domain,
+			Do:   func() error { return m.removeAuthDir(rec.Domain) },
+		})
+	}
 	if rec.HTTPS != nil && m.Certs != nil {
 		// Otherwise the renewal loop would keep asking the CA for a dead site.
 		steps = append(steps, mutate.Step{

@@ -22,6 +22,7 @@ type fakeHost struct {
 	fpmStopped bool
 	noFcgi     bool // apache without mod_proxy_fcgi
 	noSSL      bool // apache without mod_ssl
+	noRewrite  bool // apache without mod_rewrite
 }
 
 func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -35,6 +36,9 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 		mods := "Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n headers_module (shared)\n"
 		if !f.noSSL {
 			mods += " ssl_module (shared)\n"
+		}
+		if !f.noRewrite {
+			mods += " rewrite_module (shared)\n"
 		}
 		return []byte(mods), nil
 	case strings.HasPrefix(name, "php-fpm") && f.fpmFails:

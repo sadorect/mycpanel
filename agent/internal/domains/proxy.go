@@ -112,6 +112,11 @@ func (m *Manager) SetProxies(c ProxyChange) (*Result, error) {
 	if rec == nil {
 		return nil, notFound(c.Domain + " is not managed by mycpanel")
 	}
+	if rec.Rules != nil {
+		if err := rulesConflict(rec.Rules.Redirects, ps); err != nil {
+			return nil, err
+		}
+	}
 	res := &Result{Domain: rec.Domain, User: rec.User, PHP: rec.PHP, DocRoot: rec.DocRoot, Status: "planned"}
 	var steps []mutate.Step
 	if fmt.Sprint(ps) != fmt.Sprint(rec.Proxies) {

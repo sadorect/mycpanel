@@ -48,6 +48,54 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
 
     access_log {{.LogDir}}/access.log;
     error_log {{.LogDir}}/error.log;
+{{- with .Rules}}
+{{- if eq .Canonical "bare"}}
+
+    # the preferred name is without www.
+    if ($host ~* ^www\.(.+)$) {
+        return 301 $scheme://$1$request_uri;
+    }
+{{- else if eq .Canonical "www"}}
+
+    # the preferred name starts with www.
+    if ($host !~* ^www\.) {
+        return 301 $scheme://www.$host$request_uri;
+    }
+{{- end}}
+{{- if .ErrorPages}}
+
+    # the site's own error pages
+{{- range .ErrorPages}}
+    error_page {{.Code}} {{.Page}};
+{{- end}}
+{{- end}}
+{{- if .Protected}}
+
+    # password-protected folders (the most specific one wins)
+    set $mycpanel_auth off;
+    set $mycpanel_auth_file /dev/null;
+{{- range .Protected}}
+    if ($uri ~ "{{.Regex}}") {
+        set $mycpanel_auth "{{.Realm}}";
+        set $mycpanel_auth_file {{.File}};
+    }
+{{- end}}
+    auth_basic $mycpanel_auth;
+    auth_basic_user_file $mycpanel_auth_file;
+{{- end}}
+{{- range .Redirects}}
+
+    # redirect {{.From}}{{if .Prefix}} and everything below{{end}}
+    location = {{.From}} {
+        return {{.Code}} {{.ExactTarget}};
+    }
+{{- if .Prefix}}
+    location ^~ {{.From}}/ {
+        rewrite "{{.RegexBelow}}" {{.ToBase}}/$1 {{if .Permanent}}permanent{{else}}redirect{{end}};
+    }
+{{- end}}
+{{- end}}
+{{- end}}
 
     # compress text responses
     gzip on;
@@ -195,6 +243,40 @@ server {
 var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{define "body"}}
     DocumentRoot "{{.DocRoot}}"
     LimitRequestBody {{.MaxBodyBytes}}
+{{- with .Rules}}
+{{- if .Canonical}}
+
+    # the preferred name {{if eq .Canonical "www"}}starts with www.{{else}}is without www.{{end}}
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+{{- if eq .Canonical "bare"}}
+    RewriteCond %{HTTP_HOST} ^www\.(.+)$ [NC]
+    RewriteRule ^ %{REQUEST_SCHEME}://%1%{REQUEST_URI} [R=301,L]
+{{- else}}
+    RewriteCond %{HTTP_HOST} !^www\. [NC]
+    RewriteRule ^ %{REQUEST_SCHEME}://www.%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+{{- end}}
+{{- end}}
+{{- range .Redirects}}
+    RedirectMatch {{.Code}} "{{.RegexFrom}}" "{{.To}}"
+{{- if .Prefix}}
+    RedirectMatch {{.Code}} "{{.RegexBelow}}" "{{.ToBase}}/$1"
+{{- end}}
+{{- end}}
+{{- range .ErrorPages}}
+    ErrorDocument {{.Code}} {{.Page}}
+{{- end}}
+{{- range .Protected}}
+
+    # password-protected: {{.Path}}
+    <LocationMatch "{{.Regex}}">
+        AuthType Basic
+        AuthName "{{.Realm}}"
+        AuthUserFile "{{.File}}"
+        Require valid-user
+    </LocationMatch>
+{{- end}}
+{{- end}}
 {{- if or .RootProxy .PathProxies}}
 
     # paths served by apps (WebSocket upgrades pass through)
@@ -203,6 +285,9 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
     RequestHeader set X-Forwarded-Proto "{{if .CertFile}}https{{else}}http{{end}}"
 {{- if .ACMEWebroot}}
     ProxyPass "/.well-known/acme-challenge/" "!"
+{{- end}}
+{{- range .Rules.Redirects}}
+    ProxyPassMatch "^{{.RegexPath}}(?:/.*)?$" "!"
 {{- end}}
 {{- range .PathProxies}}
     ProxyPassMatch "^({{.Path}}(?:/.*)?)$" "http://127.0.0.1:{{.Port}}$1" upgrade=websocket
@@ -346,6 +431,7 @@ type vhost struct {
 	RootProxy int
 	// PathProxies: paths served by apps, longest first.
 	PathProxies []Proxy
+	Rules       vhostRules
 }
 
 func (v vhost) MaxBodyBytes() int64 { return int64(v.MaxBodyMB) << 20 }

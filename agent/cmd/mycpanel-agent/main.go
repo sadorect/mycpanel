@@ -161,6 +161,11 @@ func main() {
 			Web: web, PHP: php, HomeBase: home, Users: users, Run: run,
 			StateDir: filepath.Join(state, "domains"), BackupDir: filepath.Join(state, "backups"),
 			LogrotateDir: filepath.Join(etc, "logrotate.d"),
+			// protected folders' password files: the web server's group reads them
+			AuthDir: filepath.Join(state, "htpasswd"), AuthGID: -1,
+		}
+		if g, err := user.LookupGroup(*webGroup); err == nil && *sandbox == "" {
+			s.Domains.AuthGID, _ = strconv.Atoi(g.Gid)
 		}
 		if res, err := s.Domains.MigrateLegacyPools(); err != nil {
 			log.Printf("moving sites to per-site PHP pools FAILED (old layout restored, sites keep working): %v", err)
@@ -684,7 +689,7 @@ func simulated(ctx context.Context, name string, args ...string) ([]byte, error)
 		return []byte("active\n"), nil
 	}
 	if name == "apache2ctl" && len(args) == 1 && args[0] == "-M" {
-		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n proxy_http_module (shared)\n ssl_module (shared)\n headers_module (shared)\n http2_module (shared)\n"), nil
+		return []byte("Loaded Modules:\n proxy_module (shared)\n proxy_fcgi_module (shared)\n proxy_http_module (shared)\n ssl_module (shared)\n headers_module (shared)\n http2_module (shared)\n rewrite_module (shared)\n"), nil
 	}
 	return nil, nil
 }
