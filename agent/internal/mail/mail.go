@@ -82,6 +82,11 @@ type Manager struct {
 	SievePlugin string
 	Sievec      []string
 	SieveDir    string
+	// SRS: postsrsd's binary ("" = not offered), our directory and unit,
+	// the socket it listens on and the same socket as Postfix names it
+	// (socketmap:unix:mycpanel-srs, inside Postfix's queue directory), the
+	// user it runs as and its chroot ("" for neither).
+	PostSRSd, SRSDir, SRSUnit, SRSSocket, SRSMap, SRSUser, SRSChroot string
 
 	mu sync.Mutex
 }
@@ -93,6 +98,7 @@ type Setup struct {
 	CertDomain  string       `json:"cert_domain"` // the site whose certificate covers Hostname ("" = self-signed)
 	SizeLimitMB int          `json:"size_limit_mb"`
 	Spam        SpamSettings `json:"spam"`
+	SRS         bool         `json:"srs"`
 	// Original holds main.cf values from before setup (nil = was unset).
 	Original    map[string]*string `json:"original,omitempty"`
 	MasterAdded []string           `json:"master_added,omitempty"`
@@ -143,8 +149,10 @@ type SetupSpec struct {
 	CertDomain  string `json:"cert_domain"`
 	SizeLimitMB int    `json:"size_limit_mb"`
 	// Spam: nil keeps the current spam filtering settings.
-	Spam   *SpamSettings `json:"spam,omitempty"`
-	DryRun bool          `json:"dry_run"`
+	Spam *SpamSettings `json:"spam,omitempty"`
+	// SRS: rewrite the sender of forwarded mail (nil keeps the setting)
+	SRS    *bool `json:"srs,omitempty"`
+	DryRun bool  `json:"dry_run"`
 }
 
 type DomainSpec struct {
@@ -474,6 +482,7 @@ func (m *Manager) syncStepsFor(s Setup, ds []Domain) ([]mutate.Step, error) {
 			dovecotChanged = true
 		}
 	}
+	steps = append(steps, m.srsDomainSteps(s, ds)...)
 	if mapsChanged {
 		steps = append(steps, mutate.Step{Desc: "reload Postfix (it reads the tables at start)", Do: func() error { return m.reloadIfActive("postfix") }})
 	}
@@ -1017,8 +1026,8 @@ func (m *Manager) SetAliases(spec AliasesSpec) (*Result, error) {
 	nd.Aliases = aliases
 	for _, a := range aliases {
 		for _, t := range a.To {
-			if !strings.HasSuffix(t, "@"+spec.Domain) {
-				res.Notes = append(res.Notes, "mail forwarded to other providers can fail their SPF checks; forwarding works best to addresses on this server")
+			if !strings.HasSuffix(t, "@"+spec.Domain) && !m.setup().SRS {
+				res.Notes = append(res.Notes, "mail forwarded to other providers can fail their SPF checks; forwarding works best to addresses on this server (or turn on sender rewriting, SRS, in the mail settings)")
 				goto done
 			}
 		}
@@ -1116,6 +1125,7 @@ type Overview struct {
 	SpamAvailable  bool   `json:"spam_available"`
 	SpamProblem    string `json:"spam_problem,omitempty"`
 	SieveAvailable bool   `json:"sieve_available"`
+	SRSAvailable   bool   `json:"srs_available"`
 }
 
 func (m *Manager) Overview() (*Overview, error) {
@@ -1128,7 +1138,7 @@ func (m *Manager) Overview() (*Overview, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Overview{Setup: s, DovecotVersion: m.DovecotVersion, Domains: []DomainSummary{}, SieveAvailable: m.sieveOn()}
+	o := &Overview{Setup: s, DovecotVersion: m.DovecotVersion, Domains: []DomainSummary{}, SieveAvailable: m.sieveOn(), SRSAvailable: m.srsAvailable()}
 	probe := s
 	probe.Spam.Enabled = true
 	if err := m.spamChecks(probe); err != nil {

@@ -11,7 +11,7 @@ const marker = "managed-by: mycpanel"
 // mainParams are the Postfix main.cf settings mail setup manages; their
 // previous values are recorded and restored when mail is turned off.
 func (m *Manager) mainParams(s Setup, cert, key string) [][2]string {
-	return [][2]string{
+	ps := [][2]string{
 		{"myhostname", s.Hostname},
 		{"smtpd_tls_cert_file", cert},
 		{"smtpd_tls_key_file", key},
@@ -31,6 +31,10 @@ func (m *Manager) mainParams(s Setup, cert, key string) [][2]string {
 		{"recipient_delimiter", "+"},
 		{"disable_vrfy_command", "yes"},
 	}
+	if s.SRS && m.SRSMap != "" {
+		ps = append(ps, m.srsParams()...)
+	}
+	return ps
 }
 
 // masterServices are the authenticated submission ports (587 with

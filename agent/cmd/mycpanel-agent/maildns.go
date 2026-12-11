@@ -118,6 +118,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 	version := "2.4"
 	doveadm := []string{"doveadm"}
 	rspamd, sievePlugin, sievec := "/etc/rspamd", "/usr/lib/dovecot/modules/lib90_sieve_plugin.so", []string{"sievec"}
+	postsrsd := "/usr/sbin/postsrsd"
 	var redisPing func() error
 	if sandbox != "" {
 		root := sandboxRoot(sandbox)
@@ -125,6 +126,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		run, own, protocols, doveadm = simulated, nil, "", nil
 		rspamd, sievePlugin, sievec = filepath.Join(root, "etc/rspamd"), filepath.Join(root, "usr/lib/dovecot/modules/lib90_sieve_plugin.so"), nil
 		redisPing = func() error { return nil }
+		postsrsd = filepath.Join(root, "usr/sbin/postsrsd")
 		uid = func(name string) (int, int, error) {
 			n := 20000 + int(crc32.ChecksumIEEE([]byte(name))%10000)
 			return n, n, nil
@@ -132,7 +134,7 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		// stand-ins for the files setup checks for
 		opendkim = filepath.Join(root, "usr/sbin/opendkim")
 		snakeCert, snakeKey = filepath.Join(root, "etc/ssl/snakeoil.pem"), filepath.Join(root, "etc/ssl/snakeoil.key")
-		for _, f := range []string{opendkim, snakeCert, snakeKey, filepath.Join(rspamd, "rspamd.conf"), sievePlugin} {
+		for _, f := range []string{opendkim, snakeCert, snakeKey, filepath.Join(rspamd, "rspamd.conf"), sievePlugin, postsrsd} {
 			os.MkdirAll(filepath.Dir(f), 0o755)
 			if _, err := os.Stat(f); err != nil {
 				os.WriteFile(f, []byte("sandbox stand-in\n"), 0o755)
@@ -161,6 +163,9 @@ func setupMail(s *server.Server, stateDir, sandbox string) {
 		OpenDKIM: opendkim, Doveadm: doveadm, SnakeoilCert: snakeCert, SnakeoilKey: snakeKey,
 		RspamdDir: rspamd, RspamdTest: []string{"rspamadm", "configtest"}, RedisPing: redisPing,
 		SievePlugin: sievePlugin, Sievec: sievec, SieveDir: filepath.Join(etc, "mycpanel", "sieve"),
+		// postsrsd's own socket inside Postfix's queue directory (cleanup may be chrooted there)
+		PostSRSd: postsrsd, SRSDir: filepath.Join(etc, "mycpanel", "postsrsd"), SRSUnit: filepath.Join(etc, "systemd", "system", "mycpanel-postsrsd.service"),
+		SRSSocket: "unix:/var/spool/postfix/mycpanel-srs", SRSMap: "socketmap:unix:mycpanel-srs", SRSUser: "postsrsd", SRSChroot: "/var/lib/postsrsd",
 		StateDir: state, HomeBase: dm.HomeBase, Run: run, Users: dm.Users, UID: uid, Own: own, Sites: dm.List,
 	}
 	if dm.Certs != nil {

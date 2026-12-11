@@ -31,6 +31,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
     public bool $greylisting = true;
     public float $junkScore = 6;
     public float $rejectScore = 15;
+    public bool $srs = false;
 
     /** dns | setup | teardown */
     public ?string $action = null;
@@ -56,7 +57,8 @@ new #[Title('Mail & DNS settings')] class extends Component {
             $this->dnsOn = $e->getCode() !== 503;
         }
         try {
-            $m = $agent->mailOverview()['setup'] ?? [];
+            $ov = $agent->mailOverview();
+            $m = $ov['setup'] ?? [];
             $this->mailHostname = $m['hostname'] ?? '';
             $this->certDomain = $m['cert_domain'] ?? '';
             $this->sizeLimit = ($m['size_limit_mb'] ?? 0) ?: 25;
@@ -65,6 +67,8 @@ new #[Title('Mail & DNS settings')] class extends Component {
             $this->greylisting = (bool) ($spam['greylisting'] ?? ! $this->spamEnabled);
             $this->junkScore = (float) (($spam['junk_score'] ?? 0) ?: 6);
             $this->rejectScore = (float) (($spam['reject_score'] ?? 0) ?: 15);
+            // on by default where postsrsd is installed
+            $this->srs = ($m['enabled'] ?? false) ? (bool) ($m['srs'] ?? false) : (bool) ($ov['srs_available'] ?? false);
         } catch (AgentException $e) {
             $this->mailOn = $e->getCode() !== 503;
         }
@@ -101,7 +105,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
 
         return match ($this->action) {
             'dns' => $agent->setDnsSettings($this->dnsSettings(), $dryRun),
-            'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun, $this->spamSettings()),
+            'setup' => $agent->mailSetup(strtolower(trim($this->mailHostname)), $this->certDomain, $this->sizeLimit, $dryRun, $this->spamSettings(), $this->srs),
             'teardown' => $agent->mailTeardown($dryRun),
         };
     }
@@ -149,7 +153,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
         }
         $meta = match ($this->action) {
             'dns' => $this->dnsSettings(),
-            'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit, 'spam' => $this->spamSettings()],
+            'setup' => ['hostname' => $this->mailHostname, 'cert_domain' => $this->certDomain, 'size_limit_mb' => $this->sizeLimit, 'spam' => $this->spamSettings(), 'srs' => $this->srs],
             'teardown' => [],
         };
         AuditLogger::record(['dns' => 'dns.settings_changed', 'setup' => 'mail.setup', 'teardown' => 'mail.teardown'][$this->action], null, $meta + ['status' => $res['status'] ?? null]);
@@ -241,6 +245,13 @@ new #[Title('Mail & DNS settings')] class extends Component {
                         <flux:input wire:model="rejectScore" type="number" step="0.5" min="2" max="100" :label="__('Refuse from score')" />
                     </div>
                 @endif
+            @endif
+            <flux:separator />
+            <flux:heading>{{ __('Forwarded mail') }}</flux:heading>
+            @if ($mail['srs_available'] ?? false)
+                <flux:switch wire:model="srs" :label="__('Rewrite the sender of forwarded mail (SRS)')" :description="__('Mail forwarded to other providers then passes their SPF check; bounces still reach the original sender.')" />
+            @else
+                <flux:text size="sm" class="text-zinc-500" data-test="srs-unavailable">{{ __('Forwarded mail can fail SPF at other providers. Install postsrsd (version 2) to rewrite its sender.') }}</flux:text>
             @endif
             @if (! ($mail['sieve_available'] ?? true))
                 <flux:text size="sm" class="text-zinc-500">{{ __('Filters and vacation answers need Dovecot\'s Sieve plugin (package dovecot-sieve); install it and save these settings again.') }}</flux:text>

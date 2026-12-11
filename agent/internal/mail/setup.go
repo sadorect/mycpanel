@@ -127,7 +127,13 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 		}
 		ns.Spam = sp
 	}
+	if spec.SRS != nil {
+		ns.SRS = *spec.SRS
+	}
 	if err := m.spamChecks(ns); err != nil {
+		return nil, err
+	}
+	if err := m.srsChecks(ns); err != nil {
 		return nil, err
 	}
 	first := !old.Enabled
@@ -227,6 +233,11 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 			Undo: func() error { return m.restoreParam(p[0], cur) },
 		})
 	}
+	restore, err := m.srsParamSteps(ns)
+	if err != nil {
+		return nil, err
+	}
+	steps = append(steps, restore...)
 	added := map[string]bool{}
 	for _, n := range old.MasterAdded {
 		added[n] = true
@@ -272,6 +283,8 @@ func (m *Manager) Setup(spec SetupSpec) (*Result, error) {
 		return nil, err
 	}
 	steps = append(steps, ss2...)
+	// postsrsd before Postfix's reload: cleanup asks it for every message
+	steps = append(steps, m.srsSteps(old, ns)...)
 	steps = append(steps, mutate.Step{
 		Desc: "record the mail settings",
 		Do:   func() error { return writeJSON(m.setupPath(), ns) },
@@ -380,6 +393,9 @@ func (m *Manager) Teardown(dryRun bool) (*Result, error) {
 		return nil, err
 	}
 	steps = append(steps, spamOff...)
+	off.SRS = false
+	steps = append(steps, m.srsSteps(s, off)...)
+	steps = append(steps, m.srsRemoveSteps()...)
 	paths := []string{m.authDropIn(), m.mainDropIn(), m.DKIMUnit}
 	if m.SieveDir != "" {
 		paths = append(paths, m.beforeScript(), strings.TrimSuffix(m.beforeScript(), ".sieve")+".svbin")

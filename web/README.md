@@ -68,7 +68,7 @@ An admin first sets this server's name servers (with glue addresses when they li
 
 ## Spam, filters and vacation answers
 
-With rspamd and Redis installed, **Spam filtering** on `/admin/mail-dns` scores every message: spam goes to the mailbox's Junk folder, very likely spam is refused, and greylisting asks doubtful senders to retry. The thresholds are set there. With Dovecot's Sieve plugin, each mailbox on `/mail` has **Filters**: rules on From, To/Cc, Subject or any header that move to a folder, forward, send a copy or delete, applied in order, plus a vacation answer with optional dates. The page says what is missing when a feature cannot be offered.
+With rspamd and Redis installed, **Spam filtering** on `/admin/mail-dns` scores every message: spam goes to the mailbox's Junk folder, very likely spam is refused, and greylisting asks doubtful senders to retry. The thresholds are set there. With Dovecot's Sieve plugin, each mailbox on `/mail` has **Filters**: rules on From, To/Cc, Subject or any header that move to a folder, forward, send a copy or delete, applied in order, plus a vacation answer with optional dates. With postsrsd installed, **Rewrite the sender of forwarded mail (SRS)** (on by default) lets forwarders and forwarding filters deliver to other providers without failing SPF. The page says what is missing when a feature cannot be offered.
 
 ## Domain aliases
 

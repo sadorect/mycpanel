@@ -80,7 +80,7 @@ and will be retired once auth and files are ported.
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
 | `GET /v1/mail` | mail setup (host name, certificate site, size limit), Dovecot version, mail domains with counts |
 | `GET /v1/mail/domain?domain=` / `GET /v1/mail/check?domain=` | one mail domain: mailboxes with usage, aliases, the DNS records it needs, whether its zone is hosted here / MX, SPF, DKIM, DMARC and reverse DNS as public DNS answers |
-| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","spam","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist). `spam` `{"enabled","greylisting","junk_score","reject_score"}` turns rspamd on or off (left out: kept). `GET /v1/mail` says whether spam filtering (`spam_available`, `spam_problem`) and Sieve (`sieve_available`) can be offered |
+| `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","spam","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist). `spam` `{"enabled","greylisting","junk_score","reject_score"}` turns rspamd on or off, `srs` sender rewriting (left out: kept). `GET /v1/mail` says whether spam filtering (`spam_available`, `spam_problem`) and Sieve (`sieve_available`) can be offered |
 | `POST /v1/mail/domains` `{"domain","dry_run"}` / `/v1/mail/domains/delete` | turn mail on for a site domain (DKIM key, records published into a hosted zone) / off (refused while mailboxes exist) |
 | `POST /v1/mail/mailboxes` `{"domain","local","quota_mb","password","dry_run"}` | create a mailbox; a generated password is returned once (never logged). `/update` (quota), `/password` (new password returned once), `/delete` (the mail goes too; refused while a forwarder points at it) |
 | `POST /v1/mail/aliases` `{"domain","aliases":[{"local","to"}],"dry_run"}` | replace a domain's forwarders; `local: "*"` is the catch-all |
@@ -591,11 +591,29 @@ automatic mail) and answer the mailbox's address and every forwarder
 that reaches it; changing forwarders rewrites those scripts.
 ManageSieve is not enabled: the panel is the only editor.
 
+**SRS.** Mail forwarded to another provider keeps its sender, whose SPF
+does not list this server. With `srs` on (the default in the panel when
+postsrsd 2 is installed), our own unit `mycpanel-postsrsd` runs postsrsd
+with `/etc/mycpanel/postsrsd/postsrsd.conf`: it rewrites envelope senders
+from other domains to `SRS0=...@MAILHOST` and bounces to such addresses
+back, through a socketmap at `/var/spool/postfix/mycpanel-srs`
+(`sender_canonical_maps`/`recipient_canonical_maps`, original values
+recorded and restored like every `main.cf` setting). Senders from the
+mail domains and the host name (listed in a domains file rewritten as
+domains come and go) are left alone. The signing secret is generated
+once (mode 0600) and kept while the settings change, so addresses in
+flight stay valid. It runs as `postsrsd` in `/var/lib/postsrsd`, next to
+any packaged instance (which uses another socket).
+
 Verified: real `rspamadm configtest` (rspamd 3.8, sandboxed with bwrap)
 accepts the local.d files and rejects a broken one; `doveconf` and
 `sievec` of Dovecot 2.3.21 (Pigeonhole 0.5.21) and 2.4.2 accept the
 settings and scripts; `sieve-test` runs a generated script against a
-message (vacation sent, message stored in the filter's folder).
+message (vacation sent, message stored in the filter's folder); real
+postsrsd 2.0.11 started from the generated configuration answers
+Postfix's `postmap -q` over the socketmap (forward to `SRS0=...`, reverse
+back, our domains left alone), and turning SRS off and tearing down
+restore `main.cf`.
 
 ### Virtualmin import (step 12)
 

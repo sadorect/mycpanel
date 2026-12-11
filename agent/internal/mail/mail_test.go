@@ -12,10 +12,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +120,16 @@ func newRig(t *testing.T) *rig {
 			r.m.Sievec = []string{"sievec", "-c", filepath.Join(dove, "dovecot.conf")}
 		}
 	}
+	// SRS: the real postsrsd when on PATH (it runs without chroot or user
+	// switch here, on a TCP port), a stand-in otherwise
+	r.m.PostSRSd = filepath.Join(dir, "fake-postsrsd")
+	os.WriteFile(r.m.PostSRSd, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	if p, err := exec.LookPath("postsrsd"); err == nil {
+		r.m.PostSRSd = p
+	}
+	port := freePort(t)
+	r.m.SRSDir, r.m.SRSUnit = filepath.Join(dir, "srs"), filepath.Join(dir, "mycpanel-postsrsd.service")
+	r.m.SRSSocket, r.m.SRSMap = "inet:127.0.0.1:"+port, "socketmap:inet:127.0.0.1:"+port
 	r.m.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		call := name + " " + strings.Join(args, " ")
 		r.calls = append(r.calls, call)
@@ -134,6 +146,15 @@ func newRig(t *testing.T) *rig {
 		return execx.Exec(ctx, name, args...)
 	}
 	return r
+}
+
+func freePort(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 }
 
 func selfSigned(t *testing.T, dir string) (string, string) {
@@ -733,5 +754,117 @@ func TestFiltersAndVacation(t *testing.T) {
 	}
 	if v, _ := r.m.View("shop.com"); len(v.Mailboxes[0].Filters) != 0 {
 		t.Error("state not rolled back")
+	}
+}
+
+func TestSenderRewritingForForwardedMail(t *testing.T) {
+	r := newRig(t)
+	before := r.postconf(t, "-n")
+	r.setup(t)
+	on, off := true, false
+	real := r.m.PostSRSd
+	r.m.PostSRSd = filepath.Join(r.dir, "missing")
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", SRS: &on}); domains.KindOf(err) != domains.KindInvalid {
+		t.Fatalf("no postsrsd: %v", err)
+	}
+	r.m.PostSRSd = real
+	if o, _ := r.m.Overview(); !o.SRSAvailable {
+		t.Error("not available")
+	}
+	r.calls = nil
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", SRS: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.postconf(t, "-h", "sender_canonical_maps"); got != r.m.SRSMap+":forward" {
+		t.Errorf("sender_canonical_maps %q", got)
+	}
+	if got := r.postconf(t, "-h", "recipient_canonical_classes"); got != "envelope_recipient, header_recipient" {
+		t.Errorf("classes %q", got)
+	}
+	if fi, err := os.Stat(r.m.srsSecret()); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("secret %v %v", fi, err)
+	}
+	secret, _ := os.ReadFile(r.m.srsSecret())
+	if !hasCall(r.calls, "systemctl restart -- mycpanel-postsrsd.service") {
+		t.Errorf("calls %v", r.calls)
+	}
+	if _, err := r.m.EnableDomain(DomainSpec{Domain: "shop.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(r.m.srsDomains()); string(b) != "mail.shop.com\nshop.com\n" {
+		t.Errorf("domains %q", b)
+	}
+	// saving again keeps the secret (SRS addresses in flight stay valid)
+	r.m.Setup(SetupSpec{Hostname: "mail.shop.com", SizeLimitMB: 30})
+	if b, _ := os.ReadFile(r.m.srsSecret()); string(b) != string(secret) {
+		t.Error("secret changed")
+	}
+	if o, _ := r.m.Overview(); !o.Setup.SRS {
+		t.Error("left-out SRS turned it off")
+	}
+
+	if real != filepath.Join(r.dir, "fake-postsrsd") {
+		// the real daemon with the generated configuration, asked by Postfix's postmap
+		conf, _ := os.ReadFile(r.m.srsConf())
+		test := strings.Replace(string(conf), "syslog = on", "syslog = off", 1)
+		os.WriteFile(r.m.srsConf(), []byte(test), 0o644)
+		cmd := exec.Command(real, "-C", r.m.srsConf())
+		out := &strings.Builder{}
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer cmd.Process.Kill()
+		addr := strings.TrimPrefix(r.m.SRSSocket, "inet:")
+		for i := 0; i < 50; i++ {
+			if c, err := net.Dial("tcp", addr); err == nil {
+				c.Close()
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		q := func(key, how string) (string, error) {
+			args := append(append([]string{}, r.m.Postmap[1:]...), "-q", key, r.m.SRSMap+":"+how)
+			b, err := exec.Command(r.m.Postmap[0], args...).CombinedOutput()
+			return strings.TrimSpace(string(b)), err
+		}
+		fwd, err := q("someone@external.org", "forward")
+		if err != nil || !strings.HasPrefix(fwd, "SRS0=") || !strings.HasSuffix(fwd, "=external.org=someone@mail.shop.com") {
+			t.Fatalf("forward: %q %v\n%s", fwd, err, out)
+		}
+		t.Logf("forward: %s", fwd)
+		if back, err := q(fwd, "reverse"); err != nil || back != "someone@external.org" {
+			t.Errorf("reverse: %q %v", back, err)
+		}
+		// our own domains are left alone
+		if got, err := q("info@shop.com", "forward"); err == nil {
+			t.Errorf("local sender rewritten: %q", got)
+		}
+	}
+
+	r.calls = nil
+	if _, err := r.m.Setup(SetupSpec{Hostname: "mail.shop.com", SRS: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCall(r.calls, "systemctl disable --now -- mycpanel-postsrsd.service") {
+		t.Errorf("calls %v", r.calls)
+	}
+	if got := r.postconf(t, "-n"); strings.Contains(got, "canonical") {
+		t.Errorf("SRS settings left:\n%s", got)
+	}
+	if _, err := r.m.DisableDomain(DomainSpec{Domain: "shop.com"}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.Setup(SetupSpec{Hostname: "mail.shop.com", SRS: &on})
+	if _, err := r.m.Teardown(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{r.m.srsConf(), r.m.srsSecret(), r.m.SRSUnit} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("teardown left %s", p)
+		}
+	}
+	if got := r.postconf(t, "-n"); got != before {
+		t.Errorf("main.cf not restored:\n%s\nwant\n%s", got, before)
 	}
 }

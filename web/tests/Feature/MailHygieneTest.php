@@ -50,6 +50,33 @@ class MailHygieneTest extends TestCase
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/mail/setup') && $r['dry_run'] === false
             && $r['spam'] === ['enabled' => true, 'greylisting' => false, 'junk_score' => 8.0, 'reject_score' => 16.0]);
         $this->assertTrue(AuditLog::where('event', 'mail.setup')->first()->metadata['spam']['enabled']);
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/mail/setup') && $r['srs'] === false);
+    }
+
+    public function test_sender_rewriting_is_on_by_default_where_postsrsd_is_installed(): void
+    {
+        Http::fake([
+            'agent/v1/mail/setup' => Http::response(['status' => 'planned', 'steps' => ['start sender rewriting (mycpanel-postsrsd)']]),
+            'agent/v1/dns' => Http::response(['error' => 'off'], 503),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => false], 'domains' => [], 'srs_available' => true]),
+        ]);
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.mail-dns')
+            ->assertSet('srs', true)->assertSee('Rewrite the sender of forwarded mail')
+            ->set('mailHostname', 'mail.host.net')->call('ask', 'setup')->assertSee('mycpanel-postsrsd')->call('apply');
+
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/mail/setup') && $r['dry_run'] === false && $r['srs'] === true);
+    }
+
+    public function test_sender_rewriting_keeps_its_setting_and_says_what_is_missing(): void
+    {
+        Http::fake([
+            'agent/v1/dns' => Http::response(['error' => 'off'], 503),
+            'agent/v1/mail' => Http::response(['setup' => ['enabled' => true, 'srs' => false], 'domains' => [], 'srs_available' => false]),
+        ]);
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.mail-dns')
+            ->assertSet('srs', false)->assertSee('Install postsrsd');
     }
 
     public function test_spam_filtering_says_why_it_is_unavailable(): void

@@ -521,11 +521,14 @@ class AgentClient
     /**
      * @param  array{enabled: bool, greylisting: bool, junk_score: float, reject_score: float}|null  $spam  null keeps the current spam filtering
      */
-    public function mailSetup(string $hostname, string $certDomain, int $sizeLimitMb, bool $dryRun = false, ?array $spam = null): array
+    public function mailSetup(string $hostname, string $certDomain, int $sizeLimitMb, bool $dryRun = false, ?array $spam = null, ?bool $srs = null): array
     {
         $body = ['hostname' => $hostname, 'cert_domain' => $certDomain, 'size_limit_mb' => $sizeLimitMb, 'dry_run' => $dryRun];
         if ($spam !== null) {
             $body['spam'] = $spam;
+        }
+        if ($srs !== null) {
+            $body['srs'] = $srs;
         }
 
         return $this->post('/v1/mail/setup', $body, 180);
