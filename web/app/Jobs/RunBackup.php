@@ -3,9 +3,11 @@
 namespace App\Jobs;
 
 use App\Audit\AuditLogger;
+use App\Models\Alert;
 use App\Models\BackupRun;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
+use App\Services\Alerts\Alerts;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Throwable;
@@ -60,6 +62,7 @@ class RunBackup implements ShouldQueue
             'details' => ['warnings' => $res['warnings'] ?? [], 'pruned' => $res['pruned'] ?? [], 'location' => $res['location'] ?? null,
                 'databases' => array_map(fn ($d) => $d['engine'].':'.$d['name'], $mf['databases'] ?? [])],
         ])->save();
+        app(Alerts::class)->resolve('backup:'.$run->domain->domain);
         AuditLogger::record('backup.completed', $run->domain->owner, [
             'domain' => $run->domain->domain, 'destination' => $run->destination, 'id' => $res['id'] ?? null,
             'size' => $mf['size_bytes'] ?? null, 'warnings' => count($res['warnings'] ?? []), 'scheduled' => $run->schedule_id !== null,
@@ -74,6 +77,12 @@ class RunBackup implements ShouldQueue
         }
         $error = $e instanceof AgentException ? $e->detail() : $e->getMessage();
         $run->forceFill(['status' => 'failed', 'finished_at' => now(), 'error' => mb_substr($error, 0, 4000)])->save();
+        if ($run->domain) {
+            app(Alerts::class)->raise('backup:'.$run->domain->domain, 'backup', Alert::WARNING,
+                __('The backup of :d failed', ['d' => $run->domain->domain]),
+                __(':how backup to :dest failed: :e', ['how' => $run->schedule_id ? __('The scheduled') : __('A'), 'dest' => $run->destination, 'e' => mb_substr($error, 0, 500)]),
+                $run->domain->owner);
+        }
         AuditLogger::record('backup.failed', $run->domain?->owner, [
             'domain' => $run->domain?->domain, 'destination' => $run->destination, 'error' => mb_substr($error, 0, 255),
         ], actor: $run->user);

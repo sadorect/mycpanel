@@ -93,7 +93,7 @@ func main() {
 	}
 
 	s := &server.Server{
-		Sys:         sysinfo.New(),
+		Sys:         sysinfo.New(*homeBase, *stateDir), // disk space of /, the homes and the state (backups) where on other filesystems
 		Procs:       processes.New(),
 		Services:    services.NewManager(strings.Split(*svcs, ",")),
 		Audit:       audit.New(aw),

@@ -987,6 +987,26 @@ For development, `--sandbox DIR` roots every path under `DIR` and simulates
 the privileged commands (useradd, config test, reload), so the full flow runs
 without root and without touching the real host.
 
+### Alerts (after step 19)
+
+Laravel's `alerts` table holds one open alert per key (`agent`,
+`disk:MOUNT`, `service:UNIT`, `quota:USER`, `cert:DOMAIN`,
+`backup:DOMAIN`). `App\Services\Alerts\Alerts::raise` opens or
+refreshes it, and `resolve`/`resolveOthers` close the ones a check no
+longer sees. People are told when an alert opens, when it turns from
+warning to critical, as a reminder every `remind_hours` and when it
+closes, never on every check. Mail goes to active admins plus the
+alert's owner; an optional webhook gets the same events, signed with
+HMAC-SHA256. `mycpanel:check-health` (every 5 minutes) reads
+`/v1/health`, `/v1/system/info` (the agent now reports each distinct
+filesystem holding `/`, `--home-base` and `--state-dir`),
+`/v1/services/details` and `/v1/limits`. `CertificateSync` (hourly)
+and `RunBackup` raise their own. Opening, closing and resolving are in
+the audit log (`alert.raised`, `alert.resolved`). Tested with a faked
+agent and mailer: thresholds, a single mail per change, escalation,
+reminders, resolution, the owner's share, the webhook signature, agent
+misses.
+
 ## Roadmap
 
 | Step | Laravel | Agent |
@@ -1012,6 +1032,11 @@ without root and without touching the real host.
 | 17 (done) | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
 | 18 (done) | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
 | 19 (done) | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
+| 20 (done) | alerts | `/admin/alerts`, mail to admins and owners, webhook, sidebar count | disk space per filesystem (homes, state) |
+| 21 | firewall, brute-force protection, two-factor for admins | firewall page (ports per feature), fail2ban jails, admins must set up two-factor | nftables/ufw rules, fail2ban jails for SSH, mail and the panel |
+| 22 | remove the Node/React prototype | README around the current setup | — |
+| 23 | installer | first-run checks page | `install.sh` for Debian 12 / Ubuntu 24.04: packages per feature, agent unit, panel vhost with its certificate, database, workers, firewall |
+| 24 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

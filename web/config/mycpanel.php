@@ -29,6 +29,23 @@ return [
         'max_edit_bytes' => 2 * 1024 * 1024,
     ],
 
+    'alerts' => [
+        // Alerts are e-mailed to active admins (and to the owner, for their
+        // sites and account) through the mailer in config/mail.php.
+        'mail' => (bool) env('ALERTS_MAIL', true),
+        // Optional: every alert event is also POSTed here as JSON, signed
+        // with X-Mycpanel-Signature: sha256=HMAC(body, secret) when a secret is set.
+        'webhook_url' => env('ALERTS_WEBHOOK_URL', ''),
+        'webhook_secret' => env('ALERTS_WEBHOOK_SECRET', ''),
+        // Repeat an alert this often while it stays open (0: only once).
+        'remind_hours' => (int) env('ALERTS_REMIND_HOURS', 24),
+        'disk_warn_percent' => (int) env('ALERTS_DISK_WARN', 90),
+        'disk_critical_percent' => (int) env('ALERTS_DISK_CRITICAL', 95),
+        'quota_warn_percent' => (int) env('ALERTS_QUOTA_WARN', 90),
+        // Resolved alerts are removed after this many days.
+        'retention_days' => 90,
+    ],
+
     'audit' => [
         // Entries older than this are removed by the daily `model:prune` run.
         'retention_days' => (int) env('AUDIT_RETENTION_DAYS', 365),

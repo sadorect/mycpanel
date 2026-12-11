@@ -43,7 +43,11 @@ type Collector struct {
 	Mounts []string // mount points to report; default ["/"]
 }
 
-func New() *Collector { return &Collector{Proc: "/proc", Etc: "/etc", Mounts: []string{"/"}} }
+// New reports the disk space of / and of each extra path on another
+// filesystem.
+func New(extra ...string) *Collector {
+	return &Collector{Proc: "/proc", Etc: "/etc", Mounts: append([]string{"/"}, extra...)}
+}
 
 func (c *Collector) Collect() (*Info, error) {
 	info := &Info{CPUCount: runtime.NumCPU()}
@@ -63,10 +67,19 @@ func (c *Collector) Collect() (*Info, error) {
 	if info.Memory, err = c.meminfo(); err != nil {
 		return nil, err
 	}
+	seen := map[uint64]bool{} // one entry per filesystem
 	for _, m := range c.Mounts {
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(m, &st); err != nil {
 			continue
+		}
+		var fi syscall.Stat_t
+		if syscall.Stat(m, &fi) == nil {
+			dev := uint64(fi.Dev)
+			if seen[dev] {
+				continue
+			}
+			seen[dev] = true
 		}
 		info.Disks = append(info.Disks, Disk{
 			Mount:  m,

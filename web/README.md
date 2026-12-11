@@ -46,6 +46,14 @@ Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in produc
 
 **Live updates** use Laravel Reverb: with `BROADCAST_CONNECTION=reverb` and the `REVERB_*` settings, run `php8.5 artisan reverb:start` and `php8.5 artisan mycpanel:broadcast-monitoring`. The publisher reads the agent only while someone has the page open, and pushes a sample every few seconds on a private, admins-only channel. Without Reverb the page polls every 3 s; if pushes stop reaching a browser, the page says so and refreshes by itself every 10 s. `web/deploy/` has systemd units for the queue worker, scheduler, Reverb and the publisher. In production, put Reverb behind the same TLS proxy as the panel (`REVERB_SCHEME=https`).
 
+## Alerts
+
+`/admin/alerts` lists problems the panel noticed and is still seeing:
+- every 5 minutes (`mycpanel:check-health` in the scheduler): the agent not answering (twice in a row), a filesystem holding `/`, the homes or the backups over 90% full (critical at 95%), an allowlisted service that failed or is stopped although enabled, an account over 90% of its disk limit;
+- as they happen: a certificate whose renewal fails or that expires within 14 days (30 for uploaded ones, critical under 7), a failed backup (resolved by the next good one).
+
+Each alert is e-mailed to the active admins, and to the owner when it is about their site or account: when it opens, when it becomes critical, every 24 hours while it lasts (`ALERTS_REMIND_HOURS`) and when it is resolved. Mail needs a real mailer in `.env` (`MAIL_MAILER=smtp` and `MAIL_*`); the page warns while it is `log`. `ALERTS_WEBHOOK_URL` also receives each event as JSON (`{"event":"alert.raised|escalated|reminder|resolved","alert":{...}}`), signed with `X-Mycpanel-Signature: sha256=HMAC` when `ALERTS_WEBHOOK_SECRET` is set. Thresholds: `ALERTS_DISK_WARN`, `ALERTS_DISK_CRITICAL`, `ALERTS_QUOTA_WARN`. Resolved alerts are kept 90 days.
+
 ## Backups
 
 `/backups` (owners: their own sites; admins: all) lists a site's backups on this server or off-site, makes one now, downloads the files archive or any database dump (streamed from the agent, any size), and restores. A restore first runs a check: the agent verifies the backup's checksums (downloading it from S3 if needed) and inspects the archive. You see what will be replaced, choose files, databases, mail (mailboxes, their mail, forwarders, filters, DKIM key) and/or DNS records, and type the domain to confirm. Mail and DNS are in every backup of a domain that has them, but are never restored unless chosen. Each database is dumped before it is replaced. The previous files are kept beside the site until the next restore, and a failure rolls everything back. Admins can delete backups.
