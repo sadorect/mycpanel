@@ -37,9 +37,15 @@ class UserFactory extends Factory
         ];
     }
 
+    /** An admin as the panel requires them: with two-factor authentication set up (see withoutTwoFactor()). */
     public function admin(): static
     {
-        return $this->state(fn () => ['role' => 'admin']);
+        return $this->state(fn () => ['role' => 'admin'])->withTwoFactor();
+    }
+
+    public function withoutTwoFactor(): static
+    {
+        return $this->state(fn () => ['two_factor_secret' => null, 'two_factor_recovery_codes' => null, 'two_factor_confirmed_at' => null]);
     }
 
     public function disabled(): static

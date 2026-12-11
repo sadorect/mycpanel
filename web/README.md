@@ -54,6 +54,16 @@ Jobs need a worker: `php8.5 artisan queue:work` (or Horizon/supervisor in produc
 
 Each alert is e-mailed to the active admins, and to the owner when it is about their site or account: when it opens, when it becomes critical, every 24 hours while it lasts (`ALERTS_REMIND_HOURS`) and when it is resolved. Mail needs a real mailer in `.env` (`MAIL_MAILER=smtp` and `MAIL_*`); the page warns while it is `log`. `ALERTS_WEBHOOK_URL` also receives each event as JSON (`{"event":"alert.raised|escalated|reminder|resolved","alert":{...}}`), signed with `X-Mycpanel-Signature: sha256=HMAC` when `ALERTS_WEBHOOK_SECRET` is set. Thresholds: `ALERTS_DISK_WARN`, `ALERTS_DISK_CRITICAL`, `ALERTS_QUOTA_WARN`. Resolved alerts are kept 90 days.
 
+## Firewall and fail2ban
+
+`/admin/firewall` (agent `--firewall`, needs nftables) filters incoming traffic: only the ports the enabled features need (listed on the page, e.g. 80/443 for sites, 53 for DNS, the mail ports once mail is set up, webmail's port), the SSH ports (always open, read from `sshd_config`) and your own openings (port or range, TCP/UDP, optionally only from some addresses) get through. Blocked addresses reach nothing, SSH included; the page shows the address you are connecting from and warns before you block it. A change is applied at once and kept only when your browser's next request confirms it: if it cut you off, the agent puts the previous rules back after 2 minutes. Confirmed rules are loaded at boot. It will not filter while ufw or firewalld is enabled.
+
+With fail2ban installed (`apt install fail2ban python3-systemd`), the same page bans addresses that keep failing to log in: SSH/SFTP, mail apps and webmail (once mail is set up) and this panel. Failures allowed, the time window, the ban length (or for ever), longer bans for repeat offenders, never-banned addresses; banned addresses are listed per jail with an Unban button. The panel's jail reads `storage/logs/auth-failures.log` (`FAILED_LOGIN_LOG`), which the panel appends to on every failed login or two-factor code; start the agent with `--panel-auth-log` pointing at it.
+
+## Two-factor authentication for admins
+
+Admins must set up two-factor authentication or a passkey: until they do, every page sends them to Settings → Security (`REQUIRE_ADMIN_2FA=false` turns this off). Site owners may use it but are not required to.
+
 ## Backups
 
 `/backups` (owners: their own sites; admins: all) lists a site's backups on this server or off-site, makes one now, downloads the files archive or any database dump (streamed from the agent, any size), and restores. A restore first runs a check: the agent verifies the backup's checksums (downloading it from S3 if needed) and inspects the archive. You see what will be replaced, choose files, databases, mail (mailboxes, their mail, forwarders, filters, DKIM key) and/or DNS records, and type the domain to confirm. Mail and DNS are in every backup of a domain that has them, but are never restored unless chosen. Each database is dumped before it is replaced. The previous files are kept beside the site until the next restore, and a failure rolls everything back. Admins can delete backups.

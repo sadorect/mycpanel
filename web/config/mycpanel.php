@@ -46,6 +46,13 @@ return [
         'retention_days' => 90,
     ],
 
+    'security' => [
+        // Admins must set up two-factor authentication (or a passkey) before using the panel.
+        'require_admin_2fa' => (bool) env('REQUIRE_ADMIN_2FA', true),
+        // Failed logins, one line each, for fail2ban (the agent's --panel-auth-log).
+        'failed_login_log' => env('FAILED_LOGIN_LOG', storage_path('logs/auth-failures.log')),
+    ],
+
     'audit' => [
         // Entries older than this are removed by the daily `model:prune` run.
         'retention_days' => (int) env('AUDIT_RETENTION_DAYS', 365),

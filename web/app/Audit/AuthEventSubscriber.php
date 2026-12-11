@@ -30,7 +30,10 @@ class AuthEventSubscriber
             Login::class => fn (Login $e) => AuditLogger::record('auth.login', $e->user, ['remember' => $e->remember], actor: $e->user),
             Logout::class => fn (Logout $e) => $e->user ? AuditLogger::record('auth.logout', $e->user, actor: $e->user) : null,
             // Only the attempted email is kept: never the password from $e->credentials.
-            Failed::class => fn (Failed $e) => AuditLogger::record('auth.failed', $e->user ?? self::userByEmail($e->credentials['email'] ?? null), ['email' => self::email($e->credentials['email'] ?? null)]),
+            Failed::class => function (Failed $e) {
+                AuditLogger::record('auth.failed', $e->user ?? self::userByEmail($e->credentials['email'] ?? null), ['email' => self::email($e->credentials['email'] ?? null)]);
+                FailedLoginLog::record(request()->ip());
+            },
             Lockout::class => fn (Lockout $e) => AuditLogger::record('auth.lockout', null, ['email' => self::email($e->request->input('email'))]),
             PasswordReset::class => fn (PasswordReset $e) => AuditLogger::record('auth.password_reset', $e->user),
 
@@ -38,7 +41,10 @@ class AuthEventSubscriber
             TwoFactorAuthenticationConfirmed::class => fn ($e) => AuditLogger::record('security.2fa_confirmed', $e->user),
             TwoFactorAuthenticationDisabled::class => fn ($e) => AuditLogger::record('security.2fa_disabled', $e->user),
             RecoveryCodesGenerated::class => fn ($e) => AuditLogger::record('security.recovery_codes_generated', $e->user),
-            TwoFactorAuthenticationFailed::class => fn ($e) => AuditLogger::record('auth.2fa_failed', $e->user, actor: $e->user),
+            TwoFactorAuthenticationFailed::class => function ($e) {
+                AuditLogger::record('auth.2fa_failed', $e->user, actor: $e->user);
+                FailedLoginLog::record(request()->ip());
+            },
 
             PasskeyRegistered::class => fn (PasskeyRegistered $e) => AuditLogger::record('security.passkey_added', $e->user, ['name' => $e->passkey->name]),
             PasskeyDeleted::class => fn (PasskeyDeleted $e) => AuditLogger::record('security.passkey_removed', $e->user, ['name' => $e->passkey->name]),

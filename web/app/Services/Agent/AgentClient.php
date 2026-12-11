@@ -525,6 +525,41 @@ class AgentClient
         return $this->get('/v1/dns/route', ['domain' => $domain], 45);
     }
 
+    // ---- firewall (nftables) and fail2ban -----------------------------
+
+    /** @return array{settings: array{enabled: bool, rules: list<array>, blocked: list<string>}, managed: list<array{port: string, proto: string, why: string}>, live: bool, conflict?: string, pending: bool, token?: string, deadline?: string, fail2ban: array} */
+    public function firewall(): array
+    {
+        return $this->get('/v1/firewall');
+    }
+
+    /**
+     * Turning the firewall on or changing its rules is live at once and
+     * rolled back by the agent unless confirmFirewall(token) follows.
+     *
+     * @param  array{enabled: bool, rules: list<array{port: string, proto: string, from?: list<string>, note?: string}>, blocked: list<string>}  $settings
+     */
+    public function applyFirewall(array $settings, bool $dryRun = false): array
+    {
+        return $this->post('/v1/firewall', ['settings' => $settings, 'dry_run' => $dryRun], 60);
+    }
+
+    public function confirmFirewall(string $token): array
+    {
+        return $this->post('/v1/firewall/confirm', ['token' => $token], 60);
+    }
+
+    /** @param  array{enabled: bool, max_retry: int, find_min: int, ban_min: int, ignore_ips: list<string>, escalating: bool}  $settings */
+    public function setFail2ban(array $settings, bool $dryRun = false): array
+    {
+        return $this->post('/v1/firewall/fail2ban', ['settings' => $settings, 'dry_run' => $dryRun], 120);
+    }
+
+    public function unban(string $address): array
+    {
+        return $this->post('/v1/firewall/unban', ['address' => $address], 30);
+    }
+
     // ---- mail (Postfix, Dovecot, OpenDKIM) ----------------------------
 
     /** @return array{setup: array{enabled: bool, hostname: string, cert_domain: string, size_limit_mb: int}, dovecot_version: string, domains: list<array{domain: string, user: string, mailboxes: int, aliases: int}>} */

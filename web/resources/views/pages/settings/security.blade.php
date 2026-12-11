@@ -173,6 +173,10 @@ new #[Title('Security settings')] class extends Component {
 
     <flux:heading level="2" class="sr-only">{{ __('Security settings') }}</flux:heading>
 
+    @if (session('require_2fa') || (auth()->user()->isAdmin() && config('mycpanel.security.require_admin_2fa', true) && ! auth()->user()->hasEnabledTwoFactorAuthentication() && ! auth()->user()->passkeys()->exists()))
+        <flux:callout variant="warning" icon="shield-exclamation" class="mb-6" data-test="require-2fa">{{ __('Administrators must protect their account with two-factor authentication or a passkey. Set one up below to use the panel.') }}</flux:callout>
+    @endif
+
     <x-pages::settings.layout :heading="__('Update password')" :subheading="__('Ensure your account is using a long, random password to stay secure')">
         <form method="POST" wire:submit="updatePassword" class="mt-6 space-y-6">
             <flux:input

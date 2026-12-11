@@ -387,3 +387,25 @@ func (m *Manager) initWebmailDB(h *WebHost) error {
 	}
 	return nil
 }
+
+// PublicPorts lists the TCP ports mail needs open to everyone (none until
+// mail is set up): SMTP from other servers, submission and the mailbox
+// protocols over TLS, and webmail's port when it is on.
+func (m *Manager) PublicPorts() []PortUse {
+	s, err := m.loadSetup()
+	if err != nil || !s.Enabled {
+		return nil
+	}
+	out := []PortUse{{25, "mail from other servers (SMTP)"}, {465, "sending from mail apps (SMTPS)"}, {587, "sending from mail apps (submission)"},
+		{993, "mailboxes (IMAPS)"}, {995, "mailboxes (POP3S)"}}
+	if s.Webmail.Enabled && s.Webmail.Port > 0 {
+		out = append(out, PortUse{s.Webmail.Port, "webmail"})
+	}
+	return out
+}
+
+// PortUse is a port and what it is for.
+type PortUse struct {
+	Port int
+	Why  string
+}

@@ -26,6 +26,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
 	"github.com/sadorect/mycpanel/agent/internal/files"
+	"github.com/sadorect/mycpanel/agent/internal/firewall"
 	"github.com/sadorect/mycpanel/agent/internal/limits"
 	"github.com/sadorect/mycpanel/agent/internal/mail"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
@@ -36,7 +37,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/vimport"
 )
 
-const Version = "0.19.0"
+const Version = "0.20.0"
 
 type ctxKey struct{}
 
@@ -61,6 +62,8 @@ type Server struct {
 	Imports *vimport.Manager
 	// DNS is nil when DNS hosting is disabled.
 	DNS *dns.Manager
+	// Firewall manages nftables rules and fail2ban (nil without --firewall).
+	Firewall *firewall.Manager
 	// DNSProviders routes DNS-01 challenges (provider accounts, CNAMEs).
 	DNSProviders *dnsprov.Manager
 	// DNSService is BIND's unit (for the impact preview).
@@ -401,6 +404,7 @@ func (s *Server) Handler() http.Handler {
 	s.importRoutes(mux)
 	s.dnsRoutes(mux)
 	s.dnsProviderRoutes(mux)
+	s.firewallRoutes(mux)
 	s.mailRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
@@ -566,7 +570,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]

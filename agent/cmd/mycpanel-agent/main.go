@@ -76,6 +76,9 @@ func main() {
 	dnsOn := flag.Bool("dns", false, "enable DNS hosting: BIND primary zones for site domains (needs --webserver)")
 	dnsService := flag.String("dns-service", "named", "systemd unit of BIND (named on current Debian/Ubuntu, bind9 on older ones)")
 	mailOn := flag.Bool("mail", false, "enable e-mail for site domains: Postfix, Dovecot and OpenDKIM (needs --webserver)")
+	firewallOn := flag.Bool("firewall", false, "manage the firewall (nftables) and fail2ban: only the ports the enabled features need, plus the administrator's rules")
+	panelPort := flag.Int("panel-port", 0, "TCP port the panel is served on when not 443 (opened by --firewall)")
+	panelAuthLog := flag.String("panel-auth-log", "", "the panel's failed-login log (storage/logs/auth-failures.log) for fail2ban's panel jail")
 	sandbox := flag.String("sandbox", "", "DEVELOPMENT: root every path under this directory and simulate useradd, config tests and reloads")
 	flag.Parse()
 
@@ -565,6 +568,9 @@ func main() {
 			log.Fatal("--mail needs --webserver: mail exists for the domains of mycpanel sites")
 		}
 		setupMail(s, *stateDir, *sandbox)
+	}
+	if *firewallOn {
+		setupFirewall(s, *stateDir, *sandbox, *panelPort, *panelAuthLog)
 	}
 	if s.Backups != nil {
 		// site backups include the site's mail and zones

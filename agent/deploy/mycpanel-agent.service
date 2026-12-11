@@ -19,7 +19,17 @@ ExecStart=/usr/local/bin/mycpanel-agent \
   --backups \
   --imports \
   --dns \
-  --mail
+  --mail \
+  --firewall \
+  --panel-auth-log /var/www/mycpanel/web/storage/logs/auth-failures.log
+# --firewall: the Firewall page (apt install nftables; fail2ban python3-systemd
+# for the password-guessing protection). Rules live in the table inet
+# mycpanel; confirmed ones in /etc/mycpanel/firewall.nft, loaded at boot by
+# mycpanel-firewall.service. A change is rolled back by itself unless the
+# panel confirms it within 2 minutes; SSH ports (from sshd_config) are always
+# open. Refuses to start filtering while ufw or firewalld is active. Add
+# --panel-port N when the panel is served on a port other than 443.
+# --panel-auth-log: the panel's failed-login log, for fail2ban's panel jail.
 # --dns: BIND primary zones for site domains (apt install bind9 bind9-utils;
 # the unit is named, or pass --dns-service bind9 on older releases). Zones
 # live in /var/lib/bind/mycpanel, listed in /etc/bind/named.conf.mycpanel

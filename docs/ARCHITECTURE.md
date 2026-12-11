@@ -81,6 +81,11 @@ and will be retired once auth and files are ported.
 | `POST /v1/dns/providers/add` `{"kind":"cloudflare"|"route53","name","token","access_key","secret_key"}` | checks the credentials with the provider, then stores them |
 | `POST /v1/dns/providers/remove` `{"id"}` | forgets an account |
 | `GET /v1/dns/route?domain=` | how the DNS-01 challenge of a domain would be published, or why it cannot be |
+| `GET /v1/firewall` | firewall settings, the openings the features need, whether it filters, a pending change, fail2ban jails with banned addresses |
+| `POST /v1/firewall` `{"settings":{"enabled","rules":[{"port","proto","from","note"}],"blocked"},"dry_run"}` | applies live and returns a token; rolled back after 2 minutes unless confirmed (turning it off is immediate) |
+| `POST /v1/firewall/confirm` `{"token"}` | keeps a pending change and loads it at boot |
+| `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
+| `POST /v1/firewall/unban` `{"address"}` | lifts a ban in every jail |
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
 | `GET /v1/mail` | mail setup (host name, certificate site, size limit), Dovecot version, mail domains with counts |
 | `GET /v1/mail/domain?domain=` / `GET /v1/mail/check?domain=` | one mail domain: mailboxes with usage, aliases, the DNS records it needs, whether its zone is hosted here / MX, SPF, DKIM, DMARC and reverse DNS as public DNS answers |
@@ -1007,6 +1012,62 @@ agent and mailer: thresholds, a single mail per change, escalation,
 reminders, resolution, the owner's share, the webhook signature, agent
 misses.
 
+### Firewall and fail2ban (step 21)
+
+The `firewall` package keeps its rules in one nftables table,
+`inet mycpanel`, with an input chain whose policy is drop:
+- addresses in the `blocked4`/`blocked6` interval sets are dropped first,
+  even on established connections;
+- then established and related traffic, loopback, ICMP/ICMPv6 and DHCP
+  replies are let through;
+- then each opening: the SSH ports from `sshd_config` and its drop-ins
+  (always), the ports of the enabled features (sites 80/443, `--panel-port`,
+  DNS 53/udp+tcp, mail 25/465/587/993/995 once set up, webmail's port), and
+  the administrator's rules (port or range, TCP/UDP, optional source
+  addresses, a note).
+
+Each change replaces the table in one transaction (`table …; delete table
+…; table … { … }` through `nft -f`). It is checked with `nft -c` first,
+then applied live. A timer then puts the previous rules back after 2
+minutes unless the panel confirms with the change's token. The panel
+confirms from a second browser request, so a change that cuts the
+administrator off undoes itself. Only confirmed rules are written to
+`/etc/mycpanel/firewall.nft` and loaded at boot by
+`mycpanel-firewall.service`, so a reboot also restores the last good set.
+Turning the firewall off removes the table and the unit at once. The
+agent refuses to filter while ufw (`ENABLED=yes`) or firewalld is active.
+
+fail2ban gets `jail.d/mycpanel.conf` with one section per jail:
+- `sshd` (the SSH ports);
+- `postfix-sasl` and `dovecot`, when mail is set up (backend systemd,
+  since Debian 12 has no auth.log);
+- `mycpanel-panel`, which reads the panel's `auth-failures.log`. Laravel
+  appends `TIME±HH:MM mycpanel login failed from IP` on every failed login
+  or two-factor code, and the filter's `datepattern` reads the offset, so
+  the age of a failure is right whatever the server's timezone.
+
+Each jail bans with `nftables-multiport`, and repeat offenders can get
+longer bans (`bantime.increment`, at most a week). The configuration is
+tested with `fail2ban-client -t` before fail2ban reloads, and restored if
+the test fails. The page lists each jail's banned addresses and can unban
+them.
+
+Laravel requires admins to have two-factor authentication or a passkey
+(`EnsureAdminHasTwoFactor`, `REQUIRE_ADMIN_2FA`). Until they do, every
+page except the security settings redirects there.
+
+Tested:
+- with real nftables 1.1.3 as root in a container: check mode, apply,
+  rollback after the deadline, confirm, the boot file reloading over live
+  rules, disabling;
+- with real traffic between containers: SSH and web ports open to all, a
+  custom port only from its allowed address, everything else dropped, a
+  blocked address cut off entirely;
+- with real fail2ban 1.1: `fail2ban-client -t` accepts the jails, and
+  `fail2ban-regex` matches the panel's lines with UTC and +02:00 offsets
+  at the same instant;
+- in the browser: an apply was confirmed by the page's follow-up request.
+
 ## Roadmap
 
 | Step | Laravel | Agent |
@@ -1033,7 +1094,7 @@ misses.
 | 18 (done) | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
 | 19 (done) | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 | 20 (done) | alerts | `/admin/alerts`, mail to admins and owners, webhook, sidebar count | disk space per filesystem (homes, state) |
-| 21 | firewall, brute-force protection, two-factor for admins | firewall page (ports per feature), fail2ban jails, admins must set up two-factor | nftables/ufw rules, fail2ban jails for SSH, mail and the panel |
+| 21 (done) | firewall, brute-force protection, two-factor for admins | firewall page (ports per feature), fail2ban jails, admins must set up two-factor | nftables/ufw rules, fail2ban jails for SSH, mail and the panel |
 | 22 | remove the Node/React prototype | README around the current setup | — |
 | 23 | installer | first-run checks page | `install.sh` for Debian 12 / Ubuntu 24.04: packages per feature, agent unit, panel vhost with its certificate, database, workers, firewall |
 | 24 | features for hosting customers | database web UI, one-click WordPress, redirects, protected folders, error pages, per-site logs and statistics, hosting plans, API tokens | matching agent operations |
