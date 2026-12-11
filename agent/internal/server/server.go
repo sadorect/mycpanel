@@ -252,6 +252,19 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.Databases.SetPassword(spec)
 		return spec.Redacted(), res, err
 	}))
+	// SQL from the panel's database web UI, run as a temporary login with
+	// the database's own rights; the audit log keeps the first 200 bytes.
+	mux.HandleFunc("/v1/databases/query", s.opFor(http.MethodPost, "databases.query", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec databases.QuerySpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Databases == nil {
+			return spec.Audit(), nil, errNotConfigured
+		}
+		res, err := s.Databases.Query(r.Context(), spec)
+		return spec.Audit(), res, err
+	}))
 	mux.HandleFunc("/v1/databases/delete", s.opFor(http.MethodPost, "databases.delete", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec databases.DeleteSpec
 		if err := decodeJSON(w, r, &spec); err != nil {

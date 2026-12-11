@@ -322,6 +322,7 @@ new #[Title('Databases')] class extends Component {
                     <flux:table.cell>
                         @if ($db->status === \App\Enums\DatabaseStatus::Active)
                             <flux:button size="sm" wire:click="resetPassword({{ $db->id }})">{{ __('Reset password') }}</flux:button>
+                            <flux:button size="sm" icon="table-cells" :href="route('databases.console', $db)" wire:navigate>{{ __('Open') }}</flux:button>
                             <flux:button size="sm" :href="route('databases.access', $db)" wire:navigate>{{ __('Logins & remote') }}</flux:button>
                             <flux:button size="sm" variant="danger" wire:click="confirmDelete({{ $db->id }})">{{ __('Delete') }}</flux:button>
                         @endif

@@ -357,6 +357,17 @@ class AgentClient
         return $this->post('/v1/wordpress/install', ['domain' => $domain, 'title' => $title, 'admin' => $admin, 'email' => $email, 'db' => $db], 900);
     }
 
+    /**
+     * Runs SQL in a database as a temporary login with the database's own
+     * rights (the database web UI).
+     *
+     * @return array{results: list<array{columns: list<string>, rows: list<list<string|null>>, truncated: bool, command?: string}>, duration_ms: int}
+     */
+    public function queryDatabase(string $engine, string $name, string $sql, int $maxRows = 500): array
+    {
+        return $this->post('/v1/databases/query', ['engine' => $engine, 'name' => $name, 'sql' => $sql, 'max_rows' => $maxRows], 90);
+    }
+
     public function deleteDatabase(string $engine, string $name, bool $dryRun = false): array
     {
         return $this->post('/v1/databases/delete', ['engine' => $engine, 'name' => $name, 'dry_run' => $dryRun], $dryRun ? 120 : 1900);

@@ -62,6 +62,7 @@ func main() {
 	dbEngines := flag.String("databases", "", "enable database management for these servers: mysql, postgresql or both comma-separated (needs --webserver)")
 	mysqlSocket := flag.String("mysql-socket", "", "MySQL/MariaDB socket (default: the client's built-in default); the agent connects as root via socket auth")
 	pgHost := flag.String("pg-host", "", "PostgreSQL socket directory (default: the client's built-in default)")
+	pgAddr := flag.String("pg-addr", "127.0.0.1:5432", "where the database web UI's temporary PostgreSQL logins connect with a password (host:port or a socket directory)")
 	pgSuper := flag.String("pg-superuser", "postgres", "PostgreSQL superuser role the agent acts as")
 	pgRunAs := flag.String("pg-runas", "postgres", "OS user to run psql/pg_dump as for peer authentication (empty: run as the agent's own user)")
 	dbMaxConn := flag.Int("db-max-connections", 30, "per-database-login cap on concurrent connections")
@@ -254,7 +255,7 @@ func main() {
 					Cmd:     append([]string{"mysql"}, append(append([]string{}, base...), "-N", "-B")...),
 					DumpCmd: append([]string{"mysqldump"}, append(append([]string{}, base...), "--single-transaction", "--quick", "--routines", "--triggers", "--events")...),
 					LoadCmd: append([]string{"mysql"}, base...),
-				}}
+				}, Socket: *mysqlSocket}
 			case "postgresql":
 				conn := []string{"-U", *pgSuper}
 				if *pgHost != "" {
@@ -270,7 +271,7 @@ func main() {
 					Cmd:     wrap(append([]string{"psql", "-X", "-q", "-t", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-d", "postgres"}, conn...)...),
 					DumpCmd: wrap(append([]string{"pg_dump", "-Fc"}, conn...)...),
 					LoadCmd: wrap(append([]string{"pg_restore", "--no-owner", "--exit-on-error"}, conn...)...),
-				}}
+				}, Addr: *pgAddr}
 			default:
 				log.Fatalf("--databases: unknown engine %q (use mysql, postgresql)", kind)
 			}

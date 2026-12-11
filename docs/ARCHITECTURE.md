@@ -95,6 +95,7 @@ manager were ported (removed in step 22; it is in git history, and
 | `GET /v1/sites/logs` | the last lines of a site's access, error, PHP error or slow log, optionally filtered |
 | `GET /v1/sites/stats` | a site's visitor statistics per day for up to 90 days, from its access logs |
 | `POST /v1/wordpress/install` | installs the current WordPress into an empty PHP site with a given database; returns the admin password once |
+| `POST /v1/databases/query` | runs SQL in a database as a temporary login with the database's own rights (the database web UI) |
 | `GET /v1/update` | installed and latest version, settings, the last update (`--updates`) |
 | `POST /v1/update/check` · `/v1/update/settings` · `/v1/update/apply` | look for releases now; automatic updates and channel; download, check and install a release |
 | `POST /v1/firewall/fail2ban` `{"settings":{"enabled","max_retry","find_min","ban_min","ignore_ips","escalating"},"dry_run"}` | writes the jails, tests them, reloads fail2ban |
@@ -1234,6 +1235,38 @@ allowed and replaced):
 `scripts/test/wordpress-test.sh` installs the real release into MariaDB
 with PHP 8.4 on Debian 13, then signs in with the returned password.
 
+### Database web UI (step 26e)
+
+**Open** on a database (My sites, or Databases for admins) lists its tables,
+pages through a table's rows and columns, and runs SQL (several statements
+at once, at most 500 rows per result shown, 60 seconds per request).
+
+- `POST /v1/databases/query` never runs SQL with the agent's administrative
+  login. Each request creates a temporary login (`mcq_` + random) with
+  exactly the rights of the database's own login, connects as it, and
+  drops it afterwards:
+  - MySQL/MariaDB: `GRANT ALL` on that one database (as the site's login),
+    over the server socket; no FILE privilege, `LOAD DATA LOCAL` off in
+    the driver.
+  - PostgreSQL: a login that is a member of the database's own role and
+    switches to it (`SET ROLE`), so new tables belong to the site; anything
+    it still comes to own is reassigned before the login is dropped. It
+    connects with a password over `--pg-addr` (default 127.0.0.1:5432,
+    allowed by Debian's default `pg_hba.conf`).
+  - Requests run one at a time, and each first removes temporary logins
+    an interrupted one left behind.
+- Results are typed rows from the Go drivers (go-sql-driver/mysql, pgx's
+  pgconn): NULL stays NULL, binary values are shown as hex, cells are cut
+  at 4 KB.
+- The panel builds its browsing queries only from table names the database
+  reported, quoting identifiers for the engine. Statements typed by people
+  are audited (first 200 characters).
+- `scripts/test/databases-test.sh` runs these and the other database tests
+  against real MariaDB and PostgreSQL on Debian 13: the temporary login can
+  use the database like the site, and cannot read another database, the
+  server's files or its password tables, create databases or logins, or
+  become another role.
+
 ### Self-update (step 25)
 
 - **Finding releases**: with `--updates` the agent lists GitHub's releases
@@ -1357,7 +1390,7 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI, API tokens | matching agent operations |
+| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens | matching agent operations |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

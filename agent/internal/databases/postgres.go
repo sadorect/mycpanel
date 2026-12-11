@@ -11,7 +11,12 @@ import (
 	"strings"
 )
 
-type Postgres struct{ CLI CLI }
+type Postgres struct {
+	CLI CLI
+	// Addr is where the web UI's temporary logins connect with a password:
+	// host:port (default 127.0.0.1:5432) or a socket directory.
+	Addr string
+}
 
 func (p *Postgres) Kind() string    { return "postgresql" }
 func (p *Postgres) DumpExt() string { return ".dump" } // pg_dump -Fc: compressed, restore with pg_restore

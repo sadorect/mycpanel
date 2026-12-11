@@ -9,7 +9,11 @@ import (
 )
 
 // MySQL also works with MariaDB: only statements both understand are used.
-type MySQL struct{ CLI CLI }
+type MySQL struct {
+	CLI CLI
+	// Socket is where the web UI's temporary logins connect.
+	Socket string
+}
 
 func (m *MySQL) Kind() string    { return "mysql" }
 func (m *MySQL) DumpExt() string { return ".sql" }
