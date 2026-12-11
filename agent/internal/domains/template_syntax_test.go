@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func apacheSyntax(t *testing.T, phpSocket string, tls, apps bool) {
 	}
 	os.MkdirAll(d+"/site/public_html", 0o755)
 	os.MkdirAll(d+"/site/logs", 0o755)
-	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
+	os.WriteFile(d+"/vhost.conf", []byte(unprivilegedPorts(conf)), 0o644)
 	main := strings.Join([]string{
 		`ServerRoot "` + d + `"`, `PidFile "` + d + `/httpd.pid"`, `ServerName localhost`,
 		`Listen 127.0.0.1:18080`, `ErrorLog "` + d + `/error.log"`,
@@ -108,8 +109,8 @@ func TestNginxTemplateIsValidNginxSyntax(t *testing.T) {
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
 	copyFastCGIParams(d)
-	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
-	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n  include " + d + "/vhost.conf;\n}\n"
+	os.WriteFile(d+"/vhost.conf", []byte(unprivilegedPorts(conf)), 0o644)
+	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n" + nginxTempPaths(d) + "  include " + d + "/vhost.conf;\n}\n"
 	os.WriteFile(d+"/nginx.conf", []byte(main), 0o644)
 
 	out, err := exec.Command(bin, "-t", "-p", d, "-c", d+"/nginx.conf").CombinedOutput()
@@ -177,8 +178,8 @@ func TestNginxRootProxyIsValidNginxSyntax(t *testing.T) {
 	os.MkdirAll(d+"/site/logs", 0o755)
 	os.MkdirAll(d+"/logs", 0o755)
 	copyFastCGIParams(d)
-	os.WriteFile(d+"/vhost.conf", []byte(conf), 0o644)
-	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n  include " + d + "/vhost.conf;\n}\n"
+	os.WriteFile(d+"/vhost.conf", []byte(unprivilegedPorts(conf)), 0o644)
+	main := "pid " + d + "/nginx.pid;\nerror_log " + d + "/error.log;\nevents {}\nhttp {\n  access_log off;\n" + nginxTempPaths(d) + "  include " + d + "/vhost.conf;\n}\n"
 	os.WriteFile(d+"/nginx.conf", []byte(main), 0o644)
 	out, err := exec.Command(bin, "-t", "-p", d, "-c", d+"/nginx.conf").CombinedOutput()
 	if err != nil {
@@ -192,4 +193,29 @@ func copyFastCGIParams(d string) {
 	if b, err := os.ReadFile("/etc/nginx/fastcgi_params"); err == nil {
 		os.WriteFile(d+"/fastcgi_params", b, 0o644)
 	}
+}
+
+// unprivilegedPorts lets nginx -t run as an ordinary user (as on CI
+// runners): it binds the listen addresses, and ports below 1024 need root.
+// Only the port numbers change; every directive is checked as rendered.
+func unprivilegedPorts(conf string) string {
+	if os.Geteuid() == 0 {
+		return conf
+	}
+	return listenPort.ReplaceAllStringFunc(conf, func(m string) string {
+		sub := listenPort.FindStringSubmatch(m)
+		return "listen " + sub[1] + map[string]string{"80": "18080", "443": "18443"}[sub[2]] + sub[3]
+	})
+}
+
+var listenPort = regexp.MustCompile(`listen (\[::\]:)?(80|443)(\b)`)
+
+// nginxTempPaths keeps nginx -t from creating its default temp folders
+// under /var/lib/nginx, which only root may do.
+func nginxTempPaths(d string) string {
+	var b strings.Builder
+	for _, k := range []string{"client_body", "proxy", "fastcgi", "uwsgi", "scgi"} {
+		b.WriteString("  " + k + "_temp_path " + d + "/tmp-" + k + ";\n")
+	}
+	return b.String()
 }

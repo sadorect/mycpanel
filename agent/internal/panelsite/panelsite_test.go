@@ -188,7 +188,11 @@ func TestPanelVhostSyntax(t *testing.T) {
 		s.Ensure()
 		conf, _ := s.paths()
 		d := filepath.Dir(conf)
-		os.WriteFile(d+"/nginx.conf", []byte("pid "+d+"/n.pid;\nerror_log "+d+"/e.log;\nevents {}\nhttp {\n include "+conf+";\n}\n"), 0o644)
+		// as an ordinary user (CI): no default log under /var/log, no port 80
+		rendered, _ := os.ReadFile(conf)
+		check := strings.NewReplacer("listen 80;", "listen 18080;", "listen [::]:80;", "listen [::]:18080;").Replace(string(rendered))
+		os.WriteFile(d+"/check.conf", []byte(check), 0o644)
+		os.WriteFile(d+"/nginx.conf", []byte("pid "+d+"/n.pid;\nerror_log "+d+"/e.log;\nevents {}\nhttp {\n access_log off;\n client_body_temp_path "+d+"/tb;\n proxy_temp_path "+d+"/tp;\n fastcgi_temp_path "+d+"/tf;\n uwsgi_temp_path "+d+"/tu;\n scgi_temp_path "+d+"/ts;\n include "+d+"/check.conf;\n}\n"), 0o644)
 		b, _ := os.ReadFile("/etc/nginx/fastcgi_params")
 		os.WriteFile(d+"/fastcgi_params", b, 0o644)
 		out, err := exec.Command("nginx", "-t", "-p", d, "-c", d+"/nginx.conf").CombinedOutput()
