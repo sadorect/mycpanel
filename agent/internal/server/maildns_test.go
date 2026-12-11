@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sadorect/mycpanel/agent/internal/dns"
+	"github.com/sadorect/mycpanel/agent/internal/dnsprov"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/mail"
 )
@@ -117,4 +118,28 @@ func TestMailAndDNSRoutes(t *testing.T) {
 func jsonString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestDNSProviderRoutes(t *testing.T) {
+	me := os.Getuid()
+	s, audit := mailDNSServer(t)
+	if code, _ := get(t, s, "/v1/dns/providers", me); code != 503 {
+		t.Errorf("providers off: %d", code)
+	}
+	s.DNSProviders = &dnsprov.Manager{Path: filepath.Join(t.TempDir(), "p.json"), Local: s.DNS}
+	if code, b := get(t, s, "/v1/dns/providers", me); code != 200 || len(b["accounts"].([]any)) != 0 {
+		t.Fatalf("list: %d %v", code, b)
+	}
+	if code, b := post(t, s, "/v1/dns/providers/add", "application/json", `{"kind":"cloudflare","name":"CF","token":"short-secret-x"}`, me); code != 400 {
+		t.Errorf("bad token: %d %v", code, b)
+	}
+	if strings.Contains(audit(), "short-secret-x") {
+		t.Error("the token reached the audit log")
+	}
+	if code, b := post(t, s, "/v1/dns/providers/remove", "application/json", `{"id":"nope"}`, me); code != 404 {
+		t.Errorf("remove unknown: %d %v", code, b)
+	}
+	if code, b := get(t, s, "/v1/dns/route?domain=elsewhere.example", me); code != 200 || b["ok"] != false || !strings.Contains(b["error"].(string), "CNAME") {
+		t.Errorf("route: %d %v", code, b)
+	}
 }

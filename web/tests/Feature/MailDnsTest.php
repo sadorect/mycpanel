@@ -174,4 +174,37 @@ class MailDnsTest extends TestCase
         Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/mail/setup') && $r['hostname'] === 'mail.host.net' && $r['size_limit_mb'] === 25);
         $this->assertSame(['dns.settings_changed', 'mail.setup'], AuditLog::where('event', 'like', 'dns.%')->orWhere('event', 'like', 'mail.%')->orderBy('id')->pluck('event')->all());
     }
+
+    public function test_admin_adds_and_removes_dns_provider_accounts(): void
+    {
+        $accounts = [];
+        Http::fake(function (Request $r) use (&$accounts) {
+            $path = parse_url($r->url(), PHP_URL_PATH);
+
+            return match (true) {
+                $path === '/v1/dns/providers' => Http::response(['accounts' => $accounts]),
+                $path === '/v1/dns/providers/add' && ($r->data()['token'] ?? '') === 'bad-token-xxxxxxxxxxxxxx' => Http::response(['error' => 'the provider refused these credentials: Cloudflare: Invalid access token (9109)'], 400),
+                $path === '/v1/dns/providers/add' => tap(Http::response(['status' => 'added', 'account' => ['id' => 'abc123', 'kind' => $r['kind'], 'name' => $r['name']]]),
+                    function () use (&$accounts, $r) { $accounts[] = ['id' => 'abc123', 'kind' => $r['kind'], 'name' => $r['name'], 'access_key' => 'AKIA************', 'created_at' => '2026-12-11T00:00:00Z']; }),
+                $path === '/v1/dns/providers/remove' => tap(Http::response(['status' => 'removed']), function () use (&$accounts) { $accounts = []; }),
+                $path === '/v1/dns/route' && $r['domain'] === 'example.com' => Http::response(['domain' => 'example.com', 'ok' => true, 'via' => 'Route 53 account AWS']),
+                $path === '/v1/dns/route' => Http::response(['domain' => $r['domain'], 'ok' => false, 'error' => 'no DNS provider account holds it: add a CNAME']),
+                default => Http::response(['error' => 'not enabled'], 503),
+            };
+        });
+        $admin = User::factory()->admin()->create();
+        $page = Livewire::actingAs($admin)->test('pages::admin.mail-dns')->assertSee('Certificates for domains with DNS elsewhere')
+            ->set('providerName', 'CF')->call('addProvider')->assertHasErrors('providerToken')
+            ->set('providerToken', 'bad-token-xxxxxxxxxxxxxx')->call('addProvider')->assertHasErrors('providerName')->assertSee('Invalid access token')
+            ->set('providerKind', 'route53')->set('providerName', 'AWS')->set('providerAccessKey', 'AKIATESTACCESSKEY1')->set('providerSecret', 'abcdefghijklmnopqrstuvwxyz0123456789ABCD')
+            ->call('addProvider')->assertHasNoErrors()->assertSet('providerSecret', '')->assertSee('AWS')->assertSee('Route 53');
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/providers/add') && $r['kind'] === 'route53' && $r['secret_key'] === 'abcdefghijklmnopqrstuvwxyz0123456789ABCD' && ! isset($r['token']));
+        $log = AuditLog::where('event', 'dns.provider_added')->sole();
+        $this->assertStringNotContainsString('abcdefghijklmnop', json_encode($log->metadata));
+
+        $page->set('routeDomain', '*.example.com')->call('checkRoute')->assertSee('through Route 53 account AWS')
+            ->set('routeDomain', 'other.org')->call('checkRoute')->assertSee('add a CNAME')
+            ->call('removeProvider', 'abc123')->assertDontSee('AKIA****');
+        $this->assertTrue(AuditLog::where('event', 'dns.provider_removed')->exists());
+    }
 }

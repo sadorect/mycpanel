@@ -804,7 +804,7 @@ new #[Title('Domains')] class extends Component {
                 @if ($httpsEnable)
                     <flux:radio.group wire:model.live="httpsMethod" :label="__('Certificate')">
                         <flux:radio value="http-01" :label="__('Let\'s Encrypt, checked over HTTP')" :description="__('Free, renewed automatically. The domain must already point at this server and port 80 must be reachable.')" />
-                        <flux:radio value="dns-01" :label="__('Let\'s Encrypt, checked over DNS')" :description="__('Free, renewed automatically, wildcards possible, no open port 80 needed. The domain\'s DNS must be hosted on this server (DNS page) and delegated to it at the registrar.')" />
+                        <flux:radio value="dns-01" :label="__('Let\'s Encrypt, checked over DNS')" :description="__('Free, renewed automatically, wildcards possible, no open port 80 needed. The domain\'s DNS must be hosted on this server, reach it through a CNAME from _acme-challenge, or be at a DNS provider whose account is added under Mail & DNS settings.')" />
                         <flux:radio value="upload" :label="__('Upload a certificate')" :description="__('From another CA (e.g. an EV or organization certificate). Not renewed by this server: you will be warned 30 days before it expires.')" />
                     </flux:radio.group>
                     @if ($httpsMethod === 'dns-01')

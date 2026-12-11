@@ -502,6 +502,29 @@ class AgentClient
         return $this->post('/v1/dns/settings', ['settings' => $settings, 'dry_run' => $dryRun], 120);
     }
 
+    /** @return array{accounts: list<array{id: string, kind: string, name: string, access_key?: string, created_at: string}>} DNS provider accounts for DNS-01 (secrets are never returned) */
+    public function dnsProviders(): array
+    {
+        return $this->get('/v1/dns/providers');
+    }
+
+    /** Stores a Cloudflare (token) or Route 53 (access_key, secret_key) account once the provider accepts it. */
+    public function addDnsProvider(string $kind, string $name, array $secrets): array
+    {
+        return $this->post('/v1/dns/providers/add', ['kind' => $kind, 'name' => $name] + array_intersect_key($secrets, array_flip(['token', 'access_key', 'secret_key'])), 60);
+    }
+
+    public function removeDnsProvider(string $id): array
+    {
+        return $this->post('/v1/dns/providers/remove', ['id' => $id], 30);
+    }
+
+    /** @return array{domain: string, ok: bool, via?: string, error?: string} how a domain's DNS-01 challenge would be published */
+    public function dnsRoute(string $domain): array
+    {
+        return $this->get('/v1/dns/route', ['domain' => $domain], 45);
+    }
+
     // ---- mail (Postfix, Dovecot, OpenDKIM) ----------------------------
 
     /** @return array{setup: array{enabled: bool, hostname: string, cert_domain: string, size_limit_mb: int}, dovecot_version: string, domains: list<array{domain: string, user: string, mailboxes: int, aliases: int}>} */

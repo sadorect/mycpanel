@@ -1,6 +1,6 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.16.0: domain aliases (extra names a site serves, in its certificate where they can be, imported from Virtualmin with existing certificates); certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
+Status: Go agent v0.19.0: DNS-01 for domains whose DNS is elsewhere (Cloudflare and Route 53 accounts, or a CNAME from `_acme-challenge` into a zone hosted here); mail and DNS zones in site backups and Virtualmin imports, mail for site aliases; webmail (Roundcube); domain aliases (extra names a site serves, in its certificate where they can be, imported from Virtualmin with existing certificates); certificates over DNS-01 (wildcards, no port 80 needed) through hosted zones, uploaded certificates, per-domain mail host names by SNI; DNS hosting (BIND primary zones with DNSSEC, secondaries, records kept in step with sites and mail) and mail for site domains (Postfix, Dovecot 2.3/2.4, OpenDKIM: mailboxes in the account's home, quotas, forwarders, catch-all, authenticated submission), Virtualmin import (analysis, journaled apply, rollback), web file manager (every operation as the account, paths confined to its home like the SFTP jail), per-account resource limits (CPU, memory, processes in systemd slices; disk quotas) with each account's PHP in its own FPM master, site backups (local and S3) with verified restores, service control with per-unit policies, monitoring, processes, logs, domain management, per-site PHP-FPM pools with their own limits, MySQL/MariaDB + PostgreSQL databases with extra logins and remote access, HTTPS with automatic renewal, jailed SFTP and cron jobs for site owners. Laravel 13 control plane done through auth/RBAC: Livewire starter kit (Fortify), admin user management, captcha, agent-backed dashboard, live monitoring page, log viewer, auth/account audit log and domain management (admin only), plus a "My sites" page for owners.
 The existing Node/React code (`backend/`, `frontend/`) is the legacy prototype
 and will be retired once auth and files are ported.
 
@@ -77,6 +77,10 @@ and will be retired once auth and files are ported.
 | `POST /v1/dns/zones` `{"domain","dnssec","dry_run"}` / `/v1/dns/zones/delete` `{"domain","dry_run"}` | serve a site domain's zone (default records: the site's addresses at `@` and `www`) / stop serving it (files moved aside, newest 5 kept) |
 | `POST /v1/dns/records` `{"domain","records","dry_run"}` | replace a zone's custom records (A, AAAA, CNAME, MX, TXT, SRV, CAA, NS; at most 500); a record with the same name and type as a managed one replaces it |
 | `POST /v1/dns/dnssec` `{"domain","enable","dry_run"}` | sign a zone with BIND's default policy / move it to `insecure` (keys kept until the DS record is gone) |
+| `GET /v1/dns/providers` | DNS provider accounts for DNS-01 (no secrets) |
+| `POST /v1/dns/providers/add` `{"kind":"cloudflare"|"route53","name","token","access_key","secret_key"}` | checks the credentials with the provider, then stores them |
+| `POST /v1/dns/providers/remove` `{"id"}` | forgets an account |
+| `GET /v1/dns/route?domain=` | how the DNS-01 challenge of a domain would be published, or why it cannot be |
 | `POST /v1/dns/settings` `{"settings":{"nameservers":[{"host","ipv4","ipv6"}],"ipv4","ipv6","secondaries","hostmaster","ttl"},"dry_run"}` | server-wide settings; every zone is rewritten (all restored on failure) |
 | `GET /v1/mail` | mail setup (host name, certificate site, size limit), Dovecot version, mail domains with counts |
 | `GET /v1/mail/domain?domain=` / `GET /v1/mail/check?domain=` | one mail domain: mailboxes with usage, aliases, the DNS records it needs, whether its zone is hosted here / MX, SPF, DKIM, DMARC and reverse DNS as public DNS answers |
@@ -240,6 +244,30 @@ Not yet exercised against Let's Encrypt itself: do a first run with
   work this way; renewal uses the same method. The preview warns when the
   public NS records do not delegate the domain to this server's name
   servers.
+- **DNS elsewhere (step 19)**: the `dnsprov` package routes each challenge
+  name, the first match winning:
+  1. a zone hosted here (as above);
+  2. a CNAME from `_acme-challenge.DOMAIN` to a name in a zone hosted
+     here whose first label is `_acme-challenge` (so a CNAME cannot add
+     records beside arbitrary names); the TXT goes there;
+  3. a stored provider account whose API holds the domain's zone (tried
+     for the name and each parent): Cloudflare (API token, v4 API) or
+     Route 53 (IAM access key, REST API 2013-04-01 signed with SigV4,
+     public zones only).
+
+  Every name is routed before anything is published, so an unroutable
+  name publishes nothing. Provider records are TXT with TTL 60, replaced
+  (stale challenge values removed) and deleted after the CA's check; the
+  agent then waits until each of the zone's public name servers answers.
+  Accounts live in `/var/lib/mycpanel/dns-providers.json` (0600). The
+  provider must accept the credentials before they are stored, and
+  listings and the audit log never carry secrets (access keys are shown
+  masked). The HTTPS preview notes which route a name takes; aliases
+  without a route are left out of the certificate with the reason. This
+  works without `--dns` too (providers only). Tested against fake
+  Cloudflare and Route 53 APIs (signatures checked) and fake lookups:
+  routing, wildcards sharing a record, stale-record cleanup, cleanup after
+  issue, refusal before any write.
 - **Uploads**: certificate (with intermediates, in any order) and key in
   PEM. The key must match, be unencrypted, RSA of 2048 bits or more or
   ECDSA (Ed25519 refused: browsers do not support it); the certificate
@@ -983,7 +1011,7 @@ without root and without touching the real host.
 | 16 (done) | "Aliases" dialog on the domains page (checked, previewed, queued `UpdateAliases`), aliases with certificate coverage in the table and on "My sites", alias zones on the DNS page; import wizard: aliases and existing certificates per site; audit entries | aliases in nginx/Apache vhosts (uncovered ones redirect to the site over HTTP), one site per name, certificates extended to aliases (HTTP-01: resolving; DNS-01: hosted zones) with the old one kept if the CA refuses, alias zones in DNS hosting; import of Virtualmin alias domains and ServerAliases, and of existing certificates (upload checks; trusted ones by default) |
 | 17 (done) | mail hygiene and comfort | spam filtering (rspamd: scoring, greylisting, per-mailbox Junk), Sieve filters and vacation replies, webmail (Roundcube), outbound limits and abuse controls (per-account send rates, signing mail sent by local PHP/sendmail), SRS for forwarders so forwarded mail passes SPF |
 | 18 (done) | mail and DNS in backups and imports | mailboxes, forwarders, DKIM keys and zones in site backups and restores; Virtualmin mail users, aliases and zones carried over by the import; mail for alias domains (mail to an alias reaching the site's mailboxes) |
-| 19 | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
+| 19 (done) | DNS-01 for domains whose DNS is elsewhere | DNS provider APIs (Cloudflare, Route 53, ...) with stored credentials, or a CNAME from `_acme-challenge` into a zone hosted here, so wildcards work without moving the DNS |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

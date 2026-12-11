@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/sadorect/mycpanel/agent/internal/dns"
+	"github.com/sadorect/mycpanel/agent/internal/dnsprov"
+	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/mail"
 )
 
@@ -29,6 +31,50 @@ func postOp[T any](s *Server, mux *http.ServeMux, path, name string, off func() 
 		}
 		res, err := fn(spec)
 		return args, res, err
+	}))
+}
+
+var errProvidersOff = fmt.Errorf("DNS provider accounts need --webserver")
+
+// dnsProviderRoutes manages the DNS provider accounts DNS-01 uses for
+// domains whose DNS is elsewhere. Secrets go in, never out.
+func (s *Server) dnsProviderRoutes(mux *http.ServeMux) {
+	off := func() error {
+		if s.DNSProviders == nil {
+			return errProvidersOff
+		}
+		return nil
+	}
+	mux.HandleFunc("/v1/dns/providers", s.op("dns.providers", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		if err := off(); err != nil {
+			return nil, nil, err
+		}
+		list, err := s.DNSProviders.List()
+		return nil, map[string]any{"accounts": list}, err
+	}))
+	postOp(s, mux, "/v1/dns/providers/add", "dns.provider_add", off, func(a dnsprov.AddSpec) any { return a.Redacted() }, func(a dnsprov.AddSpec) (any, error) {
+		acct, err := s.DNSProviders.Add(a)
+		return map[string]any{"status": "added", "account": acct}, err
+	})
+	type idSpec struct {
+		ID string `json:"id"`
+	}
+	postOp(s, mux, "/v1/dns/providers/remove", "dns.provider_remove", off, nil, func(spec idSpec) (any, error) {
+		return map[string]any{"status": "removed"}, s.DNSProviders.Remove(spec.ID)
+	})
+	mux.HandleFunc("/v1/dns/route", s.op("dns.route", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		d := r.URL.Query().Get("domain")
+		if err := off(); err != nil {
+			return d, nil, err
+		}
+		if err := domains.ValidateDomain(d); err != nil {
+			return d, nil, err
+		}
+		how, err := s.DNSProviders.Route(d)
+		if err != nil {
+			return d, map[string]any{"domain": d, "ok": false, "error": err.Error()}, nil
+		}
+		return d, map[string]any{"domain": d, "ok": true, "via": how}, nil
 	}))
 }
 

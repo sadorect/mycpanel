@@ -48,6 +48,16 @@ new #[Title('Mail & DNS settings')] class extends Component {
     public bool $dnsOn = true;
     public bool $mailOn = true;
 
+    /** DNS provider accounts for DNS-01 (null: not available on the agent) */
+    public ?array $providers = null;
+    public string $providerKind = 'cloudflare';
+    public string $providerName = '';
+    public string $providerToken = '';
+    public string $providerAccessKey = '';
+    public string $providerSecret = '';
+    public string $routeDomain = '';
+    public ?array $routeResult = null;
+
     public function mount(): void
     {
         $this->authorizeAdmin();
@@ -63,6 +73,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
         } catch (AgentException $e) {
             $this->dnsOn = $e->getCode() !== 503;
         }
+        $this->loadProviders();
         try {
             $ov = $agent->mailOverview();
             $m = $ov['setup'] ?? [];
@@ -196,6 +207,69 @@ new #[Title('Mail & DNS settings')] class extends Component {
         $this->reset('action', 'preview');
     }
 
+    private function loadProviders(): void
+    {
+        try {
+            $this->providers = app(AgentClient::class)->dnsProviders()['accounts'] ?? [];
+        } catch (AgentException $e) {
+            $this->providers = null;
+        }
+    }
+
+    public function addProvider(): void
+    {
+        $this->authorizeAdmin();
+        $this->validate([
+            'providerKind' => ['required', 'in:cloudflare,route53'],
+            'providerName' => ['required', 'string', 'max:60', 'regex:/^[\pL\pN ._-]+$/u'],
+            'providerToken' => ['required_if:providerKind,cloudflare', 'nullable', 'string', 'max:200'],
+            'providerAccessKey' => ['required_if:providerKind,route53', 'nullable', 'string', 'max:128'],
+            'providerSecret' => ['required_if:providerKind,route53', 'nullable', 'string', 'max:128'],
+        ]);
+        $secrets = $this->providerKind === 'cloudflare'
+            ? ['token' => $this->providerToken]
+            : ['access_key' => $this->providerAccessKey, 'secret_key' => $this->providerSecret];
+        try {
+            $res = app(AgentClient::class)->addDnsProvider($this->providerKind, $this->providerName, $secrets);
+        } catch (AgentException $e) {
+            report($e);
+            $this->addError('providerName', $e->isPermanent() || in_array($e->getCode(), [409, 422], true) ? $e->detail() : __('The host agent is not reachable.'));
+
+            return;
+        }
+        AuditLogger::record('dns.provider_added', null, ['kind' => $this->providerKind, 'name' => $this->providerName, 'id' => $res['account']['id'] ?? null]);
+        $this->reset('providerName', 'providerToken', 'providerAccessKey', 'providerSecret');
+        $this->loadProviders();
+        Flux::toast(variant: 'success', text: __('Account added.'));
+    }
+
+    public function removeProvider(string $id): void
+    {
+        $this->authorizeAdmin();
+        $name = collect($this->providers ?? [])->firstWhere('id', $id)['name'] ?? $id;
+        try {
+            app(AgentClient::class)->removeDnsProvider($id);
+        } catch (AgentException $e) {
+            report($e);
+            Flux::toast(variant: 'danger', text: $e->detail());
+
+            return;
+        }
+        AuditLogger::record('dns.provider_removed', null, ['id' => $id, 'name' => $name]);
+        $this->loadProviders();
+    }
+
+    public function checkRoute(): void
+    {
+        $this->authorizeAdmin();
+        $this->validate(['routeDomain' => ['required', 'string', 'max:253', 'regex:/^(\*\.)?[a-z0-9.-]+\.[a-z]{2,}$/i']]);
+        try {
+            $this->routeResult = app(AgentClient::class)->dnsRoute(strtolower(ltrim($this->routeDomain, '*.')));
+        } catch (AgentException $e) {
+            $this->routeResult = ['ok' => false, 'error' => $e->detail()];
+        }
+    }
+
     public function with(): array
     {
         $this->authorizeAdmin();
@@ -248,6 +322,48 @@ new #[Title('Mail & DNS settings')] class extends Component {
             <div><flux:button variant="primary" wire:click="ask('dns')">{{ __('Review and save') }}</flux:button></div>
         @endif
     </flux:card>
+
+    @if ($providers !== null)
+        <flux:card class="space-y-4" data-test="dns-providers">
+            <flux:heading size="lg">{{ __('Certificates for domains with DNS elsewhere') }}</flux:heading>
+            <flux:text>{{ __('Wildcard certificates (and certificates without port 80) are validated over DNS. For a domain whose DNS is not hosted here, either add a CNAME record at its DNS host from _acme-challenge.DOMAIN to a name starting with _acme-challenge. in a zone hosted here, or add an account of its DNS provider below. The account needs to edit DNS records only (Cloudflare: an API token with Zone:Read and DNS:Edit; Route 53: an IAM user allowed to list hosted zones and change record sets).') }}</flux:text>
+            @if (count($providers))
+                <ul class="divide-y divide-zinc-200 text-sm dark:divide-zinc-700">
+                    @foreach ($providers as $p)
+                        <li class="flex items-center justify-between py-2" wire:key="prov-{{ $p['id'] }}">
+                            <span><span class="font-medium">{{ $p['name'] }}</span> · {{ $p['kind'] === 'route53' ? 'Route 53' : 'Cloudflare' }}@if (! empty($p['access_key'])) · <span class="font-mono">{{ $p['access_key'] }}</span>@endif</span>
+                            <flux:button size="sm" variant="ghost" icon="trash" wire:click="removeProvider('{{ $p['id'] }}')" wire:confirm="{{ __('Remove this account? Certificates that depend on it will fail to renew.') }}">{{ __('Remove') }}</flux:button>
+                        </li>
+                    @endforeach
+                </ul>
+            @endif
+            <div class="grid gap-3 md:grid-cols-2">
+                <flux:select wire:model.live="providerKind" :label="__('Provider')">
+                    <flux:select.option value="cloudflare">Cloudflare</flux:select.option>
+                    <flux:select.option value="route53">Amazon Route 53</flux:select.option>
+                </flux:select>
+                <flux:input wire:model="providerName" :label="__('Name')" :placeholder="__('e.g. Main Cloudflare')" />
+                @if ($providerKind === 'cloudflare')
+                    <flux:input wire:model="providerToken" type="password" class="md:col-span-2" :label="__('API token')" autocomplete="off" />
+                @else
+                    <flux:input wire:model="providerAccessKey" class="font-mono" :label="__('Access key ID')" autocomplete="off" />
+                    <flux:input wire:model="providerSecret" type="password" :label="__('Secret access key')" autocomplete="off" />
+                @endif
+            </div>
+            <div><flux:button variant="primary" wire:click="addProvider">{{ __('Check and add account') }}</flux:button></div>
+            <div class="flex items-end gap-2 border-t border-zinc-200 pt-4 dark:border-zinc-700">
+                <flux:input wire:model="routeDomain" class="flex-1" :label="__('Check a domain')" placeholder="example.com" />
+                <flux:button wire:click="checkRoute">{{ __('Check') }}</flux:button>
+            </div>
+            @if ($routeResult)
+                @if ($routeResult['ok'] ?? false)
+                    <flux:callout variant="success" icon="check-circle" data-test="route-ok">{{ __('DNS validation works for :d through :via.', ['d' => $routeResult['domain'], 'via' => $routeResult['via']]) }}</flux:callout>
+                @else
+                    <flux:callout variant="warning" icon="exclamation-triangle" data-test="route-bad">{{ $routeResult['error'] ?? '' }}</flux:callout>
+                @endif
+            @endif
+        </flux:card>
+    @endif
 
     <flux:card class="space-y-4">
         <flux:heading size="lg">{{ __('Mail') }}</flux:heading>
