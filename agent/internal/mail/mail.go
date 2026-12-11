@@ -129,6 +129,10 @@ type Domain struct {
 	CreatedAt  time.Time `json:"created_at"`
 	Mailboxes  []Mailbox `json:"mailboxes"`
 	Aliases    []Alias   `json:"aliases"`
+	// AliasMail: the site's aliases receive mail for the same addresses
+	AliasMail bool `json:"alias_mail,omitempty"`
+
+	receive []string // the alias domains it receives for (withReceiving)
 }
 
 type Mailbox struct {
@@ -365,6 +369,29 @@ func renderMaps(ds []Domain) map[string]string {
 				}
 			}
 		}
+		// the same addresses at the site's aliases
+		for _, al := range d.receive {
+			dom.WriteString(al + " OK\n")
+			seen := map[string]bool{}
+			for _, b := range d.Mailboxes {
+				seen[b.Local] = true
+			}
+			for _, a := range d.Aliases {
+				seen[a.Local] = true
+			}
+			locals := make([]string, 0, len(seen))
+			for l := range seen {
+				locals = append(locals, l)
+			}
+			sort.Strings(locals)
+			for _, l := range locals {
+				if l == "*" {
+					aliases.WriteString("@" + al + " @" + d.Domain + "\n")
+				} else {
+					aliases.WriteString(addr(l, al) + " " + addr(l, d.Domain) + "\n")
+				}
+			}
+		}
 		keys := make([]string, 0, len(owners))
 		for k := range owners {
 			keys = append(keys, k)
@@ -466,7 +493,7 @@ func (m *Manager) syncSteps(ds []Domain) ([]mutate.Step, error) {
 func (m *Manager) syncStepsFor(s Setup, ds []Domain) ([]mutate.Step, error) {
 	var steps []mutate.Step
 	mapsChanged := false
-	maps := renderMaps(ds)
+	maps := renderMaps(m.withReceiving(ds))
 	for _, name := range []string{"domains", "mailboxes", "aliases", "senders"} {
 		if st, ok := fileStep("write Postfix table "+m.mapPath(name), m.mapPath(name), maps[name], 0o644, nil); ok {
 			steps = append(steps, st)
@@ -1210,6 +1237,10 @@ type DomainView struct {
 	ServerHost  string       `json:"server_host"` // the server's mail host name (MX)
 	SizeLimitMB int          `json:"size_limit_mb"`
 	WebmailURL  string       `json:"webmail_url,omitempty"`
+	// the site's aliases, and whether they receive mail
+	SiteAliases []string      `json:"site_aliases"`
+	AliasMail   bool          `json:"alias_mail"`
+	AliasZones  []AliasRecord `json:"alias_zones,omitempty"`
 }
 
 // View returns a mail domain with mailbox usage and the DNS records it needs.
@@ -1228,6 +1259,15 @@ func (m *Manager) View(domain string) (*DomainView, error) {
 	v := &DomainView{Domain: d.Domain, User: d.User, Selector: d.Selector, Aliases: d.Aliases, Records: m.records(d, true),
 		Hostname: m.ClientHost(s, d.Domain), ServerHost: s.Hostname, SizeLimitMB: s.SizeLimitMB, Mailboxes: []Mailbox{}, WebmailURL: WebmailURL(s)}
 	v.ZoneHosted = m.ZoneHosted != nil && m.ZoneHosted(domain)
+	v.SiteAliases, v.AliasMail = m.siteAliases()[domain], d.AliasMail
+	if v.SiteAliases == nil {
+		v.SiteAliases = []string{}
+	}
+	if d.AliasMail {
+		for _, a := range v.SiteAliases {
+			v.AliasZones = append(v.AliasZones, AliasRecord{Domain: a, ZoneHosted: m.ZoneHosted != nil && m.ZoneHosted(a), Records: m.aliasRecords()})
+		}
+	}
 	for _, b := range d.Mailboxes {
 		b.Hash = ""
 		b.Address = addr(b.Local, d.Domain)
@@ -1329,6 +1369,8 @@ func (m *Manager) Contrib(zone string) []dns.Record {
 	var out []dns.Record
 	if d, err := m.loadDomain(zone); err == nil && d != nil {
 		out = m.records(d, true)
+	} else if _, ok := m.aliasDomainOf(zone); ok {
+		out = m.aliasRecords()
 	}
 	ds, _ := m.Domains()
 	return append(out, hostRecordsIn(s, zone, ds)...)

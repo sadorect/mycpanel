@@ -83,6 +83,7 @@ and will be retired once auth and files are ported.
 | `POST /v1/mail/setup` `{"hostname","cert_domain","size_limit_mb","spam","srs","webmail","dry_run"}` / `/v1/mail/teardown` | configure Postfix, Dovecot and OpenDKIM (original `main.cf` values recorded) / undo it (refused while mail domains exist). `spam` `{"enabled","greylisting","junk_score","reject_score"}` turns rspamd on or off, `srs` sender rewriting, `webmail` `{"enabled","port"}` Roundcube (left out: kept). `GET /v1/mail` says whether spam filtering (`spam_available`, `spam_problem`), Sieve (`sieve_available`) and webmail (`webmail_available`, `webmail_problem`, `webmail_url`) can be offered |
 | `POST /v1/mail/domains` `{"domain","dry_run"}` / `/v1/mail/domains/delete` | turn mail on for a site domain (DKIM key, records published into a hosted zone) / off (refused while mailboxes exist) |
 | `POST /v1/mail/mailboxes` `{"domain","local","quota_mb","password","dry_run"}` | create a mailbox; a generated password is returned once (never logged). `/update` (quota), `/password` (new password returned once), `/delete` (the mail goes too; refused while a forwarder points at it) |
+| `POST /v1/mail/alias-domains` `{"domain","enabled","dry_run"}` | the site's aliases receive mail for the domain's mailboxes and forwarders (or stop); `GET /v1/mail/domain` shows `site_aliases`, `alias_mail` and the records each alias needs (`alias_zones`) |
 | `POST /v1/mail/aliases` `{"domain","aliases":[{"local","to"}],"dry_run"}` | replace a domain's forwarders; `local: "*"` is the catch-all |
 | `POST /v1/mail/filters` `{"domain","local","filters":[{"field","header","match","value","action","target"}],"vacation":{"enabled","subject","body","start","end","days"},"dry_run"}` | replace a mailbox's Sieve filters (from/to/subject/header; contains/is/not_contains; move/forward/copy/discard) and vacation answer; the generated script is compiled with `sievec` before it is written |
 | `POST /v1/mail/limits` `{"default_per_hour","accounts":{"USER":n},"dry_run"}` / `GET /v1/mail/sending` | sending limits per hosting account (recipients per hour; 0 = may not send; needs spam filtering) / each account's limit and recipients this hour (from Redis) |
@@ -306,8 +307,21 @@ them on "My sites". Audit: `domain.aliases_requested/changed/failed`.
 Tested against Apache's own parser (aliases in the HTTP and TLS hosts,
 uncovered aliases), with renders and rollbacks for both servers, and the
 certificate paths (extended, refused by the CA, shrunk, re-enabled).
-Mail for alias domains (mail to an alias reaching the site's mailboxes)
-is part of step 18.
+
+**Mail for aliases (step 18).** A mail domain can receive mail at its
+site's aliases (`alias_mail`, off by default: an alias whose mail is
+handled elsewhere is not taken over). Each mailbox and forwarder is
+listed on its own in Postfix's alias table (`info@ALIAS info@DOMAIN`),
+with no `@ALIAS` wildcard, so mail to addresses that do not exist is
+still refused during the SMTP conversation instead of bouncing later;
+only a catch-all extends to the aliases (`@ALIAS @DOMAIN`). The alias is
+added to the mail domains table. Mail is sent from the domain's own
+addresses: nothing is signed for an alias. Its hosted zone gets MX and
+SPF records; otherwise the mail page lists them. When a site's aliases
+change (`/v1/domains/aliases`), the tables and the zones of aliases that
+came or went follow. Tested with real `postmap` lookups: alias addresses
+resolve to the domain's, the wildcard only with a catch-all, tables
+follow the site's aliases, and turning it off removes the alias.
 
 ### Backups and restore (step 10)
 

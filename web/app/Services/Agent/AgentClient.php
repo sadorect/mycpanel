@@ -598,6 +598,12 @@ class AgentClient
     }
 
     /** @param list<array{local: string, to: list<string>}> $aliases the complete set ('*' = catch-all) */
+    /** Mail for the site's aliases (the same addresses at each alias). */
+    public function setMailAliasDomains(string $domain, bool $enabled, bool $dryRun = false): array
+    {
+        return $this->post('/v1/mail/alias-domains', ['domain' => $domain, 'enabled' => $enabled, 'dry_run' => $dryRun], 60);
+    }
+
     public function setMailAliases(string $domain, array $aliases, bool $dryRun = false): array
     {
         return $this->post('/v1/mail/aliases', ['domain' => $domain, 'aliases' => array_values($aliases), 'dry_run' => $dryRun], 60);

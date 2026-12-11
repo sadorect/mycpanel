@@ -153,7 +153,17 @@ func (s *Server) Handler() http.Handler {
 		if s.Domains == nil {
 			return spec, nil, errNotConfigured
 		}
+		var before []string
+		if rec, err := s.Domains.Get(spec.Domain); err == nil {
+			before = rec.Aliases
+		}
 		res, err := s.Domains.SetAliases(spec)
+		if err == nil && !spec.DryRun && s.Mail != nil {
+			// aliases receiving mail follow
+			if merr := s.Mail.SiteAliasesChanged(spec.Domain, before); merr != nil && res != nil {
+				res.Notes = append(res.Notes, "the mail tables for the aliases could not be updated: "+merr.Error())
+			}
+		}
 		return spec, res, err
 	}))
 	mux.HandleFunc("/v1/databases/engines", s.op("databases.engines", func(w http.ResponseWriter, r *http.Request) (any, any, error) {

@@ -392,6 +392,26 @@ new #[Title('Mail')] class extends Component {
         $this->saveAliases($aliases, ['alias' => $local, 'removed' => true]);
     }
 
+    // ---- the site's aliases ----
+
+    public function setAliasMail(bool $enabled): void
+    {
+        $this->authorizeDomain();
+        $this->error = null;
+        try {
+            $res = app(AgentClient::class)->setMailAliasDomains($this->domain, $enabled);
+        } catch (AgentException $e) {
+            $this->error = $this->agentError($e);
+
+            return;
+        }
+        $this->audit('mail.alias_domains_changed', ['enabled' => $enabled]);
+        Flux::toast(variant: 'success', text: $enabled ? __('The aliases of :d now receive mail.', ['d' => $this->domain]) : __('The aliases of :d no longer receive mail.', ['d' => $this->domain]));
+        foreach ($res['notes'] ?? [] as $note) {
+            Flux::toast(text: $note);
+        }
+    }
+
     public function check(): void
     {
         $this->authorizeDomain();
@@ -548,6 +568,27 @@ new #[Title('Mail')] class extends Component {
                     @endforelse
                 </flux:table.rows>
             </flux:table>
+
+            @if (! empty($view['site_aliases']))
+                <div class="space-y-2" data-test="alias-mail">
+                    <flux:heading size="lg">{{ __('Mail for the site\'s aliases') }}</flux:heading>
+                    <flux:text size="sm">{{ __('The same mailboxes and forwarders at :a: mail to info@:first arrives in info@:d. Mail is still sent from @:d.', ['a' => implode(', ', $view['site_aliases']), 'first' => $view['site_aliases'][0], 'd' => $domain]) }}</flux:text>
+                    @if ($view['alias_mail'])
+                        <flux:button size="sm" wire:click="setAliasMail(false)">{{ __('Stop receiving mail for the aliases') }}</flux:button>
+                        @foreach ($view['alias_zones'] ?? [] as $z)
+                            <flux:text size="sm" class="font-mono">
+                                {{ $z['domain'] }}:
+                                @foreach ($z['records'] as $r)
+                                    {{ $r['type'] }} {{ $r['type'] === 'MX' ? $r['priority'].' ' : '' }}{{ $r['value'] }}@if (! $loop->last); @endif
+                                @endforeach
+                                <span class="font-sans text-zinc-500">{{ $z['zone_hosted'] ? __('(published here)') : __('(publish where its DNS is hosted)') }}</span>
+                            </flux:text>
+                        @endforeach
+                    @else
+                        <flux:button size="sm" wire:click="setAliasMail(true)">{{ __('Receive mail for the aliases') }}</flux:button>
+                    @endif
+                </div>
+            @endif
 
             <div class="flex items-end justify-between">
                 <flux:heading size="lg">{{ __('DNS records for mail') }}</flux:heading>
