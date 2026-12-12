@@ -69,7 +69,7 @@ sleep 1
 # --- agent
 rm -f "$STATE/agent.sock"
 "$ROOT/agent/bin/mycpanel-agent" -socket "$STATE/agent.sock" -allowed-uids "$(id -u)" -audit-log "$STATE/agent-audit.log" \
-  -webserver apache -sandbox "$STATE/sb" -sftp -cron -limits -files -backups -imports -dns -mail \
+  -webserver apache -sandbox "$STATE/sb" -sftp -cron -limits -files -backups -imports -dns -mail -deploy \
   -acme-email dev@example.test -acme-directory https://127.0.0.1:14000/dir -acme-ca-roots "$STATE/devca-root.pem" \
   "${DBFLAGS[@]}" > "$STATE/agent.log" 2>&1 &
 pids+=($!)

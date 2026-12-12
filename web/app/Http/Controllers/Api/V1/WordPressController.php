@@ -16,6 +16,7 @@ class WordPressController extends ApiController
     {
         $site = $this->site($request, $domain);
         abort_if($site->php_version === null, 422, __('The site does not run PHP.'));
+        abort_if($site->deploy()->exists(), 422, __('The site is published from Git: its files come from the repository.'));
         $v = $request->validate([
             'title' => ['required', 'string', 'max:100', 'not_regex:/[\x00-\x1f\x7f]/'],
             'admin' => ['required', 'string', 'max:60', 'regex:/^[A-Za-z0-9._@-]+$/'],

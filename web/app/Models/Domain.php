@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\DomainStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 
 /**
@@ -85,5 +86,11 @@ class Domain extends Model
     public function owner(): BelongsTo
     {
         return $this->belongsTo(User::class, 'owner_id');
+    }
+
+    /** Set when the site is published from a Git repository. */
+    public function deploy(): HasOne
+    {
+        return $this->hasOne(SiteDeploy::class);
     }
 }

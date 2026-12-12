@@ -22,6 +22,7 @@ class Docs
         'backups' => ['Backups', false],
         'cron' => ['Cron jobs', false],
         'apps' => ['Apps', false],
+        'deploy' => ['Git deploy', false],
         'wordpress' => ['WordPress', false],
         'logs' => ['Logs & statistics', false],
         'redirects' => ['Redirects & access', false],

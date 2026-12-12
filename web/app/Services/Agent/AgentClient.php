@@ -810,6 +810,53 @@ class AgentClient
         return $this->post('/v1/update/apply', ['version' => (string) $version], 900);
     }
 
+    /** @return array{public_key: string, fingerprint: string} the site's deploy key, made on first use */
+    public function deployKey(string $domain, bool $rotate = false): array
+    {
+        return $this->post('/v1/deploy/key', ['domain' => $domain, 'rotate' => $rotate], 120);
+    }
+
+    /** @return array{commit: string, host_keys?: list<string>} can the site read the branch? (pins the host keys) */
+    public function deployCheck(string $domain, string $repo, string $branch): array
+    {
+        return $this->post('/v1/deploy/check', ['domain' => $domain, 'repo' => $repo, 'branch' => $branch], 200);
+    }
+
+    public function deployForgetHost(string $domain, string $repo): array
+    {
+        return $this->post('/v1/deploy/forget-host', ['domain' => $domain, 'repo' => $repo], 60);
+    }
+
+    /** Starts a deploy in the background; follow it with deployStatus. */
+    public function deployStart(array $spec): array
+    {
+        return $this->post('/v1/deploy/start', $spec, 60);
+    }
+
+    /** @return array{run: array, log: string, next_offset: int} */
+    public function deployStatus(string $domain, int $id, int $offset = 0): array
+    {
+        return $this->get('/v1/deploy/status', ['domain' => $domain, 'id' => (string) $id, 'offset' => (string) $offset], 15);
+    }
+
+    /** @return list<array{name: string, commit?: string, branch?: string, message?: string, created: string, current: bool}> */
+    public function deployReleases(string $domain): array
+    {
+        return $this->get('/v1/deploy/releases', ['domain' => $domain], 60)['releases'] ?? [];
+    }
+
+    /** Makes an earlier release live (a rollback). */
+    public function deployActivate(string $domain, string $release): array
+    {
+        return $this->post('/v1/deploy/activate', ['domain' => $domain, 'release' => $release], 150);
+    }
+
+    /** Turns deploys off: the live release becomes the real public_html again. */
+    public function deployDisable(string $domain, bool $dryRun = false): array
+    {
+        return $this->post('/v1/deploy/disable', ['domain' => $domain, 'dry_run' => $dryRun], 1850);
+    }
+
     private const LONG = 6 * 3600 + 300;
 
     private function post(string $path, array $body, int $timeout = 120): array

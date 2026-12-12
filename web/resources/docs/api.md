@@ -39,10 +39,12 @@ At most 120 requests a minute per token. Errors come as JSON with a
 | `GET /sites/DOMAIN/logs?file=access&lines=200&grep=TEXT` | read | the end of a log: `access`, `error`, `php-error` or `php-slow`; up to 2000 lines |
 | `GET /sites/DOMAIN/mailboxes` | read | mailboxes with quota and use |
 | `GET /databases` | read | your databases |
+| `GET /sites/DOMAIN/deployments` | read | the last 20 Git deploys with their state |
 | `GET /wordpress/ID` | read | progress of a WordPress install |
 | `POST /sites/DOMAIN/mailboxes` | change | create a mailbox: `local`, optional `quota_mb`; the answer holds its password, once |
 | `DELETE /sites/DOMAIN/mailboxes/LOCAL` | change | delete a mailbox and its mail |
 | `POST /sites/DOMAIN/wordpress` | change | start a WordPress install: `title`, `admin`, `email` |
+| `POST /sites/DOMAIN/deploy` | change | deploy the branch's newest commit ([Git deploy](deploy) must be set up) |
 
 ### Example: create a mailbox
 

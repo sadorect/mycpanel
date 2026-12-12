@@ -24,5 +24,6 @@ boot and restart if they stop.
 ## Running
 
 Start, stop and restart from the list, and look at the **output**. Workers
-keep your code in memory: **restart them after deploying** new code. If an
+keep your code in memory: **restart them after deploying** new code
+([Git deploy](deploy) restarts them for you). If an
 app keeps crashing, administrators are alerted.

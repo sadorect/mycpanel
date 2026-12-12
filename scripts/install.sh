@@ -26,8 +26,8 @@ STATE=/var/lib/mycpanel
 CONF=/etc/mycpanel/install.conf
 LOG=/var/log/mycpanel/install.log
 SOCK=/run/mycpanel/agent.sock
-ALL_FEATURES="sftp cron files limits backups imports apps firewall databases mail dns"
-DEFAULT_FEATURES="sftp,cron,files,limits,backups,imports,apps,firewall,databases=mysql"
+ALL_FEATURES="sftp cron files limits backups imports apps deploy firewall databases mail dns"
+DEFAULT_FEATURES="sftp,cron,files,limits,backups,imports,apps,deploy,firewall,databases=mysql"
 
 # ---- options -------------------------------------------------------------
 
@@ -60,7 +60,7 @@ Options:
   --acme-email EMAIL     contact for Let's Encrypt (default: the admin's)
   --webserver nginx|apache          default nginx
   --features LIST        default $DEFAULT_FEATURES
-                         (all: sftp cron files limits backups imports apps firewall
+                         (all: sftp cron files limits backups imports apps deploy firewall
                           databases=mysql|postgresql|mysql+postgresql mail dns)
   --add-feature LIST     on an installed server: turn these on as well
   --panel-port N         default 8443 (443 stays free for hosted sites)
@@ -315,6 +315,8 @@ PKGS=(ca-certificates curl openssl acl cron logrotate sqlite3 unattended-upgrade
 if [[ $WEBSERVER == nginx ]]; then PKGS+=(nginx); else PKGS+=(apache2); fi
 has_feature limits && PKGS+=(quota)
 has_feature sftp && PKGS+=(openssh-server)
+# Git deploys: fetch over SSH or HTTPS; Composer (with unzip) for PHP builds
+has_feature deploy && PKGS+=(git openssh-client composer unzip)
 has_feature firewall && PKGS+=(nftables fail2ban python3-systemd)
 has_feature dns && PKGS+=(bind9 bind9-utils)
 has_feature mail && PKGS+=(postfix dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved
@@ -493,7 +495,7 @@ if [[ -n "$ACME_DIRECTORY" ]]; then flags+=(--acme-directory "$ACME_DIRECTORY");
 if [[ -n "$UPDATE_API" ]]; then flags+=(--update-api "$UPDATE_API"); fi
 # the web server's config test opens its logs; crontab writes its spool
 rw=(/etc /home -/var/mail -/var/www -/var/log/nginx -/var/log/apache2 -/var/spool/cron)
-for f in sftp cron files limits backups imports apps firewall mail dns; do
+for f in sftp cron files limits backups imports apps deploy firewall mail dns; do
     if has_feature $f; then flags+=("--$f"); fi
 done
 engines=$(db_engines)

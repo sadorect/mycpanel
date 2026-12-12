@@ -1077,7 +1077,8 @@ or Axum, Node…). Agent flag `--apps` (needs `--webserver`).
   owner when an app that should run has failed (critical) or keeps
   restarting (warning).
 - Not yet: app definitions are not in site backups (the code is, in the
-  site's folder), and there is no deploy hook (restart from the page).
+  site's folder). A Git deploy (step 27) restarts the site's apps after
+  switching releases.
 
 Tested: unit tests with a real domains manager on a fake host (both web
 servers), the generated vhost with app paths parsed by real Apache 2.4.66
@@ -1302,6 +1303,79 @@ TOKEN`, and is limited to 120 requests a minute per token.
 - Audit entries of API changes carry `via: api token "NAME"`; creating and
   revoking tokens is audited.
 
+### Git deploys (step 27)
+
+Agent flag `--deploy` (needs `--webserver`; the installer's `deploy`
+feature adds `git`, `openssh-client`, `composer` and `unzip`).
+
+- **Everything in the site's folder is done as the account**: the agent
+  runs itself as `deploy-helper HOME SITE_DIR` through `systemd-run --uid
+  --slice --pipe` (like the file manager's helper), with the request as
+  the first line of stdin and the result as the last line of stderr;
+  stdout is the log, where the build writes too. The agent (root) writes
+  only its own state: `STATE/deploys/DOMAIN/ID.json` and `ID.log` (capped
+  at 4 MiB, the newest 50 runs kept).
+- **Layout** in `~/domains/DOMAIN`: `public_html` becomes a relative link
+  to `deploy/releases/NAME` (switched with one rename of a new link);
+  `deploy/repo.git` is a bare cache of the branch; `deploy/shared/` holds
+  what survives releases (linked in after unpacking, seeded from the
+  first release); `deploy/meta/NAME.json` the commit and message;
+  `deploy/.ssh/` the ed25519 deploy key and `known_hosts`. A real
+  `public_html` from before the first deploy becomes the release
+  `before-deploy`. The vhost, the web folder setting, apps and cron need
+  no change: nginx already passes `$realpath_root` to PHP; PHP-FPM is
+  reloaded after every switch so no worker keeps the old release's paths.
+- **A run** (`POST /v1/deploy/start`, answered at once; followed with
+  `GET /v1/deploy/status?offset=`): flock on `deploy/.lock`; host keys
+  pinned with `ssh-keyscan` on first contact (TOFU, fingerprints shown in
+  the panel, "forget" to re-pin); `git fetch` of the one branch with
+  `GIT_SSH_COMMAND` (the key, `StrictHostKeyChecking=yes`, `BatchMode`),
+  `GIT_ALLOW_PROTOCOL=https:ssh`, no system config; `git archive | tar`
+  into `releases/.new-NAME`; shared links; the build with `sh -e -x` in
+  its own process group (killed at the time limit), `PATH` with
+  `deploy/bin/php` linked to the site's PHP version; rename into place;
+  switch; prune. Then the agent reloads the account's PHP-FPM master,
+  restarts the site's enabled apps and, with a health path, asks the
+  local web server (HTTPS with SNI when the site has a certificate) up
+  to 3 times: a connection error or a 5xx switches back to the previous
+  release and fails the run. One run per site; a run interrupted by an
+  agent restart is marked so at the next start (the switch is atomic, so
+  the site is on one release or the other).
+- **Addresses** accepted: `user@host:path`, `ssh://` (no password) and
+  `https://` (a token in it is hidden in the panel and the audit log);
+  nothing starting with `-`, no `ext::`/`file://` or shell characters.
+  Branches as git's rules (no `..`, `-` first, `.lock`…). Build commands
+  are never in the agent's audit log.
+- **Panel**: `site_deploys` (settings, `hook_id` in the webhook address,
+  encrypted secret, public key, pinned fingerprints) and `deployments`
+  (one per run: trigger, state, commit, release, error). `RunDeployment`
+  starts the run on the default queue and re-queues itself every 5 s
+  until it ends (no worker is held during a build; `retryUntil` 4 h, a
+  job that gives up marks the run interrupted). A failed run raises the
+  alert `deploy:DOMAIN` for the owner; a good one resolves it. A deploy
+  that is still queued takes later requests for the branch.
+- **Webhook** `POST /api/hooks/deploy/{hook_id}` (no login, 30/min):
+  `X-Hub-Signature-256` (GitHub, also Gitea/Forgejo), `X-Gitea-Signature`/
+  `X-Forgejo-Signature`/`X-Gogs-Signature` (HMAC-SHA256 of the body) or
+  `X-Gitlab-Token` (the secret), compared in constant time; an unknown
+  address and a bad signature get the same 403. `ping` answers pong; only
+  pushes to the deployed branch, when automatic deploys are on, queue a run.
+- **API**: `POST /api/v1/sites/{domain}/deploy` (write) and
+  `GET /api/v1/sites/{domain}/deployments` (read).
+- **Off**: the live release is renamed to `public_html` with the shared
+  files moved back in, then `deploy/` goes (preview first, typed
+  confirmation). WordPress installs are refused on a site deployed from Git.
+
+Tested: the helper against real git repositories (`file://`, allowed in
+tests only): first deploy keeping the old site, shared files across
+deploys, failing builds leaving the site alone, the build time limit
+killing the process group, pruning, redeploying an older commit, health
+check rollback, rollback, turning off, one run at a time, recovery after
+a restart, key creation and rotation, and the address and branch rules;
+the routes (validation, nothing secret in the audit log); the panel
+(settings, webhook signatures and branches, the job's states, alerts,
+rollback, turning off, the API, the WordPress guard).
+
 ### Kept accounts and deleting panel accounts
 
 Deleting a site without its system user used to leave an account nobody
@@ -1444,7 +1518,13 @@ Tested:
 | 23 (done) | app processes | Apps page (owners: their sites): add, edit, start/stop/restart, output, delete; alert when an app crashes for good or keeps restarting | `--apps`: systemd service per app in the account's slice, port on 127.0.0.1, path or whole site proxied by nginx/Apache with WebSockets, Laravel presets, restart on PHP version change |
 | 24 (done) | installer | Setup page (what is left to do: certificate, workers, mail, reverse DNS, port 25, quotas, off-site backups) | `install.sh` for Debian 13+ / Ubuntu 26.04+ from signed releases; the agent serves the panel on 8443 (`--panel-root`) with its own certificate |
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
-| 26 | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens and REST API (26f, done) | matching agent operations |
+| 26 (done) | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens and REST API (26f, done) | matching agent operations |
+| 27 (done) | Git deploy | "Git deploy" page (owners: their sites): repository, branch, presets (Laravel, Node, static), build commands, shared files, releases to keep, health check; deploy key and pinned host keys; webhook (GitHub, GitLab, Gitea/Forgejo) and API; live log; rollback to any kept release; turn off | `--deploy`: fetch with a per-site key, build as the account in its slice, atomic switch of `public_html`, PHP-FPM reload and app restart, health check with automatic rollback |
+| 28 | staging copy of a site | "Staging" on My sites: clone a site (files, its databases with names rewritten in its config, PHP settings) to `staging.DOMAIN` or another subdomain, protected by a password; push files and/or databases back to the live site after a preview, with a backup of the live site first; delete the copy | copy a site's folder and databases into a new site of the same account, search-and-replace of the host name in WordPress databases (serialized data safe), push-back through the backup/restore path |
+| 29 | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
+| 30 | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
+| 31 | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |
+| 32 | "Explain this error" | optional, off until an admin enters an Anthropic API key: a button on site logs, failed deploys and alerts sends the error lines and the site's settings (never secrets: passwords, keys and `.env` values are removed first) and shows a likely cause and fix; read-only, never changes anything; usage counted per user with a monthly cap; the docs list exactly what is sent | — |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

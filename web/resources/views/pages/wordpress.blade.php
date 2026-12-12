@@ -72,6 +72,11 @@ new #[Title('WordPress')] class extends Component {
 
             return;
         }
+        if ($domain->deploy()->exists()) {
+            $this->addError('site', __('The site is published from Git: its files come from the repository.'));
+
+            return;
+        }
         // a database is needed: say so now rather than after the wait
         if ($why = app(PlanLimits::class)->refusal($domain->owner, 'databases')) {
             $this->addError('site', $why);
