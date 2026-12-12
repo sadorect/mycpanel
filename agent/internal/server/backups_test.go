@@ -71,6 +71,12 @@ func TestBackupRoutes(t *testing.T) {
 	if code, _ := post(t, s, "/v1/backups/restore", "application/json", `{"domain":"a.test","id":"20200101-000000","destination":"local","files":true}`, me); code != 404 {
 		t.Errorf("missing backup: %d", code)
 	}
+	if code, res := post(t, s, "/v1/backups/copy", "application/json", `{"from":"a.test","to":"a.test","files":true,"dry_run":true}`, me); code != 400 || !strings.Contains(res["error"].(string), "onto itself") {
+		t.Errorf("copy onto itself: %d %v", code, res)
+	}
+	if code, _ := post(t, s, "/v1/backups/copy", "application/json", `{"from":"a.test","to":"missing.test","files":true}`, me); code != 404 {
+		t.Errorf("copy to a missing site: %d", code)
+	}
 	code, res = post(t, s, "/v1/backups/destinations", "application/json", `{"s3":{"region":"eu-west-2","bucket":"bkt","access_key":"AKIAEXAMPLE1234","secret_key":"super-secret-value","endpoint":"http://127.0.0.1:1"}}`, me)
 	if code != 400 || !strings.Contains(res["error"].(string), "could not be used") {
 		t.Errorf("unreachable bucket: %d %v", code, res)
