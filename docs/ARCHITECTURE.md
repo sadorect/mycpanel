@@ -119,6 +119,7 @@ manager were ported (removed in step 22; it is in git history, and
 | `GET /v1/backups?domain=&destination=` | complete backups of a site at `local` or `s3`, newest first (manifests: files and database dumps with sizes and SHA-256) |
 | `POST /v1/backups` `{"domain","destination","databases","keep","skip_files","skip_mail","skip_dns","dry_run"}` | back up a site: files archived as the site's user (logs excluded), the owner's databases dumped (`databases: null` = all, `[]` = none), stored, then the newest `keep` kept |
 | `POST /v1/backups/restore` `{"domain","id","destination","files","databases","mail","dns","dry_run"}` | verify checksums (downloading from S3 first), check the archive, then restore files and/or databases; the dry run returns the plan and numbers |
+| `POST /v1/backups/copy` `{"from","to","files","keep_files","databases":[{"engine","from","to"}],"hosts":[{"from","to"}],"dry_run"}` | copy a site's files and databases over another site of the same account, like a restore (staging copies, step 28) |
 | `POST /v1/backups/delete` | delete one backup |
 | `GET/POST /v1/backups/destinations` | the S3 destination (secret never returned); saving tests write/read/list/delete first; `{"remove":true}` removes it |
 | `GET /v1/backups/download?domain=&id=&destination=&file=` | streams one file of a backup (`application/octet-stream`, Content-Length from the manifest; only files listed in the manifest) |
@@ -1376,6 +1377,74 @@ the routes (validation, nothing secret in the audit log); the panel
 (settings, webhook signatures and branches, the job's states, alerts,
 rollback, turning off, the API, the WordPress guard).
 
+### Staging copies (step 28)
+
+**Staging** (owners: their sites) copies a site to `LABEL.DOMAIN`
+(`staging` by default), a second site of the same account, behind a
+password, and pushes it back after a preview.
+
+- **Agent** `POST /v1/backups/copy` (package `backup`, under its
+  one-at-a-time lock): both sites must belong to the same account. Files
+  are archived as the account (logs excluded), unpacked as the account
+  beside the target and swapped in by the restore's own steps (the
+  target's logs stay, its previous files stay as
+  `.DOMAIN.pre-restore-TIME` until the next restore or copy).
+  `keep_files` (relative paths, never `logs/` or outside the folder) keep
+  the target's own copies, put in as the account (`cp -a` via `runuser`);
+  a file the target lacks is left out. Databases are dumped
+  (`DumpTo`) and loaded with `RestoreSteps` (safety dump, drop, re-create,
+  load). One plan, one rollback: a failed load also undoes the file swap.
+  Sites deployed from Git (a `public_html` link) are refused for files.
+- **Addresses in MySQL dumps** are rewritten while streaming the gzipped
+  dump (`RewriteMySQLDump`): each single-quoted literal is unescaped,
+  changed and escaped again the way mysqldump writes it. A host is
+  replaced only where it starts an address (`//HOST`, JSON's `\/\/HOST`,
+  URL-encoded `%2F%2FHOST`) and is not followed by more host characters,
+  so e-mail addresses and longer names (`HOST.evil.example`) stay. PHP
+  serialized values (WordPress options, widgets, meta) are parsed and
+  written back with the new string lengths, also inside serialized
+  strings. Values that do not parse are changed as text. Backquoted names
+  are renamed only where they name the database or a login
+  (`` `db`.`t` ``, `USE`, `DEFINER=`), never tables or columns.
+  `-- ` comment lines are copied as they are. PostgreSQL dumps are copied
+  unchanged (with a warning when hosts were asked for).
+- **Panel**: `site_stagings` (one per live site: host, status, database
+  pairs, config files changed, whether a DNS record was added, the copy's
+  password encrypted until shown once, the last push). `CreateStaging`
+  (long queue, runs once) checks the plan (one more site, the databases),
+  creates the site through the agent and `SYSUSER_NAME_stg` databases
+  (agent-generated passwords: letters and digits, safe in any config
+  quote), copies with hosts `www.DOMAIN` and `DOMAIN` to the copy's host,
+  then rewrites `wp-config.php` (`DB_NAME`/`DB_USER`/`DB_PASSWORD`) and
+  `.env` (`DB_DATABASE`/`DB_USERNAME`/`DB_PASSWORD`) in the web folder,
+  `public_html` and the site folder through the file helper, but only
+  when they use a copied database. It changes the addresses in them too,
+  and warns when a config still uses a database that was not copied.
+  Then it protects `/` (the ACME path stays open), adds A/AAAA records
+  like the apex's to the hosted zone (unless the name or `*` exists) and,
+  when the live site has HTTPS, queues a certificate. Any failure deletes
+  what the run made. `PushStaging` backs up the live site locally first
+  (a `BackupRun` row; `keep` raised so no older backup is pruned; made
+  once even when it has to wait for the agent's lock), then copies the
+  chosen parts back with the changed config files as `keep_files` and
+  the copy's host back to the live host (`DOMAIN` or `www.DOMAIN`, the
+  site's preferred address by default). A failed push leaves the copy
+  ready and says the live site is unchanged. `DeleteStaging` deletes the
+  databases (dumped first), the site (the account stays) and the DNS
+  record it added.
+- Copies of a copy are not offered: staging sites are left out of the
+  page's site list.
+
+Tested: the rewriter (addresses, boundaries, serialized data checked by
+PHP's own `unserialize`, escapes, names, comments, a cut dump refused);
+copying to a copy and back with real `tar` (files, links, logs left in
+place, live config kept, safety copies and dumps), a failed load undoing
+the file swap, the refusals (other account, itself, foreign or doubled
+databases, paths outside the folder, Git sites); the route; the panel
+(config rewriting, the page's rules, plan limits, the job end to end with
+DNS and HTTPS, undo on failure, Git sites, the preview and typed
+confirmation, the backup before the push, a failed push, deletion).
+
 ### Kept accounts and deleting panel accounts
 
 Deleting a site without its system user used to leave an account nobody
@@ -1520,7 +1589,7 @@ Tested:
 | 25 (done) | self-update | "update available" on the Setup page; one-click update | the agent downloads a release, checks its signature, backs up, switches panel and agent, migrates, checks health, rolls back on failure; optional automatic updates, stable/beta channel |
 | 26 (done) | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens and REST API (26f, done) | matching agent operations |
 | 27 (done) | Git deploy | "Git deploy" page (owners: their sites): repository, branch, presets (Laravel, Node, static), build commands, shared files, releases to keep, health check; deploy key and pinned host keys; webhook (GitHub, GitLab, Gitea/Forgejo) and API; live log; rollback to any kept release; turn off | `--deploy`: fetch with a per-site key, build as the account in its slice, atomic switch of `public_html`, PHP-FPM reload and app restart, health check with automatic rollback |
-| 28 | staging copy of a site | "Staging" on My sites: clone a site (files, its databases with names rewritten in its config, PHP settings) to `staging.DOMAIN` or another subdomain, protected by a password; push files and/or databases back to the live site after a preview, with a backup of the live site first; delete the copy | copy a site's folder and databases into a new site of the same account, search-and-replace of the host name in WordPress databases (serialized data safe), push-back through the backup/restore path |
+| 28 (done) | staging copy of a site | "Staging" on My sites: clone a site (files, its databases with names rewritten in its config, PHP settings) to `staging.DOMAIN` or another subdomain, protected by a password; push files and/or databases back to the live site after a preview, with a backup of the live site first; delete the copy | copy a site's folder and databases into a new site of the same account, search-and-replace of the host name in WordPress databases (serialized data safe), push-back through the backup/restore path |
 | 29 | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
 | 30 | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
 | 31 | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |

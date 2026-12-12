@@ -411,6 +411,20 @@ class AgentClient
             'files' => $files, 'databases' => $databases, 'mail' => $mail, 'dns' => $dns, 'dry_run' => $dryRun], self::LONG);
     }
 
+    /**
+     * Copies a site's files and databases over another site of the same
+     * account (staging copies, step 28), the way a restore does.
+     *
+     * @param  list<array{engine: string, from: string, to: string}>  $databases
+     * @param  list<array{from: string, to: string}>  $hosts  replaced in addresses in MySQL databases
+     * @param  list<string>  $keepFiles  the target's own files (relative to its folder) that stay
+     */
+    public function copySite(string $from, string $to, bool $files, array $databases, array $hosts = [], array $keepFiles = [], bool $dryRun = false): array
+    {
+        return $this->post('/v1/backups/copy', ['from' => $from, 'to' => $to, 'files' => $files, 'databases' => $databases,
+            'hosts' => $hosts, 'keep_files' => $keepFiles, 'dry_run' => $dryRun], $dryRun ? 120 : self::LONG);
+    }
+
     public function deleteBackup(string $domain, string $id, string $destination): array
     {
         return $this->post('/v1/backups/delete', ['domain' => $domain, 'id' => $id, 'destination' => $destination], 600);

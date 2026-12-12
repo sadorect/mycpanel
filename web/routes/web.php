@@ -24,6 +24,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::livewire('cron', 'pages::cron')->name('cron');
     Route::livewire('apps', 'pages::apps')->name('apps');
     Route::livewire('deploy', 'pages::deploy')->name('deploy');
+    Route::livewire('staging', 'pages::staging')->name('staging');
     Route::livewire('site-rules', 'pages::site-rules')->name('site-rules');
     Route::livewire('site-logs', 'pages::site-logs')->name('site-logs');
     Route::livewire('wordpress', 'pages::wordpress')->name('wordpress');

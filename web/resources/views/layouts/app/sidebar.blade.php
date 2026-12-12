@@ -27,6 +27,9 @@
                     <flux:sidebar.item icon="rocket-launch" :href="route('deploy')" :current="request()->routeIs('deploy')" wire:navigate>
                         {{ __('Git deploy') }}
                     </flux:sidebar.item>
+                    <flux:sidebar.item icon="document-duplicate" :href="route('staging')" :current="request()->routeIs('staging')" wire:navigate>
+                        {{ __('Staging') }}
+                    </flux:sidebar.item>
                     <flux:sidebar.item icon="sparkles" :href="route('wordpress')" :current="request()->routeIs('wordpress')" wire:navigate>
                         {{ __('WordPress') }}
                     </flux:sidebar.item>

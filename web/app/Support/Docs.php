@@ -23,6 +23,7 @@ class Docs
         'cron' => ['Cron jobs', false],
         'apps' => ['Apps', false],
         'deploy' => ['Git deploy', false],
+        'staging' => ['Staging copies', false],
         'wordpress' => ['WordPress', false],
         'logs' => ['Logs & statistics', false],
         'redirects' => ['Redirects & access', false],
