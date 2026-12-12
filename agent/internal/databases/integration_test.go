@@ -392,6 +392,21 @@ func TestMySQLRestoreForReal(t *testing.T) {
 	if err := m.DumpTo(ctx, "mysql", "itest_rs", "itest", dump); err != nil {
 		t.Fatal(err)
 	}
+	// a restore test: loaded into a scratch database the site cannot reach, then dropped
+	if n, err := m.CheckDump(ctx, "mysql", "itest_rs", "itest", dump); err != nil || n != 1 {
+		t.Fatalf("check dump: %d %v", n, err)
+	}
+	if out, _ := e.CLI.Run(ctx, "SHOW DATABASES LIKE 'mcv\\_%';"); strings.TrimSpace(out) != "" {
+		t.Fatalf("scratch database left: %q", out)
+	}
+	if out, _ := e.CLI.Run(ctx, "SELECT COUNT(*) FROM mysql.db WHERE Db LIKE 'mcv%';"); strings.TrimSpace(out) != "0" {
+		t.Fatalf("grants on scratch databases: %q", out)
+	}
+	bad0 := filepath.Join(t.TempDir(), "bad0.sql")
+	os.WriteFile(bad0, []byte("CREATE TABLE x (;\n"), 0o600)
+	if _, err := m.CheckDump(ctx, "mysql", "itest_rs", "itest", bad0); err == nil {
+		t.Fatal("a broken dump passed the check")
+	}
 	mysqlAs(sock, "itest_rs", main.Password, "itest_rs", "DELETE FROM t; CREATE TABLE added_later (x int);")
 
 	steps, err := m.RestoreSteps(ctx, RestoreSpec{Engine: "mysql", Name: "itest_rs", Owner: "itest", Source: dump})
@@ -448,6 +463,12 @@ func TestPostgresRestoreForReal(t *testing.T) {
 	dump := filepath.Join(t.TempDir(), "db.dump")
 	if err := m.DumpTo(ctx, "postgresql", "itest_prs", "itest", dump); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := m.CheckDump(ctx, "postgresql", "itest_prs", "itest", dump); err != nil || n != 2 {
+		t.Fatalf("check dump: %d %v", n, err)
+	}
+	if out, _ := e.CLI.Run(ctx, "SELECT count(*) FROM pg_database WHERE datname LIKE 'mcv\\_%';"); strings.TrimSpace(out) != "0" {
+		t.Fatalf("scratch database left: %q", out)
 	}
 	pgAs(host, "itest_prs", main.Password, "itest_prs", "DELETE FROM t; CREATE TABLE added_later (x int);")
 

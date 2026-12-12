@@ -50,6 +50,17 @@ func (s *Server) backupRoutes(mux *http.ServeMux) {
 		res, err := s.Backups.Restore(spec)
 		return spec, res, err
 	}))
+	mux.HandleFunc("/v1/backups/verify", s.opFor(http.MethodPost, "backups.verify", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec backup.VerifySpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Backups == nil {
+			return spec, nil, errBackupsOff
+		}
+		res, err := s.Backups.Verify(spec)
+		return spec, res, err
+	}))
 	mux.HandleFunc("/v1/backups/copy", s.opFor(http.MethodPost, "backups.copy", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec backup.CopySpec
 		if err := decodeJSON(w, r, &spec); err != nil {

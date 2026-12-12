@@ -71,6 +71,9 @@ func TestBackupRoutes(t *testing.T) {
 	if code, _ := post(t, s, "/v1/backups/restore", "application/json", `{"domain":"a.test","id":"20200101-000000","destination":"local","files":true}`, me); code != 404 {
 		t.Errorf("missing backup: %d", code)
 	}
+	if code, res := post(t, s, "/v1/backups/verify", "application/json", `{"domain":"a.test","destination":"local"}`, me); code != 200 || res["status"] != "passed" || res["id"] != id {
+		t.Errorf("verify: %d %v", code, res)
+	}
 	if code, res := post(t, s, "/v1/backups/copy", "application/json", `{"from":"a.test","to":"a.test","files":true,"dry_run":true}`, me); code != 400 || !strings.Contains(res["error"].(string), "onto itself") {
 		t.Errorf("copy onto itself: %d %v", code, res)
 	}

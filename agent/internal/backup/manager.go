@@ -819,29 +819,9 @@ func (m *Manager) Restore(spec RestoreSpec) (*Result, error) {
 
 	res := &Result{Domain: rec.Domain, Destination: st.Kind(), ID: mf.ID, Status: "planned"}
 	// fetch (S3) and verify every chosen file before planning anything
-	src := map[string]string{}
-	download := filepath.Join(m.Dir, ".staging", "restore-"+rec.Domain+"-"+mf.ID+"-"+st.Kind())
-	for _, it := range want {
-		p, ok := st.Local(rec.Domain + "/" + mf.ID + "/" + it.File)
-		if !ok {
-			p = filepath.Join(download, it.File)
-			if size, sum, err := hashFile(p); err != nil || size != it.Size || sum != it.SHA256 {
-				if err := os.MkdirAll(download, 0o700); err != nil {
-					return nil, err
-				}
-				if err := fetch(ctx, st, rec.Domain+"/"+mf.ID+"/"+it.File, p); err != nil {
-					return nil, err
-				}
-			}
-		}
-		size, sum, err := hashFile(p)
-		if err != nil {
-			return nil, err
-		}
-		if size != it.Size || sum != it.SHA256 {
-			return nil, fmt.Errorf("backup %s is damaged: %s does not match its checksum", mf.ID, it.File)
-		}
-		src[it.File] = p
+	src, download, err := m.fetchVerified(ctx, st, rec.Domain, mf, want)
+	if err != nil {
+		return nil, err
 	}
 	res.Steps = append(res.Steps, fmt.Sprintf("verified %d file(s) of backup %s against their SHA-256 checksums", len(want), mf.ID))
 
@@ -918,6 +898,37 @@ func (m *Manager) Restore(spec RestoreSpec) (*Result, error) {
 	os.RemoveAll(download)
 	res.Status = "restored"
 	return res, nil
+}
+
+// fetchVerified gives local paths of a backup's files (downloading them
+// from S3 into staging, where a dry run leaves them for the real run) after
+// checking each against the manifest.
+func (m *Manager) fetchVerified(ctx context.Context, st store, domain string, mf *Manifest, want []Item) (map[string]string, string, error) {
+	src := map[string]string{}
+	download := filepath.Join(m.Dir, ".staging", "restore-"+domain+"-"+mf.ID+"-"+st.Kind())
+	for _, it := range want {
+		p, ok := st.Local(domain + "/" + mf.ID + "/" + it.File)
+		if !ok {
+			p = filepath.Join(download, it.File)
+			if size, sum, err := hashFile(p); err != nil || size != it.Size || sum != it.SHA256 {
+				if err := os.MkdirAll(download, 0o700); err != nil {
+					return nil, download, err
+				}
+				if err := fetch(ctx, st, domain+"/"+mf.ID+"/"+it.File, p); err != nil {
+					return nil, download, err
+				}
+			}
+		}
+		size, sum, err := hashFile(p)
+		if err != nil {
+			return nil, download, err
+		}
+		if size != it.Size || sum != it.SHA256 {
+			return nil, download, fmt.Errorf("backup %s is damaged: %s does not match its checksum", mf.ID, it.File)
+		}
+		src[it.File] = p
+	}
+	return src, download, nil
 }
 
 func fetch(ctx context.Context, st store, name, dst string) error {
