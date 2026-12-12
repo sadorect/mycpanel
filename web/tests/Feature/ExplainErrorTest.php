@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\DomainStatus;
 use App\Jobs\ExplainError;
+use App\Livewire\Concerns\ExplainsErrors;
 use App\Models\Alert;
 use App\Models\Deployment;
 use App\Models\Domain;
@@ -240,5 +241,14 @@ class ExplainErrorTest extends TestCase
         $this->assertNull(PanelSetting::get('ai.anthropic_key'));
         $this->assertNull(PanelSetting::get('ai.provider'));
         Livewire::actingAs(User::factory()->create())->test('pages::admin.ai')->assertForbidden();
+    }
+
+    /** In the browser $wire.x is the property when a property and a method share a name, so the button would do nothing. */
+    public function test_no_property_hides_a_method_from_the_browser(): void
+    {
+        $trait = new \ReflectionClass(ExplainsErrors::class);
+        $properties = array_map(fn ($p) => strtolower($p->getName()), $trait->getProperties(\ReflectionProperty::IS_PUBLIC));
+        $methods = array_map(fn ($m) => strtolower($m->getName()), $trait->getMethods(\ReflectionMethod::IS_PUBLIC));
+        $this->assertSame([], array_values(array_intersect($properties, $methods)));
     }
 }

@@ -7,8 +7,8 @@
             @if ($ex)<flux:text size="sm">{{ $ex->title }}</flux:text>@endif
         </div>
 
-        @if ($explainError)
-            <flux:callout variant="warning" icon="exclamation-triangle">{{ $explainError }}</flux:callout>
+        @if ($explainRefusal)
+            <flux:callout variant="warning" icon="exclamation-triangle">{{ $explainRefusal }}</flux:callout>
         @elseif ($ex?->isActive())
             <flux:text><flux:icon.arrow-path class="inline size-4 animate-spin" /> {{ __('Reading the error…') }}</flux:text>
         @elseif ($ex?->status === 'failed')

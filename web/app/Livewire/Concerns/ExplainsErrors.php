@@ -18,7 +18,7 @@ trait ExplainsErrors
 {
     public ?int $explanationId = null;
 
-    public ?string $explainError = null;
+    public ?string $explainRefusal = null;
 
     public function aiEnabled(): bool
     {
@@ -28,11 +28,11 @@ trait ExplainsErrors
     public function explainError(string $source, string $ref, string $file = '', string $grep = ''): void
     {
         $this->explanationId = null;
-        $this->explainError = null;
+        $this->explainRefusal = null;
         try {
             $this->explanationId = app(Explainer::class)->start(Auth::user(), $source, $ref, $file, $grep)->id;
         } catch (AiException $e) {
-            $this->explainError = $e->getMessage();
+            $this->explainRefusal = $e->getMessage();
         }
         Flux::modal('explain-error')->show();
     }
