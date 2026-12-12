@@ -78,6 +78,24 @@ on the backups queue, one at a time like backups. A failed test raises an
 alert for the admins and the site's owner. The list shows each site's
 latest result.
 
+## AI assistance
+
+**AI assistance** turns on "Explain this error": buttons on site error
+logs, failed deploys and alerts that send the error, with secrets removed,
+to an AI and show the likely cause and fix (see Logs & statistics for
+exactly what is sent). It is off until you choose a provider:
+
+- **Anthropic API**: an API key from the Claude Console, billed per use to
+  that account, and the model (Claude Opus 5.5 by default).
+- **claude-web Jobs API**: the https address of a claude-web server that
+  has the `error_explain` profile, and an app key allowed to use it.
+  **Check the key** confirms both, at no cost.
+
+Keys are stored encrypted and not shown again. Each user may ask for a set
+number of explanations a month (30 unless you change it); answers reused
+for the same text do not count. The page lists recent explanations with
+their token use or cost. Explanations are kept 90 days.
+
 ## Mail & DNS settings
 
 - **Mail**: turn mail on, the mail server's host name and certificate,

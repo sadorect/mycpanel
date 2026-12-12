@@ -86,6 +86,9 @@
                         <flux:sidebar.item icon="bell-alert" :href="route('admin.alerts')" :current="request()->routeIs('admin.alerts')" :badge="$openAlerts ?: null" :badge:color="\App\Models\Alert::open()->where('severity', 'critical')->exists() ? 'red' : 'amber'" wire:navigate>
                             {{ __('Alerts') }}
                         </flux:sidebar.item>
+                        <flux:sidebar.item icon="sparkles" :href="route('admin.ai')" :current="request()->routeIs('admin.ai')" wire:navigate>
+                            {{ __('AI assistance') }}
+                        </flux:sidebar.item>
                         <flux:sidebar.item icon="clipboard-document-check" :href="route('admin.setup')" :current="request()->routeIs('admin.setup')" wire:navigate>
                             {{ __('Setup') }}
                         </flux:sidebar.item>

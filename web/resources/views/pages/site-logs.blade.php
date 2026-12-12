@@ -1,5 +1,6 @@
 <?php
 
+use App\Livewire\Concerns\ExplainsErrors;
 use App\Models\Domain;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
@@ -13,6 +14,8 @@ use Livewire\Component;
  * logs: no tracking script, no addresses kept) and its logs.
  */
 new #[Title('Logs & statistics')] class extends Component {
+    use ExplainsErrors;
+
     public const LOGS = ['access' => 'Access log', 'error' => 'Error log', 'php-error' => 'PHP errors', 'php-slow' => 'Slow PHP requests'];
 
     #[Url]
@@ -281,9 +284,15 @@ new #[Title('Logs & statistics')] class extends Component {
                 @else
                     <pre class="max-h-[60vh] overflow-auto rounded-lg bg-zinc-950 p-3 text-xs leading-relaxed text-zinc-100" data-test="log-lines">@foreach ($log['lines'] as $l){{ $l }}
 @endforeach</pre>
-                    <flux:text size="sm">{{ trans_choice('The last :n line.|The last :n lines.', count($log['lines']), ['n' => count($log['lines'])]) }} {{ __('Logs are kept for 14 days.') }}</flux:text>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <flux:text size="sm">{{ trans_choice('The last :n line.|The last :n lines.', count($log['lines']), ['n' => count($log['lines'])]) }} {{ __('Logs are kept for 14 days.') }}</flux:text>
+                        @if ($file !== 'access' && $this->aiEnabled())
+                            <flux:button size="sm" icon="sparkles" wire:click="explainError('log', @js($site), @js($file), @js($grep))" data-test="explain-log">{{ __('Explain these errors') }}</flux:button>
+                        @endif
+                    </div>
                 @endif
             @endif
         @endif
     @endif
+    @include('partials.explain-modal')
 </div>

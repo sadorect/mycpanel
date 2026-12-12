@@ -1,5 +1,6 @@
 <?php
 
+use App\Livewire\Concerns\ExplainsErrors;
 use App\Audit\AuditLogger;
 use App\Console\Commands\PingHeartbeat;
 use App\Models\Alert;
@@ -18,6 +19,8 @@ use Livewire\Component;
  * daily reminder and when they are resolved.
  */
 new #[Title('Alerts')] class extends Component {
+    use ExplainsErrors;
+
     public string $telegramToken = '';
     public string $telegramChat = '';
     public ?string $telegramResult = null;
@@ -170,6 +173,9 @@ new #[Title('Alerts')] class extends Component {
                         @if ($a->owner) · {{ __('owner :u', ['u' => $a->owner->username]) }} @endif
                     </flux:text>
                 </div>
+                @if ($this->aiEnabled())
+                    <flux:button size="sm" icon="sparkles" wire:click="explainError('alert', '{{ $a->id }}')" data-test="explain-alert">{{ __('Explain') }}</flux:button>
+                @endif
             </div>
         @empty
             <flux:text data-test="no-alerts">{{ __('Nothing needs attention.') }}</flux:text>
@@ -228,4 +234,5 @@ new #[Title('Alerts')] class extends Component {
             @endif
         </flux:card>
     </div>
+    @include('partials.explain-modal')
 </div>

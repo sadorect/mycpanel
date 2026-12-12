@@ -3,6 +3,7 @@
 use App\Jobs\Heartbeat;
 use App\Models\Alert;
 use App\Models\AuditLog;
+use App\Models\ErrorExplanation;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -13,7 +14,7 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 // Remove audit entries older than mycpanel.audit.retention_days, resolved alerts after mycpanel.alerts.retention_days.
-Schedule::command('model:prune', ['--model' => [AuditLog::class, Alert::class]])->daily();
+Schedule::command('model:prune', ['--model' => [AuditLog::class, Alert::class, ErrorExplanation::class]])->daily();
 
 // Certificate expiry / renewal errors from the agent (it renews by itself).
 Schedule::command('mycpanel:sync-certificates')->hourly();

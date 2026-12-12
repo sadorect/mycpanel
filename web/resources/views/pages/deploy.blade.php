@@ -1,5 +1,6 @@
 <?php
 
+use App\Livewire\Concerns\ExplainsErrors;
 use App\Audit\AuditLogger;
 use App\Enums\DomainStatus;
 use App\Hosting\Deploys;
@@ -24,6 +25,8 @@ use Livewire\Component;
  * again.
  */
 new #[Title('Git deploy')] class extends Component {
+    use ExplainsErrors;
+
     #[Url]
     public string $site = '';
 
@@ -649,6 +652,9 @@ new #[Title('Git deploy')] class extends Component {
                             <flux:table.cell>
                                 <div class="flex justify-end gap-1">
                                     <flux:button size="sm" icon="document-text" wire:click="showLog({{ $r->id }})">{{ __('Log') }}</flux:button>
+                                    @if (in_array($r->status, ['failed', 'interrupted'], true) && $this->aiEnabled())
+                                        <flux:button size="sm" icon="sparkles" wire:click="explainError('deploy', '{{ $r->id }}')" data-test="explain-deploy">{{ __('Explain') }}</flux:button>
+                                    @endif
                                     @if ($r->commit && ! $r->isActive())
                                         <flux:button size="sm" wire:click="redeploy({{ $r->id }})" :disabled="$busy">{{ __('Deploy again') }}</flux:button>
                                     @endif
@@ -757,4 +763,5 @@ new #[Title('Git deploy')] class extends Component {
             </div>
         </form>
     </flux:modal>
+    @include('partials.explain-modal')
 </div>

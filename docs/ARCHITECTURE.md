@@ -1341,6 +1341,62 @@ TOKEN`, and is limited to 120 requests a minute per token.
 - Audit entries of API changes carry `via: api token "NAME"`; creating and
   revoking tokens is audited.
 
+### Explain this error (step 32)
+
+Off until an admin picks a provider in **admin → AI assistance**
+(`panel_settings`, encrypted: `ai.provider`, `ai.anthropic_key`,
+`ai.model`, `ai.claude_web_url`, `ai.claude_web_key`, `ai.monthly_cap`).
+
+- **Sources** (`App\Services\Ai\ErrorSources`, all checked on the
+  server):
+  - a site's error, PHP error or slow log: the last 60 lines with the
+    page's search, for the owner or an admin;
+  - a failed or interrupted deploy: its error and the last 80 lines of its
+    log;
+  - an alert: title and message, admins only.
+  Text is capped at 12,000 characters (the end is kept). The facts sent
+  with it: domain, PHP version, web folder, WordPress, Git deploys and the
+  build script.
+- **Redaction** (`Redactor`): PEM blocks, credentials in URLs,
+  Authorization and bearer values, WordPress `define(...KEY/PASSWORD/SALT)`
+  values, `NAME=value` lines (.env), values of secret-looking names
+  (password, token, key, secret, auth, session, cookie...; not "using
+  password: YES"), and letter-and-digit strings of 32+ characters. The
+  redacted text is stored and shown to the user ("What was sent").
+- **Reuse and limits**: an explanation of the same text and facts (sha256)
+  within 30 days is answered from the earlier one, at no cost, and does
+  not count. Otherwise each user has `ai.monthly_cap` explanations a
+  calendar month (default 30; failed ones do not count).
+- **Anthropic** (official PHP SDK `anthropic-ai/sdk`): one beta Messages
+  call with structured output (`output_config.format` json_schema),
+  effort `medium`, `fallbacks: "default"` (beta
+  `server-side-fallback-2026-07-01`), model Opus 5.5, Sonnet 5.5 or Haiku
+  5.5, 120 s timeout and 2 SDK retries. A refusal or a cut-off answer is a
+  failed explanation. Rate limits, 5xx and connection errors are retried
+  by the job; a refused key is not.
+- **claude-web** (the user's own server, `docs/JOBS-API.md` there):
+  `POST /api/v1/jobs` with `profile: "error_explain"`, `idempotency_key:
+  "mycpanel-explain-ID"`, `input: {source, text, context}`, then `GET
+  /api/v1/jobs/{id}` every 5 s until `succeeded`, `failed` or
+  `cancelled`, giving up after 15 minutes. The profile must answer the
+  same JSON as `Ai::SCHEMA`: `summary`, `likely_cause`, `fix_steps[]`,
+  `who_can_fix` (site_owner, server_admin, either, unknown),
+  `confidence` (low, medium, high), `notes`. Only those fields are kept,
+  and from `usage` only cost, tokens, duration and model. **Check the key**
+  calls `GET /api/v1/profiles` and needs `error_explain` in it.
+- Job `ExplainError` (default queue); the page polls every 2 s. Table
+  `error_explanations` (pruned after 90 days). It never changes anything:
+  the model gets no tools.
+
+Tested: the redactor (each kind of secret, plain errors unchanged); with
+a fake Anthropic API through the real SDK: the request (model, structured
+output, effort, fallbacks, beta header, no secret in the body), the
+answer, reuse, the cap, a refusal; with a fake claude-web: submit, polling
+to the answer, kept fields; who may explain what (other owners' sites,
+access logs, alerts for admins only, succeeded deploys refused); the
+admin page (validation, keys encrypted and never shown, the profile
+check, removing keys, admins only).
+
 ### MCP server (step 31)
 
 `mycpanel-mcp` (`agent/cmd/mycpanel-mcp`, package `agent/internal/mcp`,
@@ -1714,7 +1770,7 @@ Tested:
 | 29 (done) | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
 | 30 (done) | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
 | 31 (done) | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |
-| 32 | "Explain this error" | optional, off until an admin enters an Anthropic API key: a button on site logs, failed deploys and alerts sends the error lines and the site's settings (never secrets: passwords, keys and `.env` values are removed first) and shows a likely cause and fix; read-only, never changes anything; usage counted per user with a monthly cap; the docs list exactly what is sent | — |
+| 32 (done) | "Explain this error" | optional, off until an admin enters an Anthropic API key or a claude-web Jobs API key (profile error_explain): a button on site logs, failed deploys and alerts sends the error lines and the site's settings (never secrets: passwords, keys and `.env` values are removed first) and shows a likely cause and fix; read-only, never changes anything; usage counted per user with a monthly cap; the docs list exactly what is sent | — |
 
 Every step ships with the operational pieces it needs to run well (tests
 against the real tool's parser, log rotation, cleanup, limits); anything

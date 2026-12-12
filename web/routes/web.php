@@ -39,6 +39,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::livewire('admin/users', 'pages::admin.users')->name('admin.users');
         Route::livewire('admin/monitoring', 'pages::admin.monitoring')->name('admin.monitoring');
         Route::livewire('admin/alerts', 'pages::admin.alerts')->name('admin.alerts');
+        Route::livewire('admin/ai', 'pages::admin.ai')->name('admin.ai');
         Route::livewire('admin/setup', 'pages::admin.setup')->name('admin.setup');
         Route::livewire('admin/updates', 'pages::admin.updates')->name('admin.updates');
         Route::livewire('admin/firewall', 'pages::admin.firewall')->name('admin.firewall');
