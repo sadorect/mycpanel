@@ -986,3 +986,31 @@ func removeIfExists(path string) error {
 	}
 	return nil
 }
+
+// RestartSite restarts the site's running apps (e.g. after a deploy
+// switched its folder to a new release); stopped apps stay stopped.
+func (m *Manager) RestartSite(domain string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	apps, err := m.load()
+	if err != nil {
+		return nil, err
+	}
+	var done []string
+	var errs []string
+	for _, a := range apps {
+		if a.Domain != domain || !a.Enabled {
+			continue
+		}
+		m.systemctl("reset-failed", "--", a.Unit)
+		if err := m.systemctl("restart", "--", a.Unit); err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		done = append(done, a.Name)
+	}
+	if len(errs) > 0 {
+		return done, errors.New(strings.Join(errs, "; "))
+	}
+	return done, nil
+}

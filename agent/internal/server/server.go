@@ -22,6 +22,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/certs"
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
+	"github.com/sadorect/mycpanel/agent/internal/deploy"
 	"github.com/sadorect/mycpanel/agent/internal/dns"
 	"github.com/sadorect/mycpanel/agent/internal/dnsprov"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
@@ -75,6 +76,8 @@ type Server struct {
 	Panel *panelsite.Site
 	// WordPress installs WordPress into empty sites (nil without --files).
 	WordPress *wordpress.Installer
+	// Deploy publishes sites from Git repositories (nil without --deploy).
+	Deploy *deploy.Manager
 	// Stats are sites' visitor statistics (nil without --webserver).
 	Stats *sitelogs.Stats
 	// Updates installs new releases (nil without --updates).
@@ -482,6 +485,7 @@ func (s *Server) Handler() http.Handler {
 	s.updateRoutes(mux)
 	s.siteLogRoutes(mux)
 	s.wordpressRoutes(mux)
+	s.deployRoutes(mux)
 	s.mailRoutes(mux)
 	mux.HandleFunc("/v1/services", s.servicesRoute)
 	mux.HandleFunc("/v1/services/", s.servicesRoute)
@@ -647,7 +651,7 @@ func (s *Server) opFor(method, name string, fn opFn) http.HandlerFunc {
 			fail(result, svcErr.Status, body)
 		case errors.Is(err, services.ErrNotAllowed):
 			fail("denied", http.StatusForbidden, map[string]string{"error": err.Error()})
-		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff) || errors.Is(err, errAppsOff) || errors.Is(err, errPanelOff) || errors.Is(err, errUpdatesOff) || errors.Is(err, errWordPressOff):
+		case errors.Is(err, errNotConfigured) || errors.Is(err, errBackupsOff) || errors.Is(err, errFilesOff) || errors.Is(err, errImportsOff) || errors.Is(err, errDNSOff) || errors.Is(err, errMailOff) || errors.Is(err, errProvidersOff) || errors.Is(err, errFirewallOff) || errors.Is(err, errAppsOff) || errors.Is(err, errPanelOff) || errors.Is(err, errUpdatesOff) || errors.Is(err, errWordPressOff) || errors.Is(err, errDeployOff):
 			fail("error", http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		case domains.KindOf(err) != 0:
 			code := map[domains.Kind]int{domains.KindInvalid: 400, domains.KindConflict: 409, domains.KindNotFound: 404}[domains.KindOf(err)]

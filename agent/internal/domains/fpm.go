@@ -309,3 +309,25 @@ func (m *Manager) MigrateToAccountMasters() (*Result, error) {
 	res.Status = "updated"
 	return res, nil
 }
+
+// ReloadPHP reloads the PHP-FPM master serving the site (if it runs), so
+// workers drop cached code and resolved paths, e.g. after a deploy
+// switched the web folder to a new release.
+func (m *Manager) ReloadPHP(domain string) error {
+	rec, err := m.Get(domain)
+	if err != nil {
+		return err
+	}
+	if rec.PHP == "" || m.PHP == nil {
+		return nil
+	}
+	v, err := m.PHP.validate(rec.PHP)
+	if err != nil {
+		return err
+	}
+	unit := FPMUnit(v.Version, rec.User)
+	if !m.unitActive(unit) {
+		return nil
+	}
+	return m.systemctl("reload", "--", unit)
+}

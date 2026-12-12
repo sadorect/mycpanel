@@ -26,6 +26,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/audit"
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
+	"github.com/sadorect/mycpanel/agent/internal/deploy"
 	"github.com/sadorect/mycpanel/agent/internal/dnsprov"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 	"github.com/sadorect/mycpanel/agent/internal/execx"
@@ -45,6 +46,10 @@ func main() {
 	// the file manager's helper: runs as a hosting account (see internal/files)
 	if len(os.Args) > 1 && os.Args[1] == "file-helper" {
 		os.Exit(files.RunHelper(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	// the Git deploy's helper: runs as a hosting account (see internal/deploy)
+	if len(os.Args) > 1 && os.Args[1] == "deploy-helper" {
+		os.Exit(deploy.RunHelper(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	sock := flag.String("socket", "/run/mycpanel/agent.sock", "unix socket path")
 	gid := flag.Int("socket-gid", -1, "group id owning the socket (the web app's group); -1 = unchanged")
@@ -79,6 +84,7 @@ func main() {
 	dnsOn := flag.Bool("dns", false, "enable DNS hosting: BIND primary zones for site domains (needs --webserver)")
 	dnsService := flag.String("dns-service", "named", "systemd unit of BIND (named on current Debian/Ubuntu, bind9 on older ones)")
 	mailOn := flag.Bool("mail", false, "enable e-mail for site domains: Postfix, Dovecot and OpenDKIM (needs --webserver)")
+	deployOn := flag.Bool("deploy", false, "enable Git deploys for sites: fetch a branch, run build commands as the account, switch releases (needs --webserver)")
 	appsOn := flag.Bool("apps", false, "enable app processes for sites: Laravel queue workers, Horizon, Reverb, Octane, and Go/Rust/Node… apps behind the site (needs --webserver)")
 	firewallOn := flag.Bool("firewall", false, "manage the firewall (nftables) and fail2ban: only the ports the enabled features need, plus the administrator's rules")
 	panelPort := flag.Int("panel-port", 0, "TCP port the panel is served on (default 8443 with --panel-root; opened by --firewall)")
@@ -620,6 +626,12 @@ func main() {
 			log.Fatal("--apps needs --webserver: apps belong to mycpanel sites")
 		}
 		setupApps(s, *stateDir, *sandbox)
+	}
+	if *deployOn {
+		if s.Domains == nil {
+			log.Fatal("--deploy needs --webserver: deploys publish mycpanel sites")
+		}
+		setupDeploy(s, *stateDir, *sandbox)
 	}
 	if *firewallOn {
 		setupFirewall(s, *stateDir, *sandbox, *panelPort, *panelAuthLog)
