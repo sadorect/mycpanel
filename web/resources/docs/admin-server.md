@@ -32,6 +32,27 @@ e-mailed to administrators (and to site owners for their sites) when a
 mailer is configured, and can be sent to a webhook. The sidebar shows how
 many are open.
 
+### Telegram
+
+Create a bot with **@BotFather** in Telegram and paste its token under
+**Telegram** on the Alerts page. The panel checks the token with Telegram
+before saving it, and keeps it encrypted. Then everyone who wants alerts
+there connects the bot under *Settings > Notifications*. Administrators get
+every alert; site owners get the alerts about their own sites. You can also
+enter a **group chat** id for the whole team: add the bot to the group
+first. **Send a test message** shows whether each chat can be reached.
+
+### Outside heartbeat
+
+A server that is down cannot send its own alert. Create a check at
+healthchecks.io (or your own Healthchecks
+server) with a period of 1 minute and a grace time of a few minutes. Set up
+how it should tell you there (Telegram, e-mail, ...) and paste the check's
+**ping URL** under **Outside heartbeat**. The panel pings it once to test
+it, then every minute. When the pings stop because the server, the panel
+or its scheduler is down, the heartbeat service raises the alarm. If the
+panel itself cannot reach the URL for 10 minutes, it raises an alert.
+
 ## Firewall
 
 **Firewall** opens the ports the server's features need, plus rules of

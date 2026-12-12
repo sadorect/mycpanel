@@ -30,3 +30,6 @@ Schedule::call(function () {
 
 // Scheduled site backups (admin → Backups).
 Schedule::command('mycpanel:run-backup-schedules')->everyFiveMinutes()->withoutOverlapping();
+
+// The outside heartbeat (admin → Alerts): pinged every minute, so a server that is down is noticed elsewhere.
+Schedule::command('mycpanel:heartbeat')->everyMinute()->runInBackground()->withoutOverlapping(2);

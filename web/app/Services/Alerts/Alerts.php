@@ -5,6 +5,7 @@ namespace App\Services\Alerts;
 use App\Audit\AuditLogger;
 use App\Enums\Role;
 use App\Models\Alert;
+use App\Models\PanelSetting;
 use App\Models\User;
 use App\Notifications\AlertNotification;
 use Illuminate\Support\Facades\Http;
@@ -83,6 +84,56 @@ class Alerts
             }
         }
         $this->webhook($alert, $event);
+        $this->telegram($alert, $event);
+    }
+
+    /**
+     * The chats an alert goes to: the admins' group chat, every active
+     * admin who connected Telegram, and the owner when they did.
+     *
+     * @return list<string>
+     */
+    public static function telegramChats(Alert $alert): array
+    {
+        $chats = User::where('role', Role::Admin)->where('is_active', true)->whereNotNull('telegram_chat_id')->pluck('telegram_chat_id')->all();
+        if ($alert->owner && $alert->owner->is_active && $alert->owner->telegram_chat_id) {
+            $chats[] = $alert->owner->telegram_chat_id;
+        }
+        if ($group = (string) PanelSetting::get('telegram.chat', '')) {
+            $chats[] = $group;
+        }
+
+        return array_values(array_unique($chats));
+    }
+
+    private function telegram(Alert $alert, string $event): void
+    {
+        $tg = app(Telegram::class);
+        if (! $tg->enabled()) {
+            return;
+        }
+        $icon = match (true) {
+            $event === 'resolved' => '✅',
+            $alert->severity === Alert::CRITICAL => '🔴',
+            default => '🟠',
+        };
+        $label = match ($event) {
+            'resolved' => __('Resolved'),
+            'reminder' => __('Still open'),
+            default => $alert->severity === Alert::CRITICAL ? __('Critical') : __('Warning'),
+        };
+        $text = $icon.' <b>'.Telegram::escape($label.': '.$alert->title).'</b>';
+        if ($event !== 'resolved') {
+            $text .= "\n".Telegram::escape(mb_substr($alert->message, 0, 3000));
+        }
+        $text .= "\n<i>".Telegram::escape(config('app.name').' · '.parse_url((string) config('app.url'), PHP_URL_HOST)).'</i>';
+        foreach (self::telegramChats($alert) as $chat) {
+            try {
+                $tg->send($chat, $text);
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
     }
 
     private function webhook(Alert $alert, string $event): void

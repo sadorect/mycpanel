@@ -20,6 +20,15 @@ Security settings ask for your password again first.
 
 Administrators must use two-factor authentication or a passkey.
 
+## Notifications
+
+Alerts about your sites (failed backups, certificate problems, crashing
+apps...) are e-mailed to you. To get them on Telegram as well, open
+*Settings > Notifications*, click **Connect Telegram**, then open the bot
+and press **Start**. The page notices this by itself. **Disconnect** stops
+the messages. This option appears once your administrator has set up a
+Telegram bot.
+
 ## Appearance
 
 Light, dark or the system's setting.

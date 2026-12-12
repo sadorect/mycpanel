@@ -1029,6 +1029,40 @@ agent and mailer: thresholds, a single mail per change, escalation,
 reminders, resolution, the owner's share, the webhook signature, agent
 misses.
 
+### Telegram alerts and the outside heartbeat (step 29)
+
+- **Settings admins change in the panel** live in `panel_settings` (key,
+  value encrypted with the app key), read through `PanelSetting::get`
+  (cached for a minute): `telegram.token`, `telegram.bot`, `telegram.chat`
+  and `heartbeat.url`.
+- **Telegram** (`App\Services\Alerts\Telegram`, Bot API over HTTPS): the
+  token is checked with `getMe` before it is saved. It is never shown again
+  or audited, and it is removed from error texts, since it is part of every
+  request's URL. `Alerts::send` sends each event (raised, escalated,
+  reminder, resolved) as HTML (escaped) to the group chat, every active
+  admin who connected and the alert's owner if they connected. Errors are
+  reported and never stop the mail or the webhook.
+- **Connecting** (*Settings > Notifications*, anyone): the panel shows
+  `t.me/BOT?start=CODE` (24 random characters, valid for 15 minutes) and
+  polls `getUpdates` for `/start CODE`. It confirms the updates it reads
+  (offset kept in the cache). A code read for someone else is kept 15
+  minutes for them, so two people connecting at once both succeed. The
+  chat id is stored on the user (`telegram_chat_id`). The bot uses no
+  webhook, so the panel needs no address reachable from Telegram.
+- **Heartbeat**: `mycpanel:heartbeat` runs every minute in the background
+  and GETs the URL (10 s timeout, 2 retries). The result is kept for the
+  Alerts page. Ten failures in a row raise the warning alert `heartbeat`,
+  and a success resolves it. Saving the URL pings it first. The outside
+  service raises the alarm when the pings stop, so the outage itself is
+  reported from outside the server.
+
+Tested (Telegram faked over HTTP): saving a checked token (refused and bad
+ones, encrypted at rest, not audited), the test message per chat, who gets
+an alert (inactive admins and other customers do not), escaping, no message
+on a mere refresh, a failing Telegram not breaking alerts or leaking the
+token, connecting with a code that arrives among someone else's, the
+heartbeat's failure count, alert and recovery, and turning it off.
+
 ### App processes (step 23)
 
 Laravel queue workers, Horizon, Reverb and Octane, and apps in any language
@@ -1590,7 +1624,7 @@ Tested:
 | 26 (done) | features for hosting customers | redirects, protected folders, error pages (26a, done), per-site logs and statistics (26b, done), hosting plans (26c, done), one-click WordPress (26d, done), database web UI (26e, done), API tokens and REST API (26f, done) | matching agent operations |
 | 27 (done) | Git deploy | "Git deploy" page (owners: their sites): repository, branch, presets (Laravel, Node, static), build commands, shared files, releases to keep, health check; deploy key and pinned host keys; webhook (GitHub, GitLab, Gitea/Forgejo) and API; live log; rollback to any kept release; turn off | `--deploy`: fetch with a per-site key, build as the account in its slice, atomic switch of `public_html`, PHP-FPM reload and app restart, health check with automatic rollback |
 | 28 (done) | staging copy of a site | "Staging" on My sites: clone a site (files, its databases with names rewritten in its config, PHP settings) to `staging.DOMAIN` or another subdomain, protected by a password; push files and/or databases back to the live site after a preview, with a backup of the live site first; delete the copy | copy a site's folder and databases into a new site of the same account, search-and-replace of the host name in WordPress databases (serialized data safe), push-back through the backup/restore path |
-| 29 | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
+| 29 (done) | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
 | 30 | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
 | 31 | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |
 | 32 | "Explain this error" | optional, off until an admin enters an Anthropic API key: a button on site logs, failed deploys and alerts sends the error lines and the site's settings (never secrets: passwords, keys and `.env` values are removed first) and shows a likely cause and fix; read-only, never changes anything; usage counted per user with a monthly cap; the docs list exactly what is sent | — |
