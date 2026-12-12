@@ -30,3 +30,22 @@ If anything fails, the whole restore is undone. The files from before the
 restore are kept beside the site until the next restore, and each database
 is dumped before it is replaced. Mail and DNS are not chosen by default
 because they replace everything that is there now.
+
+## Restore tests
+
+A backup only helps if it can be restored. Regularly (weekly unless your
+administrator chose otherwise), and whenever you click **Test the newest
+backup now**, the panel restores the site's newest backup to a temporary
+place on the server and checks it:
+
+- every file of the backup matches the checksum recorded when it was made;
+- the files archive unpacks completely;
+- each database dump loads into a temporary database, and its tables are
+  counted;
+- mail settings and DNS zones in the backup can be read.
+
+Everything made for the test is removed again; your site and its databases
+are not touched. The result is shown under **Restore test**. If a test
+fails, you and the administrators get an alert. The next test that passes
+closes it.
+

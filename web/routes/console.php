@@ -33,3 +33,6 @@ Schedule::command('mycpanel:run-backup-schedules')->everyFiveMinutes()->withoutO
 
 // The outside heartbeat (admin → Alerts): pinged every minute, so a server that is down is noticed elsewhere.
 Schedule::command('mycpanel:heartbeat')->everyMinute()->runInBackground()->withoutOverlapping(2);
+
+// Restore tests of the newest backups (admin → Backup settings: every N days).
+Schedule::command('mycpanel:test-restores')->dailyAt('04:30')->withoutOverlapping();

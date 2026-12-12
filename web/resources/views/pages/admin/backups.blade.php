@@ -12,6 +12,9 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Title;
 use Livewire\Component;
+use App\Console\Commands\RunRestoreTests;
+use App\Models\PanelSetting;
+use App\Models\RestoreTest;
 
 /**
  * Backup settings (admins): the off-site S3 destination (tested by the
@@ -42,10 +45,23 @@ new #[Title('Backup settings')] class extends Component {
     public bool $includeDatabases = true;
     public bool $enabled = true;
 
+    public int $testDays = RunRestoreTests::DEFAULT_DAYS;
+
     public function mount(): void
     {
         abort_unless(Auth::user()->isAdmin(), 403);
         $this->loadDestination();
+        $this->testDays = RunRestoreTests::days();
+    }
+
+    /** How often each site's newest backup is restore-tested (0: never). */
+    public function saveRestoreTests(): void
+    {
+        abort_unless(Auth::user()->isAdmin(), 403);
+        $this->validate(['testDays' => ['required', 'integer', 'min:0', 'max:90']]);
+        PanelSetting::put('restore_test.days', (string) $this->testDays);
+        AuditLogger::record('backup.restore_tests_set', null, ['days' => $this->testDays]);
+        Flux::toast(variant: 'success', text: $this->testDays ? __('Restore tests every :n day(s).', ['n' => $this->testDays]) : __('Restore tests are off.'));
     }
 
     private function loadDestination(): void
@@ -167,6 +183,7 @@ new #[Title('Backup settings')] class extends Component {
             'schedules' => BackupSchedule::with('domain')->orderBy('id')->get(),
             'sites' => Domain::where('status', DomainStatus::Active)->orderBy('domain')->get(['id', 'domain']),
             'runs' => BackupRun::with('domain', 'user')->latest('id')->limit(30)->get(),
+            'tests' => RestoreTest::with('domain')->whereIn('id', RestoreTest::selectRaw('max(id)')->groupBy('domain_id'))->orderByRaw("case status when 'failed' then 0 else 1 end")->orderBy('domain_id')->get(),
         ];
     }
 }; ?>
@@ -228,6 +245,22 @@ new #[Title('Backup settings')] class extends Component {
             </tbody>
         </table>
         <flux:text size="sm" class="mt-2">{{ __('Times are in :tz. The scheduler must run (schedule:work or cron), and a backups queue worker.', ['tz' => config('app.timezone')]) }}</flux:text>
+    </div>
+
+    <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="restore-tests">
+        <flux:heading size="lg" class="mb-2">{{ __('Restore tests') }}</flux:heading>
+        <flux:text class="mb-3">{{ __('A backup only counts if it restores. Each site\'s newest backup is restored into a scratch folder and scratch databases, checked (checksums, every file of the archive, each database loaded) and removed again; the sites are not touched. A failed test is an alert for the admins and the site\'s owner.') }}</flux:text>
+        <form wire:submit="saveRestoreTests" class="mb-3 flex items-end gap-2">
+            <flux:input type="number" wire:model="testDays" min="0" max="90" class="max-w-40" :label="__('Every … days (0: off)')" />
+            <flux:button type="submit">{{ __('Save') }}</flux:button>
+        </form>
+        <ul class="space-y-1 text-sm">
+            @forelse ($tests as $t)
+                <li><flux:badge size="sm" :color="$t->color()">{{ $t->status }}</flux:badge> {{ $t->domain?->domain }} · {{ ($t->finished_at ?? $t->created_at)->diffForHumans() }}@if ($t->backup_id) · {{ $t->backup_id }}@endif</li>
+            @empty
+                <li><flux:text>{{ __('No test has run yet.') }}</flux:text></li>
+            @endforelse
+        </ul>
     </div>
 
     <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">

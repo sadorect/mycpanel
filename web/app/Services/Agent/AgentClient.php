@@ -412,6 +412,18 @@ class AgentClient
     }
 
     /**
+     * Tests that a backup restores (the newest when $id is empty) without
+     * touching the site: checksums, the files unpacked into a scratch
+     * folder, each dump loaded into a scratch database.
+     *
+     * @return array{domain: string, destination: string, id: string, status: string, checks: list<array{item: string, ok: bool, detail: string}>, seconds: float}
+     */
+    public function verifyBackup(string $domain, string $destination, string $id = ''): array
+    {
+        return $this->post('/v1/backups/verify', ['domain' => $domain, 'destination' => $destination, 'id' => $id], self::LONG);
+    }
+
+    /**
      * Copies a site's files and databases over another site of the same
      * account (staging copies, step 28), the way a restore does.
      *

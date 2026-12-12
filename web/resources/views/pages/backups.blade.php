@@ -3,6 +3,8 @@
 use App\Audit\AuditLogger;
 use App\Jobs\RunBackup;
 use App\Jobs\RunRestore;
+use App\Jobs\RunRestoreTest;
+use App\Models\RestoreTest;
 use App\Models\BackupRun;
 use App\Models\Domain;
 use App\Services\Agent\AgentClient;
@@ -243,16 +245,30 @@ new #[Title('Backups')] class extends Component {
         Flux::modal('delete-backup')->close();
     }
 
+    /** Tests the newest backup at the chosen destination now. */
+    public function testRestore(): void
+    {
+        $d = $this->domain();
+        if (RestoreTest::where('domain_id', $d->id)->whereIn('status', ['queued', 'running'])->exists()) {
+            return;
+        }
+        $test = RestoreTest::create(['domain_id' => $d->id, 'requested_by' => Auth::id(), 'destination' => $this->destination]);
+        AuditLogger::record('backup.restore_test_requested', $d->owner, ['domain' => $d->domain, 'destination' => $this->destination]);
+        RunRestoreTest::dispatch($test->id);
+    }
+
     public function with(): array
     {
         $runs = $this->runs();
+        $test = $this->site ? RestoreTest::where('domain_id', $this->site)->latest('id')->first() : null;
 
         return [
             'siteList' => $this->sites(),
             'list' => $this->backups(),
             'runs' => $runs,
             's3' => $this->s3Available(),
-            'busy' => $runs->contains(fn ($r) => $r->isActive()),
+            'busy' => $runs->contains(fn ($r) => $r->isActive()) || $test?->isActive(),
+            'test' => $test,
             'previewRun' => $this->preview(),
         ];
     }
@@ -332,6 +348,29 @@ new #[Title('Backups')] class extends Component {
                     @endforeach
                     </tbody>
                 </table>
+            @endif
+        </div>
+
+        <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="restore-test">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <flux:heading size="lg">{{ __('Restore test') }}</flux:heading>
+                <flux:button size="sm" icon="beaker" wire:click="testRestore" :disabled="$test?->isActive()">{{ __('Test the newest backup now') }}</flux:button>
+            </div>
+            <flux:text size="sm" class="mb-2">{{ __('The newest backup is restored into a scratch folder and scratch databases on the server, checked, and removed again; the site is not touched. This runs by itself regularly.') }}</flux:text>
+            @if (! $test)
+                <flux:text>{{ __('Not tested yet.') }}</flux:text>
+            @else
+                <div class="text-sm">
+                    <flux:badge size="sm" :color="$test->color()">{{ ['queued' => __('Waiting'), 'running' => __('Testing…'), 'passed' => __('Passed'), 'failed' => __('Failed'), 'none' => __('Nothing to test')][$test->status] ?? $test->status }}</flux:badge>
+                    @if ($test->backup_id) {{ __('backup :id', ['id' => $test->backup_id]) }} · @endif
+                    {{ $test->destination === 's3' ? __('off-site') : __('on this server') }} · {{ ($test->finished_at ?? $test->created_at)->diffForHumans() }}
+                </div>
+                @if ($test->error)<pre class="mt-1 whitespace-pre-wrap text-xs text-red-600">{{ $test->error }}</pre>@endif
+                <ul class="mt-2 space-y-1 text-sm">
+                    @foreach ($test->checks ?? [] as $c)
+                        <li data-test="restore-check"><flux:icon :name="$c['ok'] ? 'check-circle' : 'x-circle'" variant="micro" class="inline {{ $c['ok'] ? 'text-green-600' : 'text-red-600' }}" /> <span class="font-medium">{{ $c['item'] }}</span>: {{ $c['detail'] }}</li>
+                    @endforeach
+                </ul>
             @endif
         </div>
 

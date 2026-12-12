@@ -120,6 +120,7 @@ manager were ported (removed in step 22; it is in git history, and
 | `POST /v1/backups` `{"domain","destination","databases","keep","skip_files","skip_mail","skip_dns","dry_run"}` | back up a site: files archived as the site's user (logs excluded), the owner's databases dumped (`databases: null` = all, `[]` = none), stored, then the newest `keep` kept |
 | `POST /v1/backups/restore` `{"domain","id","destination","files","databases","mail","dns","dry_run"}` | verify checksums (downloading from S3 first), check the archive, then restore files and/or databases; the dry run returns the plan and numbers |
 | `POST /v1/backups/copy` `{"from","to","files","keep_files","databases":[{"engine","from","to"}],"hosts":[{"from","to"}],"dry_run"}` | copy a site's files and databases over another site of the same account, like a restore (staging copies, step 28) |
+| `POST /v1/backups/verify` `{"domain","destination","id"}` | restore test of a backup (the newest when `id` is empty) into a scratch folder and scratch databases, removed afterwards; returns each check |
 | `POST /v1/backups/delete` | delete one backup |
 | `GET/POST /v1/backups/destinations` | the S3 destination (secret never returned); saving tests write/read/list/delete first; `{"remove":true}` removes it |
 | `GET /v1/backups/download?domain=&id=&destination=&file=` | streams one file of a backup (`application/octet-stream`, Content-Length from the manifest; only files listed in the manifest) |
@@ -1479,6 +1480,42 @@ databases, paths outside the folder, Git sites); the route; the panel
 DNS and HTTPS, undo on failure, Git sites, the preview and typed
 confirmation, the backup before the push, a failed push, deletion).
 
+### Backup restore tests (step 30)
+
+- **Agent** `POST /v1/backups/verify` `{"domain","destination","id"}` (the
+  newest complete backup when `id` is empty; 404 when there is none) takes
+  the backups lock like a restore. It downloads (S3) and checks every file
+  against the manifest with the restore's own code. It then unpacks the
+  files archive as the site's account into `~/domains/.DOMAIN.verify-ID`
+  (its web folder must be in it) and removes it. Each database dump is
+  loaded by `databases.CheckDump` into a throwaway database
+  (`mcv_` + 12 hex). MySQL: created without any grant and loaded as root.
+  PostgreSQL: owned by the dump's own login so `pg_restore --role` works,
+  refused if that login is gone. Its tables are counted and the database
+  dropped; leftovers of an interrupted test are dropped by the next one.
+  `mail.json` and the zone files are parsed, and the mail archive is read
+  in full. A failed check is a result (`status: failed` with the checks),
+  not an error, so the panel can show which part failed.
+- **Panel**: `restore_tests` (one row per test: destination, backup id,
+  status, checks). `mycpanel:test-restores` runs daily at 04:30. For each
+  active site whose last test is older than `restore_test.days`
+  (`panel_settings`, default 7, 0 off), it queues `RunRestoreTest` on the
+  backups queue, at the destination of the site's last good backup. Sites
+  never backed up are skipped. The job waits while the agent is busy
+  (409). "Nothing to test" is not a failure. A failed test raises
+  `restore-test:DOMAIN` (warning, for the owner too), and a pass resolves
+  it. The Backups page shows the latest test with its checks and a "Test
+  the newest backup now" button. Backup settings has the interval and each
+  site's latest result.
+
+Tested: verify with real `tar` (the newest picked, checks, nothing left
+behind, the site untouched, a failed load and a damaged archive reported
+as failed checks); `CheckDump` against real MySQL 8 and PostgreSQL 18 via
+`scripts/test-db-servers.sh` (tables counted, no scratch database or grant
+left, a broken dump refused); the route; the panel (due sites and their
+destination, the interval and turning it off, alerts and resolution, a
+busy agent, nothing to test, the page and its permissions).
+
 ### Kept accounts and deleting panel accounts
 
 Deleting a site without its system user used to leave an account nobody
@@ -1625,7 +1662,7 @@ Tested:
 | 27 (done) | Git deploy | "Git deploy" page (owners: their sites): repository, branch, presets (Laravel, Node, static), build commands, shared files, releases to keep, health check; deploy key and pinned host keys; webhook (GitHub, GitLab, Gitea/Forgejo) and API; live log; rollback to any kept release; turn off | `--deploy`: fetch with a per-site key, build as the account in its slice, atomic switch of `public_html`, PHP-FPM reload and app restart, health check with automatic rollback |
 | 28 (done) | staging copy of a site | "Staging" on My sites: clone a site (files, its databases with names rewritten in its config, PHP settings) to `staging.DOMAIN` or another subdomain, protected by a password; push files and/or databases back to the live site after a preview, with a backup of the live site first; delete the copy | copy a site's folder and databases into a new site of the same account, search-and-replace of the host name in WordPress databases (serialized data safe), push-back through the backup/restore path |
 | 29 (done) | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
-| 30 | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
+| 30 (done) | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
 | 31 | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |
 | 32 | "Explain this error" | optional, off until an admin enters an Anthropic API key: a button on site logs, failed deploys and alerts sends the error lines and the site's settings (never secrets: passwords, keys and `.env` values are removed first) and shows a likely cause and fix; read-only, never changes anything; usage counted per user with a monthly cap; the docs list exactly what is sent | — |
 

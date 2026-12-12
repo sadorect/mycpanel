@@ -71,6 +71,13 @@ fail2ban; the page lists banned addresses and can unban them.
 service; tested before it is saved) and backup schedules: daily or weekly,
 one site or all, how many to keep, with or without databases.
 
+**Restore tests** restore each site's newest backup (at the destination its
+last backup went to) into a scratch folder and scratch databases every 7
+days, or the number of days you set (0 turns them off). They run at 04:30
+on the backups queue, one at a time like backups. A failed test raises an
+alert for the admins and the site's owner. The list shows each site's
+latest result.
+
 ## Mail & DNS settings
 
 - **Mail**: turn mail on, the mail server's host name and certificate,
