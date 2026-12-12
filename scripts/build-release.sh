@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds a release of mycpanel into dist/VERSION:
 #   mycpanel-agent-linux-amd64, mycpanel-agent-linux-arm64  static agent binaries
+#   mycpanel-mcp-{linux,darwin}-{amd64,arm64}, mycpanel-mcp-windows-amd64.exe
+#                                 the MCP server for AI assistants (step 31)
 #   mycpanel-web-VERSION.tar.gz   the panel with vendor/ and built assets
 #   install.sh                    the installer, with the release public key in it
 #   SHA256SUMS, SHA256SUMS.sig    checksums, signed (Ed25519) when a key is given
@@ -42,6 +44,14 @@ for arch in amd64 arm64; do
         -o "$OUT/mycpanel-agent-linux-$arch" ./cmd/mycpanel-agent)
 done
 
+echo "== mcp"
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+    os=${target%/*} arch=${target#*/} ext=""
+    [[ $os == windows ]] && ext=.exe
+    (cd "$ROOT/agent" && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
+        -o "$OUT/mycpanel-mcp-$os-$arch$ext" ./cmd/mycpanel-mcp)
+done
+
 echo "== panel"
 if [[ -n "${ALLOW_DIRTY:-}" ]]; then
     rsync -a --exclude node_modules --exclude vendor --exclude .env --exclude 'database/*.sqlite' \
@@ -77,7 +87,7 @@ else
 fi
 chmod +x "$OUT/install.sh"
 
-(cd "$OUT" && sha256sum mycpanel-agent-linux-* "mycpanel-web-$VERSION.tar.gz" install.sh > SHA256SUMS)
+(cd "$OUT" && sha256sum mycpanel-agent-linux-* mycpanel-mcp-* "mycpanel-web-$VERSION.tar.gz" install.sh > SHA256SUMS)
 if [[ -n "${SIGNING_KEY:-}" ]]; then
     openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin -in "$OUT/SHA256SUMS" -out "$OUT/SHA256SUMS.sig"
     if [[ -f "$PUBKEY" ]] && ! openssl pkeyutl -verify -pubin -inkey "$PUBKEY" -rawin -in "$OUT/SHA256SUMS" -sigfile "$OUT/SHA256SUMS.sig" >/dev/null; then

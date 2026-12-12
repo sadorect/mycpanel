@@ -1323,6 +1323,8 @@ TOKEN`, and is limited to 120 requests a minute per token.
 | `GET /sites`, `GET /sites/{domain}` | read | the account's sites |
 | `GET /sites/{domain}/stats?days=` | read | visitor statistics (as 26b) |
 | `GET /sites/{domain}/logs?file=&lines=&grep=` | read | log tail (access, error, php-error, php-slow) |
+| `GET /sites/{domain}/status`, `GET /sites/{domain}/errors?lines=`, `GET /alerts` | read | site overview, error log tails, open alerts (step 31) |
+| `GET /sites/{domain}/backups?destination=`, `POST /sites/{domain}/backups` | read, write | backups, runs and the newest restore test; back up now (step 31) |
 | `GET /sites/{domain}/mailboxes` | read | mailboxes and usage |
 | `GET /databases` | read | the account's databases |
 | `GET /wordpress/{id}` | read | an install's progress; the admin password once, to a write token |
@@ -1338,6 +1340,54 @@ TOKEN`, and is limited to 120 requests a minute per token.
   nothing. Plan limits apply as in the panel.
 - Audit entries of API changes carry `via: api token "NAME"`; creating and
   revoking tokens is audited.
+
+### MCP server (step 31)
+
+`mycpanel-mcp` (`agent/cmd/mycpanel-mcp`, package `agent/internal/mcp`,
+standard library only) gives AI assistants a mycpanel account through the
+REST API. It holds no power of its own: every panel call carries the
+user's API token, so the token's abilities, the owner-only rule, plan
+limits and the audit log (`via: api token "NAME"`) all apply.
+
+- **Transports.** stdio, one JSON-RPC message per line, with the token in
+  `MYCPANEL_TOKEN`; this is the usual way, started by the assistant on the
+  user's own computer. Streamable HTTP with `--http ADDR` at `/mcp`: POST
+  only, plain JSON answers (no SSE, no sessions), and `202` for
+  notifications. Each request brings its own panel token as
+  `Authorization: Bearer`, and the program stores none. A browser `Origin`
+  other than localhost or `--allowed-origins` gets `403`, which stops DNS
+  rebinding. Protocol versions 2025-06-18, 2025-03-26 and 2024-11-05;
+  batches are answered.
+- **Tools** are a table of REST calls with typed parameters (path, query or
+  body). Arguments are checked before the panel is asked: types, ranges,
+  enums, unknown names, and no `/` or `..` in path parts.
+  - Read tools: whoami, list_sites, get_site_status, get_recent_errors,
+    get_site_logs, get_site_stats, list_alerts, list_mailboxes,
+    list_databases, list_deployments, list_backups.
+  - Write tools: back_up_site, deploy_site, create_mailbox, and
+    delete_mailbox (destructive).
+  - Write tools are listed only for a token with `write`, which the program
+    learns from `GET /me` and caches for a minute. Calling one with a read
+    token is refused without asking the panel; the panel refuses it anyway.
+  - Panel errors (401, 404, 422 with the field errors) come back as tool
+    errors the assistant can read. The panel's address must be https unless
+    it is localhost; `--ca-file` trusts a self-signed panel.
+- **Panel endpoints added** (read): `GET /alerts`, `GET
+  /sites/{domain}/status`, `GET /sites/{domain}/errors` (the error and PHP
+  error logs together; a missing log is reported per file),
+  `GET /sites/{domain}/backups`. Write: `POST /sites/{domain}/backups`
+  (409 while one is queued).
+- **Release**: `mycpanel-mcp-{linux,darwin}-{amd64,arm64}` and
+  `mycpanel-mcp-windows-amd64.exe` are in the release and its signed
+  checksums. The server installer does not install it.
+
+Tested: the protocol (initialize and version negotiation, notifications,
+batches, unknown methods, stdio framing with a bad line), the tool list by
+token ability, argument checks and the exact panel requests, refused
+writes, panel errors, HTTP (no token, a foreign Origin, allowed origins,
+202, GET refused); the new endpoints, including owner-only checks.
+End to end against a dev panel: a stdio session with a read token, and
+HTTP with a write token.
 
 ### Git deploys (step 27)
 
@@ -1663,7 +1713,7 @@ Tested:
 | 28 (done) | staging copy of a site | "Staging" on My sites: clone a site (files, its databases with names rewritten in its config, PHP settings) to `staging.DOMAIN` or another subdomain, protected by a password; push files and/or databases back to the live site after a preview, with a backup of the live site first; delete the copy | copy a site's folder and databases into a new site of the same account, search-and-replace of the host name in WordPress databases (serialized data safe), push-back through the backup/restore path |
 | 29 (done) | Telegram alerts and an outside heartbeat | Telegram as an alert channel next to mail and the webhook (bot token and chat id, a test message), per-owner opt-in; a heartbeat URL (healthchecks.io or a self-hosted Healthchecks) pinged every minute by the scheduler, so a server that is down is noticed outside it: the heartbeat service sends that alert, to Telegram too | — |
 | 30 (done) | backup restore test | weekly (configurable) restore of the newest backup of each site into a scratch folder and scratch databases, checked (manifest checksums, archive lists, database import) and removed; alert when it fails; result on the backups pages | restore into a scratch location without touching the site; scratch databases dropped after the check |
-| 31 | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |
+| 31 (done) | MCP server | `mycpanel-mcp`: a small separate program speaking MCP (stdio and HTTP) that exposes the REST API as tools for AI assistants (sites, logs, statistics, mailboxes, deploys, backups); acts with an API token, so the token's read/write ability and the audit log apply; read endpoints added where the API lacks them (site status, recent errors, alerts) | — |
 | 32 | "Explain this error" | optional, off until an admin enters an Anthropic API key: a button on site logs, failed deploys and alerts sends the error lines and the site's settings (never secrets: passwords, keys and `.env` values are removed first) and shows a likely cause and fix; read-only, never changes anything; usage counted per user with a monthly cap; the docs list exactly what is sent | — |
 
 Every step ships with the operational pieces it needs to run well (tests

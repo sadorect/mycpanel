@@ -69,7 +69,7 @@ new #[Title('API tokens')] class extends Component {
                     <flux:select.option value="{{ $v }}">{{ __($label) }}</flux:select.option>
                 @endforeach
             </flux:select>
-            <flux:text size="sm">{{ __('A token acts as you on your own sites only, never as an administrator.') }}</flux:text>
+            <flux:text size="sm">{{ __('A token acts as you on your own sites only, never as an administrator.') }} <flux:link :href="route('docs', 'api')" wire:navigate>{{ __('Using a token with an AI assistant (MCP)') }}</flux:link></flux:text>
             <flux:button type="submit" variant="primary">{{ __('Create token') }}</flux:button>
         </form>
 
