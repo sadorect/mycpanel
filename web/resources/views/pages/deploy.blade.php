@@ -501,7 +501,7 @@ new #[Title('Git deploy')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" @if ($busy) wire:poll.4s @endif>
-    <flux:heading size="xl">{{ __('Git deploy') }}</flux:heading>
+    <x-page-header icon="rocket-launch" :title="__('Git deploy')" />
     @if (! $siteList)
         <flux:text>{{ __('You have no sites yet.') }}</flux:text>
     @else

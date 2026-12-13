@@ -68,6 +68,7 @@ new #[Title('Logs')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" @if ($follow) wire:poll.5s.visible="load" @endif>
+    <x-page-header icon="document-text" :title="__('Logs')" />
     <form wire:submit="load" class="flex flex-wrap items-end gap-3">
         <flux:select wire:model="unit" :label="__('Service')" class="max-w-48">
             @foreach ($units as $u)

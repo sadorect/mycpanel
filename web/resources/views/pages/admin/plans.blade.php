@@ -126,7 +126,7 @@ new #[Title('Hosting plans')] class extends Component {
 <div class="flex h-full w-full flex-1 flex-col gap-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-            <flux:heading size="xl">{{ __('Hosting plans') }}</flux:heading>
+            <x-page-header icon="rectangle-stack" :title="__('Hosting plans')" />
             <flux:text>{{ __('What customers may create. Assign a plan to a customer on the Users page; customers without a plan have no limits.') }}</flux:text>
         </div>
         <flux:button variant="primary" icon="plus" wire:click="edit">{{ __('New plan') }}</flux:button>

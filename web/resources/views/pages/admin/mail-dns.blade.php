@@ -295,7 +295,7 @@ new #[Title('Mail & DNS settings')] class extends Component {
 ?>
 
 <div class="flex h-full w-full max-w-4xl flex-1 flex-col gap-6">
-    <flux:heading size="xl">{{ __('Mail & DNS settings') }}</flux:heading>
+    <x-page-header icon="at-symbol" :title="__('Mail & DNS settings')" />
 
     <flux:card class="space-y-4">
         <flux:heading size="lg">{{ __('DNS hosting') }}</flux:heading>

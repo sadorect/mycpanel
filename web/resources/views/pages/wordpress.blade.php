@@ -113,7 +113,7 @@ new #[Title('WordPress')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-6" @if ($busy) wire:poll.3s @endif>
     <div>
-        <flux:heading size="xl">{{ __('WordPress') }}</flux:heading>
+        <x-page-header icon="sparkles" :title="__('WordPress')" />
         <flux:text>{{ __('Install WordPress into a site with a fresh database. The site\'s web folder must be empty (a new site\'s welcome page is fine).') }}</flux:text>
     </div>
 

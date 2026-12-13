@@ -335,7 +335,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
 }; ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" @if ($busy) wire:poll.3s="refreshPlan" @endif>
-    <flux:heading size="xl">{{ __('Import from Virtualmin') }}</flux:heading>
+    <x-page-header icon="arrow-down-on-square-stack" :title="__('Import from Virtualmin')" />
     <flux:text>
         {{ __('Brings sites, their files, databases and cron jobs over from a Virtualmin backup (one file per domain or a single file, .tar.gz/.tar.bz2/.tar.zst/.zip). The backup is analyzed first; nothing changes until you apply, and an applied import can be rolled back.') }}
     </flux:text>
@@ -344,7 +344,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
         <flux:callout variant="warning" icon="exclamation-triangle" data-test="agent-error">{{ $agentError }}</flux:callout>
     @endif
 
-    <div class="grid gap-4 md:grid-cols-2">
+    <div class="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2">
         <form wire:submit="uploadBackup" class="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
             <div class="font-medium">{{ __('Upload a backup') }}</div>
             <x-upload-guard>
@@ -359,7 +359,7 @@ new #[Title('Import from Virtualmin')] class extends Component {
         <div class="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="incoming">
             <div class="font-medium">{{ __('Or copy it to the server') }}</div>
             <flux:text size="sm">
-                {{ __('Bigger backups: copy them (scp, rsync) as root to') }} <code class="font-mono">{{ $incomingDir ?? '…' }}</code>
+                {{ __('Bigger backups: copy them (scp, rsync) as root to') }} <code class="font-mono break-all">{{ $incomingDir ?? '…' }}</code>
             </flux:text>
             @forelse ($incoming as $f)
                 <div class="flex items-center justify-between gap-2 text-sm" wire:key="in-{{ $f['name'] }}">

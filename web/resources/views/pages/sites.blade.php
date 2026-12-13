@@ -158,7 +158,7 @@ new #[Title('My sites')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
-    <flux:heading size="xl">{{ __('My sites') }}</flux:heading>
+    <x-page-header icon="globe-alt" :title="__('My sites')" />
     @forelse ($sites as $site)
         <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="site">
             <div class="flex items-center justify-between">

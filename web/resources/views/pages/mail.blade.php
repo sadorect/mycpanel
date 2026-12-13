@@ -474,7 +474,7 @@ new #[Title('Mail')] class extends Component {
 @endphp
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
-    <flux:heading size="xl">{{ __('Mail') }}</flux:heading>
+    <x-page-header icon="envelope" :title="__('Mail')" />
     @if (! $domainList)
         <flux:text>{{ __('You have no sites yet.') }}</flux:text>
     @else

@@ -302,7 +302,7 @@ new #[Title('Apps')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
-    <flux:heading size="xl">{{ __('Apps') }}</flux:heading>
+    <x-page-header icon="cpu-chip" :title="__('Apps')" />
     @if (! $siteList)
         <flux:text>{{ __('You have no sites yet.') }}</flux:text>
     @else

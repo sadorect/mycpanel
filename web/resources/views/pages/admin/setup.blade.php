@@ -45,7 +45,7 @@ new #[Title('Setup')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" wire:poll.60s>
     <div class="flex items-center justify-between">
-        <flux:heading size="xl">{{ __('Setup') }}</flux:heading>
+        <x-page-header icon="clipboard-document-check" :title="__('Setup')" />
         <flux:button size="sm" icon="arrow-path" wire:click="$refresh">{{ __('Check again') }}</flux:button>
     </div>
     <flux:text>

@@ -143,7 +143,7 @@ new #[Title('Database')] class extends Component {
 <div class="flex h-full w-full flex-1 flex-col gap-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-            <flux:heading size="xl" class="font-mono">{{ $database->name }}</flux:heading>
+            <x-page-header icon="circle-stack" :title="$database->name" heading-class="font-mono" />
             <flux:text>{{ $database->engineLabel() }} · {{ __('Runs with the database\'s own rights, like your site.') }}</flux:text>
         </div>
         <flux:button size="sm" icon="key" :href="route('databases.access', $database)" wire:navigate>{{ __('Logins & remote access') }}</flux:button>

@@ -156,7 +156,7 @@ new #[Title('Cron jobs')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
-    <flux:heading size="xl">{{ __('Cron jobs') }}</flux:heading>
+    <x-page-header icon="clock" :title="__('Cron jobs')" />
     @if (! $accountList)
         <flux:text>{{ __('You have no sites yet.') }}</flux:text>
     @else

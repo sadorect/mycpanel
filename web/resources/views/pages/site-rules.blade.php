@@ -189,7 +189,7 @@ new #[Title('Redirects & access')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
-        <flux:heading size="xl">{{ __('Redirects & access') }}</flux:heading>
+        <x-page-header icon="arrows-right-left" :title="__('Redirects & access')" />
         @if (count($this->sites()) > 0)
             <div class="w-64">
                 <flux:select wire:model.live="site" :label="__('Site')">

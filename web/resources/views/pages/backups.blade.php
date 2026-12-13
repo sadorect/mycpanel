@@ -285,7 +285,7 @@ new #[Title('Backups')] class extends Component {
         };
     @endphp
     <div class="flex flex-wrap items-end gap-3">
-        <flux:heading size="xl" class="me-auto">{{ __('Backups') }}</flux:heading>
+        <x-page-header icon="archive-box" :title="__('Backups')" class="me-auto" />
         @if ($siteList->isNotEmpty())
             <flux:select wire:model.live="site" :label="__('Site')" class="max-w-64">
                 @foreach ($siteList as $s)

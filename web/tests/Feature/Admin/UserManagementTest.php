@@ -26,12 +26,12 @@ class UserManagementTest extends TestCase
         User::factory()->create(['name' => 'Zed Example', 'username' => 'zed']);
 
         $this->actingAs(User::factory()->admin()->create())
-            ->get(route('admin.users'))->assertOk()->assertSee('Zed Example')->assertSee('Administration');
+            ->get(route('admin.users'))->assertOk()->assertSee('Zed Example')->assertSee(route('admin.users'));
     }
 
     public function test_regular_users_do_not_see_the_admin_nav_link(): void
     {
-        $this->actingAs(User::factory()->create())->get(route('dashboard'))->assertOk()->assertDontSee('Administration');
+        $this->actingAs(User::factory()->create())->get(route('dashboard'))->assertOk()->assertDontSee(route('admin.users'));
     }
 
     public function test_search_and_filters(): void

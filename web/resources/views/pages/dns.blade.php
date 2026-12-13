@@ -260,7 +260,7 @@ new #[Title('DNS')] class extends Component {
 @endphp
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
-    <flux:heading size="xl">{{ __('DNS') }}</flux:heading>
+    <x-page-header icon="globe-europe-africa" :title="__('DNS')" />
     @if (! $domainList)
         <flux:text>{{ __('You have no sites yet.') }}</flux:text>
     @else

@@ -113,7 +113,7 @@ new #[Title('Updates')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-6" @if ($this->running() || $loadError) wire:poll.5s="refreshStatus" @endif>
-    <flux:heading size="xl">{{ __('Updates') }}</flux:heading>
+    <x-page-header icon="arrow-up-circle" :title="__('Updates')" />
 
     @if (! $available)
         <flux:callout icon="information-circle">{{ __('Updates are not enabled on this agent (--updates). Update by running install.sh again.') }}</flux:callout>

@@ -240,6 +240,7 @@ new #[Title('Databases')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-6" @if ($busy) wire:poll.3s @endif>
+    <x-page-header icon="circle-stack" :title="__('Databases')" />
     <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
         <flux:heading size="lg" class="mb-3">{{ __('Add a database') }}</flux:heading>
         @if (! $engineList)

@@ -147,7 +147,7 @@ new #[Title('Resource limits')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" wire:poll.15s>
-    <flux:heading size="xl">{{ __('Resource limits') }}</flux:heading>
+    <x-page-header icon="scale" :title="__('Resource limits')" />
     <flux:text>
         {{ __("Each account's PHP, cron jobs and SSH/SFTP sessions share its CPU, memory and process limits; disk is a quota on the home directory. 0 means no limit. Accounts follow the defaults unless given their own limits.") }}
     </flux:text>

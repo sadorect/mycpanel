@@ -210,6 +210,7 @@ new #[Title('Monitoring')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" @if ($live) wire:poll.10s="heartbeat" @else wire:poll.3s.visible="refresh" @endif>
+    <x-page-header icon="chart-bar" :title="__('Monitoring')" />
     @if ($error)
         <flux:callout variant="danger" icon="exclamation-triangle" :heading="$error" />
     @endif

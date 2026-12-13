@@ -145,7 +145,7 @@ new #[Title('Logs & statistics')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-6">
     <div class="flex flex-wrap items-end justify-between gap-3">
-        <flux:heading size="xl">{{ __('Logs & statistics') }}</flux:heading>
+        <x-page-header icon="chart-bar" :title="__('Logs & statistics')" />
         @if (count($this->sites()) > 0)
             <div class="flex flex-wrap items-end gap-3">
                 <div class="w-64">

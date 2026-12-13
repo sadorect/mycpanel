@@ -154,6 +154,7 @@ new #[Title('Users')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
+    <x-page-header icon="users" :title="__('Users')" />
     <div class="flex flex-wrap items-end gap-3">
         <flux:input wire:model.live.debounce.300ms="search" :label="__('Search')" icon="magnifying-glass" :placeholder="__('Name, username or email')" class="max-w-sm" />
         <flux:select wire:model.live="role" :label="__('Role')" class="max-w-40">

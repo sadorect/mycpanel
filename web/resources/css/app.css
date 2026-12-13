@@ -23,16 +23,17 @@
     --color-zinc-900: #171717;
     --color-zinc-950: #0a0a0a;
 
-    --color-accent: var(--color-neutral-800);
-    --color-accent-content: var(--color-neutral-800);
+    /* mycpanel's colour: indigo, with violet and cyan beside it in gradients */
+    --color-accent: var(--color-indigo-600);
+    --color-accent-content: var(--color-indigo-600);
     --color-accent-foreground: var(--color-white);
 }
 
 @layer theme {
     .dark {
-        --color-accent: var(--color-white);
-        --color-accent-content: var(--color-white);
-        --color-accent-foreground: var(--color-neutral-800);
+        --color-accent: var(--color-indigo-500);
+        --color-accent-content: var(--color-indigo-300);
+        --color-accent-foreground: var(--color-white);
     }
 }
 
@@ -87,4 +88,80 @@ select:focus[data-flux-control] {
     td { @apply border-b border-zinc-100 px-3 py-1.5 align-top dark:border-zinc-800; }
     blockquote { @apply border-s-4 border-amber-400 bg-amber-50 px-4 py-2 dark:bg-amber-950/30; }
     blockquote p { @apply mb-0; }
+}
+
+/* ---- look and feel ------------------------------------------------------ */
+
+/* the brand gradient: the logo tile, hero banners, highlights */
+.brand-gradient {
+    @apply bg-linear-to-br from-indigo-500 via-violet-500 to-fuchsia-500;
+}
+.brand-text {
+    @apply bg-linear-to-r from-indigo-500 via-violet-500 to-fuchsia-500 bg-clip-text text-transparent dark:from-indigo-300 dark:via-violet-300 dark:to-fuchsia-300;
+}
+
+/* the app's background: a faint glow of the brand colour at the top */
+.app-canvas {
+    background-image: radial-gradient(60rem 30rem at 85% -10%, rgb(99 102 241 / 0.08), transparent 70%),
+        radial-gradient(40rem 25rem at 0% 0%, rgb(217 70 239 / 0.05), transparent 70%);
+}
+.dark .app-canvas {
+    background-image: radial-gradient(60rem 30rem at 85% -10%, rgb(99 102 241 / 0.16), transparent 70%),
+        radial-gradient(40rem 25rem at 0% 0%, rgb(217 70 239 / 0.08), transparent 70%);
+}
+
+/* cards: softer corners, a light shadow, a hint of lift on hover */
+[data-flux-card] {
+    @apply rounded-2xl shadow-sm shadow-zinc-900/5 transition-shadow dark:shadow-black/20;
+}
+[data-flux-card]:hover {
+    @apply shadow-md shadow-zinc-900/5 dark:shadow-black/30;
+}
+
+/* the sidebar: the current page stands out in the brand colour */
+[data-flux-sidebar-item][data-current] {
+    @apply bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200;
+}
+[data-flux-sidebar-item][data-current] [data-flux-icon] {
+    @apply text-indigo-600 dark:text-indigo-300;
+}
+
+/* a tile for stats and quick actions */
+.tile {
+    @apply relative overflow-hidden rounded-2xl border border-zinc-200 bg-white/80 p-4 shadow-sm shadow-zinc-900/5 backdrop-blur dark:border-zinc-700/70 dark:bg-zinc-900/60;
+}
+a.tile {
+    @apply transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:hover:border-indigo-500/50;
+}
+.tile-icon {
+    @apply flex size-10 items-center justify-center rounded-xl text-white shadow-sm;
+}
+
+/* a gentle entrance for page content */
+@keyframes rise {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+}
+.rise { animation: rise 0.35s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+    .rise { animation: none; }
+    a.tile { @apply transition-none hover:translate-y-0; }
+}
+
+/* phones: plain tables scroll sideways instead of widening the page (Flux's
+   tables already do), and long words or paths wrap */
+@media (width < 40rem) {
+    [data-flux-main] table:not(ui-table-scroll-area table) {
+        @apply block max-w-full overflow-x-auto;
+    }
+    [data-flux-main] {
+        overflow-wrap: break-word;
+    }
+    /* grid items may shrink to the screen; paths and code wrap anywhere */
+    [data-flux-main] .grid > * {
+        min-width: 0;
+    }
+    [data-flux-main] code {
+        overflow-wrap: anywhere;
+    }
 }

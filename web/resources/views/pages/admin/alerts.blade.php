@@ -151,7 +151,7 @@ new #[Title('Alerts')] class extends Component {
 
 <div class="flex h-full w-full max-w-5xl flex-1 flex-col gap-6" wire:poll.60s>
     <div class="flex items-center justify-between">
-        <flux:heading size="xl">{{ __('Alerts') }}</flux:heading>
+        <x-page-header icon="bell-alert" :title="__('Alerts')" />
         <flux:button icon="arrow-path" wire:click="checkNow" wire:loading.attr="disabled">{{ __('Check now') }}</flux:button>
     </div>
     <flux:text>{{ __('The panel checks every five minutes that the agent answers, that filesystems are not filling up, that enabled services are running and that accounts are below their disk limit. Failed certificate renewals and backups are reported as they happen. Admins are e-mailed, and site owners for their own sites and account.') }}</flux:text>
@@ -163,8 +163,8 @@ new #[Title('Alerts')] class extends Component {
     <flux:card class="space-y-3">
         <flux:heading size="lg">{{ __('Open') }}</flux:heading>
         @forelse ($open as $a)
-            <div class="flex items-start gap-3 border-b border-zinc-200 pb-3 last:border-0 dark:border-zinc-700" wire:key="open-{{ $a->id }}" data-test="open-alert">
-                <flux:badge size="sm" :color="$a->severity === 'critical' ? 'red' : 'amber'">{{ $a->severity === 'critical' ? __('Critical') : __('Warning') }}</flux:badge>
+            <div class="flex flex-col gap-2 border-b border-zinc-200 pb-3 last:border-0 sm:flex-row sm:items-start sm:gap-3 dark:border-zinc-700" wire:key="open-{{ $a->id }}" data-test="open-alert">
+                <flux:badge size="sm" class="self-start" :color="$a->severity === 'critical' ? 'red' : 'amber'">{{ $a->severity === 'critical' ? __('Critical') : __('Warning') }}</flux:badge>
                 <div class="min-w-0 flex-1">
                     <div class="font-medium">{{ $a->title }}</div>
                     <flux:text size="sm">{{ $a->message }}</flux:text>
@@ -174,7 +174,7 @@ new #[Title('Alerts')] class extends Component {
                     </flux:text>
                 </div>
                 @if ($this->aiEnabled())
-                    <flux:button size="sm" icon="sparkles" wire:click="explainError('alert', '{{ $a->id }}')" data-test="explain-alert">{{ __('Explain') }}</flux:button>
+                    <flux:button size="sm" icon="sparkles" class="self-start" wire:click="explainError('alert', '{{ $a->id }}')" data-test="explain-alert">{{ __('Explain') }}</flux:button>
                 @endif
             </div>
         @empty

@@ -59,6 +59,7 @@ new #[Title('Audit log')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
+    <x-page-header icon="shield-check" :title="__('Audit log')" />
     <div class="flex flex-wrap items-end gap-3">
         <flux:input wire:model.live.debounce.300ms="search" :label="__('Search')" icon="magnifying-glass" :placeholder="__('Email, IP or detail')" class="max-w-sm" />
         <flux:select wire:model.live="category" :label="__('Category')" class="max-w-40">

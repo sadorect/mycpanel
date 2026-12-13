@@ -348,7 +348,7 @@ new #[Title('Staging')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-6" @if ($staging?->busy()) wire:poll.3s @endif>
     <div>
-        <flux:heading size="xl">{{ __('Staging') }}</flux:heading>
+        <x-page-header icon="document-duplicate" :title="__('Staging')" />
         <flux:text>{{ __('Copy a site to a password-protected staging site, try changes there, then push them back to the live site.') }}</flux:text>
     </div>
 

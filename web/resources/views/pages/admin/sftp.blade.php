@@ -75,7 +75,7 @@ new #[Title('SFTP access')] class extends Component {
 ?>
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
-    <flux:heading size="xl">{{ __('SFTP access') }}</flux:heading>
+    <x-page-header icon="folder-arrow-down" :title="__('SFTP access')" />
     <flux:text>
         {{ __('Site owners upload files over SFTP, jailed to their home directory (no shell). Owners add their SSH keys or set a password on "My sites".') }}
         @unless ($passwordsAllowed)

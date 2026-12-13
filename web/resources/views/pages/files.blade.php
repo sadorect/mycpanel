@@ -365,7 +365,7 @@ new #[Title('Files')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-4" @if ($pending) wire:poll.2s="checkPending" @endif>
     <div class="flex flex-wrap items-center justify-between gap-2">
-        <flux:heading size="xl">{{ __('Files') }}</flux:heading>
+        <x-page-header icon="folder-open" :title="__('Files')" />
         @if (count($accounts) > 1)
             <flux:select wire:model.live="account" class="max-w-xs" data-test="account">
                 @foreach ($accounts as $a)

@@ -116,7 +116,7 @@ new #[Title('AI assistance')] class extends Component {
 
 <div class="flex flex-col gap-6">
     <div class="flex items-center gap-2">
-        <flux:heading size="xl">{{ __('AI assistance') }}</flux:heading>
+        <x-page-header icon="sparkles" :title="__('AI assistance')" />
         <flux:badge size="sm" :color="$active ? 'green' : 'zinc'">{{ $active ? __('on') : __('off') }}</flux:badge>
     </div>
     <flux:text>{{ __('"Explain this error" adds a button to site error logs, failed deploys and alerts. It sends the error lines and a few facts about the site (domain, PHP version, WordPress or Git deploys) to the AI provider below, and shows a likely cause and fix. Passwords, keys, tokens and .env values are removed from the text first, and the user can see exactly what was sent. It only reads: it never changes anything.') }}</flux:text>

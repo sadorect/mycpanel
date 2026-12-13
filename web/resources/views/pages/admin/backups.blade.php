@@ -189,7 +189,7 @@ new #[Title('Backup settings')] class extends Component {
 }; ?>
 
 <div class="flex flex-col gap-6" @if ($runs->contains(fn ($r) => $r->isActive())) wire:poll.5s @endif>
-    <flux:heading size="xl">{{ __('Backup settings') }}</flux:heading>
+    <x-page-header icon="archive-box-arrow-down" :title="__('Backup settings')" />
 
     <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700">
         <div class="mb-3 flex items-center gap-2">

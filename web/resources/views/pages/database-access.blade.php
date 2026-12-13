@@ -224,7 +224,7 @@ new #[Title('Database access')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
     <div>
-        <flux:heading size="xl">{{ __('Access to :db', ['db' => $database->name]) }}</flux:heading>
+        <x-page-header icon="circle-stack" :title="__('Access to :db', ['db' => $database->name])" />
         <flux:text>{{ $database->engineLabel() }} · {{ __('port :p', ['p' => $c['port']]) }}</flux:text>
     </div>
 

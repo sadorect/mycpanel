@@ -238,7 +238,7 @@ new #[Title('Firewall')] class extends Component {
 ?>
 
 <div class="flex h-full w-full max-w-5xl flex-1 flex-col gap-6">
-    <flux:heading size="xl">{{ __('Firewall') }}</flux:heading>
+    <x-page-header icon="shield-exclamation" :title="__('Firewall')" />
 
     @if (! $available)
         <flux:callout variant="warning" icon="exclamation-triangle">{{ __('Firewall management is not enabled on the agent (start it with --firewall; it needs nftables).') }}</flux:callout>
