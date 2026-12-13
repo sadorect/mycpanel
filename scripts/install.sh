@@ -67,7 +67,8 @@ Options:
   --version V            release to install (default: $DEFAULT_VERSION)
   --from-dir DIR         install the release files in DIR instead of downloading
   --pubkey FILE          the release signing key, when this script has none
-  --acme-directory URL   another ACME CA (testing: Let's Encrypt staging)
+  --acme-directory URL   another ACME CA (testing: Let's Encrypt staging); kept on reruns
+                         until --acme-directory letsencrypt
   --yes                  do not ask before changing the system
   --update               upgrade an installed server without questions (what the
                          panel's "Update now" runs); a failed upgrade is rolled back
@@ -194,6 +195,8 @@ if [[ -f "$CONF" ]]; then
     UPDATE_API=${UPDATE_API:-${SAVED_UPDATE_API:-}}
     [[ $PANEL_PORT == 8443 && -n "${SAVED_PANEL_PORT:-}" ]] && PANEL_PORT=$SAVED_PANEL_PORT
 fi
+# back to Let's Encrypt itself after a test against its staging directory
+[[ $ACME_DIRECTORY == letsencrypt ]] && ACME_DIRECTORY=""
 if [[ -n "$UPDATE" && -z "$INSTALLED" ]]; then die "--update: mycpanel is not installed here ($CONF)"; fi
 report running "checking the server"
 

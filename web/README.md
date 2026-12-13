@@ -1,7 +1,7 @@
 # web/ — mycpanel Laravel control plane
 
 Laravel 13 + Livewire 4 + Flux, from the official Livewire starter kit (Fortify auth).
-Requires PHP 8.3+ (this machine: use `php8.5`, the only build with SQLite/MySQL drivers).
+Requires PHP 8.4+ (this machine: use `php8.5`, the only build with SQLite/MySQL drivers).
 
 Host changes go through `App\Services\Agent\AgentClient`, which talks to the Go
 agent (`../agent`) over a Unix socket. Laravel never shells out.
@@ -115,6 +115,15 @@ Admins turn SFTP on per hosting account in **SFTP access** (the agent must run w
 ## Databases
 
 `/admin/databases`: pick a server (only configured and reachable ones are offered), a hosting account (the system user of an active site) and a name; the database and its login are both called `<account>_<name>`. **Preview**, then **Create**: the generated password is shown once and stored nowhere, not even in Laravel. **Reset password** (admins, and owners on `/sites` for their own databases) asks for the account password if it was not confirmed recently. **Delete** asks for the name to be typed; a `DeleteDatabase` job (needs the queue worker) dumps the database on the server first, then drops it.
+
+## Git deploy, staging, restore tests, Telegram, API and AI
+
+These later features are described for users in the panel's own help
+(`resources/docs/`, served at `/docs`): Git deploys (`deploy.md`), staging
+copies (`staging.md`), restore tests (`backups.md`), Telegram alerts and the
+outside heartbeat, and Explain this error (`admin-server.md`, `logs.md`), the
+REST API and `mycpanel-mcp` (`api.md`). docs/ARCHITECTURE.md has how each one
+works.
 
 ## Audit log
 

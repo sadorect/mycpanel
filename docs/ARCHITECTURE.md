@@ -1,6 +1,11 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: Go agent v0.21.0: app processes (Laravel queue workers, Horizon, Reverb, Octane, and Go/Rust/Node apps as systemd services behind their sites); before that the firewall and fail2ban (0.20.0) and DNS-01 for domains whose DNS is elsewhere (0.19.0).
+Status: roadmap steps 0–32 are built (see Roadmap). Releases are numbered
+from v0.1.0, which predates steps 27–32. Tested by unit and feature tests,
+against real services on a development machine and by installing releases
+into Debian 13 and Ubuntu 26.04 containers; not yet on a real,
+internet-facing server: [FIRST-INSTALL.md](FIRST-INSTALL.md) is the
+checklist for that.
 The original Node/React prototype was retired after its auth and file
 manager were ported (removed in step 22; it is in git history, and
 `docs/PROJECT_BRIEF.md` is the original brief).
@@ -12,9 +17,8 @@ manager were ported (removed in step 22; it is in git history, and
                     unprivileged       peer-uid checked      root / narrow caps
                     UI, auth, RBAC,    closed op set         OS: users, vhosts,
                     queues, audit,     audit log             services, DBs, backups
-                    billing
                       │
-                   Postgres/MySQL + Redis
+                   SQLite (panel data, sessions, cache, queue)
 ```
 
 - **Laravel** owns the domain model (accounts, domains, databases, jobs), UI,
@@ -253,8 +257,9 @@ CA → real Apache serving the challenge → certificate installed → HTTPS
 over HTTP/2 with a verified chain, HSTS, redirect with path and query,
 challenge path still reachable, TLS 1.2 with an ECDHE-GCM cipher → the
 renewal loop replaced the certificate on its own → deletion removed it.
-Not yet exercised against Let's Encrypt itself: do a first run with
-`--acme-directory` set to Let's Encrypt staging.
+Not yet exercised against Let's Encrypt itself: see
+[FIRST-INSTALL.md](FIRST-INSTALL.md) (staging with `--acme-directory`, back
+with `--acme-directory letsencrypt`).
 
 ### Certificates beyond HTTP-01 (step 14)
 
@@ -1740,7 +1745,7 @@ Tested:
 | 0 (done) | — | skeleton, sysinfo, service status, audit, tests |
 | 1 (done) | `web/` scaffolded, `AgentClient`, dashboard showing `system/info` | — |
 | 2 (done) | auth/RBAC ported from Node, plus an append-only audit log of auth, security and account events; see `web/README.md` | — |
-| 3 (done, polling) | monitoring page (`wire:poll` every 3 s), log viewer with filters, auto-refresh and download | metrics, process list, service list, log tail (read-only). **Deferred:** WebSocket/SSE push (Reverb) and start/stop/restart, which need per-unit action policy (never allow stopping `ssh` or the agent) and dry-run |
+| 3 (done, polling) | monitoring page (`wire:poll` every 3 s), log viewer with filters, auto-refresh and download | metrics, process list, service list, log tail (read-only). Reverb push and start/stop/restart came in step 9 |
 | 4 (done) | domains page: preview (dry run) then create, live status, retry/discard, delete with typed confirmation and optional account removal; "My sites" for owners; queued jobs; audit entries | per-site system users, nginx and Apache vhosts, config test before reload, rollback, ownership records, sandbox mode |
 | 4b (done) | PHP version (default newest) and web directory on create; Settings dialog to switch PHP version / turn PHP on or off with its own preview; `UpdateDomain` job | per-owner PHP-FPM pools, update operation, gzip/caching/dotfile rules, log rotation, backup pruning. See "What a site gets" |
 | 5 (done) | databases page: preview then create, password shown once, reset (with password confirmation), delete with typed confirmation (queued dump + drop), sizes; "My sites" lists own databases with connection details and self-service password reset | MySQL/MariaDB and PostgreSQL engines, scoped grants, connection caps, SCRAM verifiers, dump before drop, ownership records, account-deletion guard. **One login per database**: extra logins or read-only users per database are part of step 8 |

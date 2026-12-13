@@ -37,8 +37,31 @@ agent's API, how each feature works and was tested, and the roadmap.
 - App processes: Laravel queue workers, Horizon, Reverb and Octane, and
   apps in Go, Rust, Node… run as services and served from a path of the
   site (WebSockets included).
-- Monitoring, service control, logs, alerts by mail or webhook, and an
-  audit log.
+- Git deploys with build commands and releases, staging copies of a site
+  pushed back after a preview, one-click WordPress, redirects, protected
+  folders, error pages, per-site logs and statistics.
+- Monitoring, service control, logs, alerts by mail, webhook or Telegram, an
+  outside heartbeat, weekly restore tests of backups, and an audit log.
+- A REST API with tokens, and `mycpanel-mcp`, an MCP server that lets AI
+  assistants use it.
+- Optional "Explain this error" on logs, failed deploys and alerts, with an
+  Anthropic API key or a claude-web Jobs API key.
+- Self-update from signed releases, with automatic rollback.
+
+## Status
+
+Every roadmap step in docs/ARCHITECTURE.md is built and tested: by unit and
+feature tests, against real services on a development machine, and by
+installing a release into Debian and Ubuntu containers. **It has not yet run
+on a real, internet-facing server**: Let's Encrypt itself, mail between
+servers, DNS delegation and self-update over the network are untested there.
+[docs/FIRST-INSTALL.md](docs/FIRST-INSTALL.md) is the checklist for that first
+real install. Until it has been done, use a test server, not one that hosts
+sites people rely on.
+
+The only published release, v0.1.0, predates Git deploys, staging, Telegram
+alerts, restore tests, the MCP server and Explain this error (steps 27–32).
+A newer release is needed to install those.
 
 ## Development
 
@@ -67,7 +90,7 @@ bash install.sh --hostname panel.example.com --admin-email you@example.com
 
 It checks the server, shows what it will install and asks once, then
 installs the packages for the chosen features (`--features`, default
-`sftp,cron,files,limits,backups,imports,apps,firewall,databases=mysql`; add
+`sftp,cron,files,limits,backups,imports,apps,deploy,firewall,databases=mysql`; add
 `mail`, `dns`, `databases=mysql+postgresql`), the agent and the panel from a
 signed release, and turns on the firewall and automatic security updates.
 The panel is at `https://HOSTNAME:8443/` (443 stays free for hosted sites)
@@ -80,7 +103,9 @@ Updates: the panel's **Updates** page shows new releases (checked daily),
 installs one with "Update now" or automatically if you turn that on, and goes
 back to the previous version by itself if the new one does not work. Running
 `install.sh` again also upgrades to the newest release with the same
-settings (`--add-feature mail` adds features); `--uninstall` removes the panel
+settings (`--add-feature mail` adds features; `--acme-directory URL` tests
+against Let's Encrypt staging until `--acme-directory letsencrypt`);
+`--uninstall` removes the panel
 and the agent but keeps sites, databases, mail and `/home`.
 
 Releases: `scripts/release-key.sh` creates the signing key once; pushing a
