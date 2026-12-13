@@ -30,6 +30,9 @@ if [[ -z "${ALLOW_DIRTY:-}" ]] && [[ -n "$(git -C "$ROOT" status --porcelain -- 
     echo "uncommitted changes in agent/, web/ or scripts/ (ALLOW_DIRTY=1 builds them anyway)" >&2
     exit 1
 fi
+# the installer extracts as root and runs the panel as www-data: whatever the
+# caller's umask, the files must be readable by others
+umask 022
 rm -rf "$OUT"
 mkdir -p "$OUT"
 work=$(mktemp -d)
@@ -69,7 +72,11 @@ fi
     cp "$ROOT/web/.env.example" .env.example
     echo "$VERSION" > VERSION
 )
-tar -czf "$OUT/mycpanel-web-$VERSION.tar.gz" -C "$work" web
+tar -czf "$OUT/mycpanel-web-$VERSION.tar.gz" --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w -C "$work" web
+if tar -tvzf "$OUT/mycpanel-web-$VERSION.tar.gz" | grep -qv '^[-dl]r..r..r'; then
+    echo "the panel archive has files others cannot read" >&2
+    exit 1
+fi
 
 echo "== installer"
 if [[ -f "$PUBKEY" ]]; then

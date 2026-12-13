@@ -59,9 +59,11 @@ servers, DNS delegation and self-update over the network are untested there.
 real install. Until it has been done, use a test server, not one that hosts
 sites people rely on.
 
-v0.2.0 is the first release with every roadmap step (v0.1.0 predates
-steps 27–32: Git deploys, staging, Telegram alerts, restore tests, the MCP
-server and Explain this error).
+v0.2.1 is the first release to install with every roadmap step. v0.1.0
+predates steps 27–32 (Git deploys, staging, Telegram alerts, restore tests,
+the MCP server and Explain this error), and both v0.1.0 and v0.2.0 were
+built with a panel archive only root could read, so their install stops at
+`artisan`.
 
 ## Development
 
@@ -88,8 +90,10 @@ curl -fsSLO https://github.com/sadorect/mycpanel/releases/latest/download/instal
 bash install.sh --hostname panel.example.com --admin-email you@example.com
 ```
 
-It checks the server, shows what it will install and asks once, then
-installs the packages for the chosen features (`--features`, default
+It checks the server, asks which database servers sites get (MariaDB,
+PostgreSQL, both or none; SQLite needs no server) and whether to host mail and
+DNS, shows what it will install and asks once, then installs the packages for
+the chosen features (or give them with `--features`, default
 `sftp,cron,files,limits,backups,imports,apps,deploy,firewall,databases=mysql`; add
 `mail`, `dns`, `databases=mysql+postgresql`), the agent and the panel from a
 signed release, and turns on the firewall and automatic security updates.

@@ -34,8 +34,8 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           test -f scripts/release-pubkey.pem || { echo "scripts/release-pubkey.pem is missing"; exit 1; }
-          umask 077
-          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          # private key file only: the release itself must be built with a normal umask
+          (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem")
           # the secret must be the whole PEM file from scripts/release-key.sh
           if ! openssl pkey -in "$RUNNER_TEMP/key.pem" -noout 2>/dev/null; then
             echo "::error::RELEASE_SIGNING_KEY is not a PEM private key (empty, or not the whole file). Set it with: gh secret set RELEASE_SIGNING_KEY < release-key.pem"

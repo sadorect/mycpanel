@@ -45,22 +45,23 @@ Never exercised yet (this run is for these):
 
 ## 0. Before the server: a release with everything in it
 
-**v0.2.0** is the first release with every roadmap step (v0.1.0 was built
-before steps 27–32: no Git deploys, staging copies, Telegram alerts, restore
-tests, MCP server or Explain this error). `install.sh` takes the latest
-release. Making a release:
+**v0.2.1** is the first release to install with every roadmap step. v0.1.0
+was built before steps 27–32, and v0.1.0 and v0.2.0 have a panel archive
+only root can read (the install stops with "Could not open input file
+.../web/artisan"). `install.sh` takes the latest release. Making a
+release:
 
 1. Set the version in `agent/internal/server/server.go` (`const Version`).
    The tag must match it.
-2. Commit, then push the tag, for example `v0.2.0`. The Release workflow
+2. Commit, then push the tag, for example `v0.2.1`. The Release workflow
    tests, builds, signs and publishes it. The `mycpanel-mcp` binaries are
    included.
 3. Check that the release on GitHub has `install.sh`, both
-   `mycpanel-agent-linux-*`, `mycpanel-web-0.2.0.tar.gz`, the
+   `mycpanel-agent-linux-*`, `mycpanel-web-VERSION.tar.gz`, the
    `mycpanel-mcp-*` binaries, `SHA256SUMS` and `SHA256SUMS.sig`.
 
 Later, to test self-update (step 9), you need one more release after this
-one, for example `v0.2.1`.
+one, for example `v0.2.2`.
 
 ## 1. Prepare the server
 
@@ -108,7 +109,9 @@ Staging certificates are not trusted by browsers. Once things work, rerun
 again on **Setup** and each site's on its HTTPS dialog.
 
 - [ ] The installer lists what it will install, asks once, and finishes
-      without errors. Its log is `/var/log/mycpanel/install.log`.
+      without errors. Its log is `/var/log/mycpanel/install.log`. If it
+      stops half-way, fix the cause and run the same command again: it
+      carries on over its own half-finished install.
 - [ ] It prints a one-time link for the first administrator. Open it and set
       the password.
 - [ ] `https://panel.example.com:8443/` has a Let's Encrypt certificate (the

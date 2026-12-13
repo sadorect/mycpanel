@@ -60,6 +60,7 @@ Options:
   --acme-email EMAIL     contact for Let's Encrypt (default: the admin's)
   --webserver nginx|apache          default nginx
   --features LIST        default $DEFAULT_FEATURES
+                         (asked as questions when left out on a terminal)
                          (all: sftp cron files limits backups imports apps deploy firewall
                           databases=mysql|postgresql|mysql+postgresql mail dns)
   --add-feature LIST     on an installed server: turn these on as well
@@ -102,12 +103,71 @@ done
 
 # ---- output --------------------------------------------------------------
 
-if [[ -t 1 ]]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else B="" G="" Y="" R="" N=""; fi
+# On a terminal: colours, a spinner with the time taken, numbered steps.
+# Otherwise (a log, or the panel's "Update now"): the same lines, plain.
+TTY=""
+if [[ -t 1 ]]; then
+    TTY=1 B=$'\e[1m' D=$'\e[2m' C=$'\e[36m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'
+else
+    B="" D="" C="" G="" Y="" R="" N=""
+fi
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *UTF-8*|*utf-8*|*UTF8*|*utf8*) TICK="✓" CROSS="✗" BANG="!" FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) ;;
+    *) TICK="ok" CROSS="x" BANG="!" FRAMES=('|' '/' '-' "\\") ;;
+esac
 WARNINGS=()
-step() { echo; echo "${B}== $*${N}"; log "== $*"; }
+STEP_N=0 STEP_TOTAL=0
+step() { # numbered once STEP_TOTAL is known (after the plan)
+    local n=""
+    if [[ $STEP_TOTAL -gt 0 ]]; then STEP_N=$((STEP_N + 1)); n="[$STEP_N/$STEP_TOTAL] "; fi
+    echo; echo "${B}${C}${n}${N}${B}$*${N}"; log "== $n$*"
+}
 say() { echo "   $*"; log "$*"; }
-ok() { echo "   ${G}ok${N}  $*"; log "ok $*"; }
-warn() { echo "   ${Y}warn${N} $*"; log "WARN $*"; WARNINGS+=("$*"); }
+ok() { echo "   ${G}${TICK}${N} $*"; log "ok $*"; }
+warn() { echo "   ${Y}${BANG}${N} $*"; log "WARN $*"; WARNINGS+=("$*"); }
+duration() { local t=$1; if [[ $t -ge 60 ]]; then echo "$((t / 60))m$((t % 60))s"; else echo "${t}s"; fi; }
+# spin LABEL COMMAND...: runs COMMAND (a program or a function of this script)
+# with a spinner on a terminal; its output is in SPIN_OUT, its time in
+# SPIN_TIME, and its exit status is returned
+SPIN_OUT="" SPIN_TIME=0
+spin() {
+    local label=$1
+    shift
+    local out rc=0 start=$SECONDS i=0 pid
+    out=$(mktemp)
+    log "\$ $*"
+    if [[ -n "$TTY" ]]; then
+        "$@" > "$out" 2>&1 &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '\r\e[K   %s %s %s' "${C}${FRAMES[i % ${#FRAMES[@]}]}${N}" "$label" "${D}$(duration $((SECONDS - start)))${N}"
+            i=$((i + 1))
+            sleep 0.1
+        done
+        wait "$pid" || rc=$?
+        printf '\r\e[K'
+    else
+        "$@" > "$out" 2>&1 || rc=$?
+    fi
+    SPIN_OUT=$(cat "$out")
+    rm -f "$out"
+    if [[ -n "$SPIN_OUT" ]]; then echo "$SPIN_OUT" >> "$LOG" 2>/dev/null || true; fi
+    SPIN_TIME=$((SECONDS - start))
+    return $rc
+}
+# task LABEL COMMAND...: spin, then a tick with the time taken, or the
+# command's last output lines and stop
+task() {
+    local label=$1
+    if spin "$@"; then
+        echo "   ${G}${TICK}${N} $label ${D}$(duration "$SPIN_TIME")${N}"
+        log "ok $label"
+    else
+        echo "   ${R}${CROSS}${N} $label" >&2
+        if [[ -n "$SPIN_OUT" ]]; then echo "$SPIN_OUT" | tail -20 | sed 's/^/     /' >&2; fi
+        die "failed: $label"
+    fi
+}
 LAST_ERROR=""
 die() { LAST_ERROR="$*"; echo "${R}error:${N} $*" >&2; log "ERROR $*"; exit 1; }
 log() { if [[ -d $(dirname "$LOG") ]]; then echo "$(date -Is) $*" >> "$LOG"; fi; }
@@ -137,11 +197,33 @@ agent() { # agent METHOD PATH [JSON]
     fi
 }
 has_feature() { [[ ",$FEATURES," == *",$1,"* || ",$FEATURES," == *",$1="* ]]; }
-db_engines() {
-    local f
-    for f in ${FEATURES//,/ }; do
-        if [[ $f == databases=* ]]; then echo "${f#databases=}" | tr '+' ','; fi
+# the questions behind --features, for an interactive first install
+choose_features() {
+    local f="sftp,cron,files,limits,backups,imports,apps,deploy,firewall" db yn
+    while :; do
+        db=$(ask "Database servers for sites: mysql (MariaDB), postgresql, both or none (SQLite needs no server)" mysql)
+        case ${db,,} in
+            mysql|mariadb) f="$f,databases=mysql"; break ;;
+            postgresql|postgres|pgsql) f="$f,databases=postgresql"; break ;;
+            both) f="$f,databases=mysql+postgresql"; break ;;
+            none) break ;;
+            *) echo "   answer mysql, postgresql, both or none" >&2 ;;
+        esac
     done
+    yn=$(ask "Host e-mail: mailboxes, webmail, spam filtering (yes/no)" no)
+    [[ ${yn,,} == y* ]] && f="$f,mail"
+    yn=$(ask "Host DNS zones on this server (yes/no)" no)
+    [[ ${yn,,} == y* ]] && f="$f,dns"
+    echo "$f"
+}
+db_engines() { # one list, mysql first: databases=mysql plus --add-feature databases=postgresql is both
+    local f e out=""
+    for f in ${FEATURES//,/ }; do
+        if [[ $f == databases=* ]]; then out="$out+${f#databases=}"; fi
+    done
+    for e in mysql postgresql; do
+        if [[ "+$out+" == *"+$e+"* ]]; then echo -n "${e},"; fi
+    done | sed 's/,$//'
     return 0
 }
 
@@ -260,7 +342,10 @@ if [[ -z "$INSTALLED" ]]; then
         [[ -n "$ADMIN_EMAIL" || -t 0 ]] || die "--admin-email is needed"
     done
     [[ -n "$WEBSERVER" ]] || WEBSERVER=$(ask "Web server (nginx or apache)" nginx)
-    [[ -n "$FEATURES" ]] || FEATURES=$(ask "Features" "$DEFAULT_FEATURES")
+    if [[ -z "$FEATURES" ]]; then
+        FEATURES=$(choose_features)
+        say "Features: $FEATURES (or choose exactly with --features)"
+    fi
 fi
 [[ -n "$ADD_FEATURES" ]] && FEATURES="$FEATURES,$ADD_FEATURES"
 ACME_EMAIL=${ACME_EMAIL:-$ADMIN_EMAIL}
@@ -313,23 +398,31 @@ fi
 
 # ---- 2. plan -------------------------------------------------------------
 
-PKGS=(ca-certificates curl openssl acl cron logrotate sqlite3 unattended-upgrades
-    php-fpm php-cli php-sqlite3 php-mbstring php-xml php-curl php-intl php-zip php-bcmath php-gd)
-if [[ $WEBSERVER == nginx ]]; then PKGS+=(nginx); else PKGS+=(apache2); fi
-has_feature limits && PKGS+=(quota)
-has_feature sftp && PKGS+=(openssh-server)
-# Git deploys: fetch over SSH or HTTPS; Composer (with unzip) for PHP builds
-has_feature deploy && PKGS+=(git openssh-client composer unzip)
-has_feature firewall && PKGS+=(nftables fail2ban python3-systemd)
-has_feature dns && PKGS+=(bind9 bind9-utils)
-has_feature mail && PKGS+=(postfix dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved
-    opendkim opendkim-tools rspamd redis-server postsrsd)
+# packages by what they are for: installed (and shown) one group at a time
+PKGS=() PKG_LABELS=() PKG_LISTS=()
+pkg_group() { # pkg_group LABEL PACKAGE...
+    PKG_LABELS+=("$1")
+    shift
+    PKG_LISTS+=("$*")
+    PKGS+=("$@")
+}
+pkg_group "Base tools" ca-certificates curl openssl acl cron logrotate sqlite3 unattended-upgrades
+pkg_group "PHP and its extensions" php-fpm php-cli php-sqlite3 php-mbstring php-xml php-curl php-intl php-zip php-bcmath php-gd
+if [[ $WEBSERVER == nginx ]]; then pkg_group "Web server (nginx)" nginx; else pkg_group "Web server (Apache)" apache2; fi
 for e in $(db_engines | tr ',' ' '); do
     case $e in
-        mysql) PKGS+=(mariadb-server php-mysql) ;;
-        postgresql) PKGS+=(postgresql php-pgsql) ;;
+        mysql) pkg_group "MariaDB (MySQL) database server" mariadb-server php-mysql ;;
+        postgresql) pkg_group "PostgreSQL database server" postgresql php-pgsql ;;
     esac
 done
+has_feature mail && pkg_group "Mail (Postfix, Dovecot, rspamd, OpenDKIM)" postfix dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd \
+    dovecot-sieve dovecot-managesieved opendkim opendkim-tools rspamd redis-server postsrsd
+has_feature dns && pkg_group "DNS server (BIND)" bind9 bind9-utils
+has_feature sftp && pkg_group "SFTP (OpenSSH)" openssh-server
+# Git deploys: fetch over SSH or HTTPS; Composer (with unzip) for PHP builds
+has_feature deploy && pkg_group "Git deploys (git, Composer)" git openssh-client composer unzip
+has_feature firewall && pkg_group "Firewall (nftables, fail2ban)" nftables fail2ban python3-systemd
+has_feature limits && pkg_group "Disk quotas" quota
 
 if [[ -n "$INSTALLED" ]]; then
     step "Plan: upgrade ${PREV_VERSION:-?} -> $VERSION"
@@ -338,7 +431,14 @@ else
 fi
 say "Panel:      https://${HOSTNAME_:-SERVER-IP}:$PANEL_PORT/  (admin: $ADMIN_EMAIL)"
 say "Web server: $WEBSERVER   Features: $FEATURES"
-say "Packages:   ${PKGS[*]}"
+case $(db_engines) in
+    mysql) say "Databases:  MariaDB (MySQL) for sites; SQLite works without a server" ;;
+    postgresql) say "Databases:  PostgreSQL for sites; SQLite works without a server" ;;
+    mysql,postgresql) say "Databases:  MariaDB (MySQL) and PostgreSQL for sites; SQLite works without a server" ;;
+    *) say "Databases:  no database server (SQLite works without one; add one later with --add-feature databases=mysql)" ;;
+esac
+say "Packages:"
+for i in "${!PKG_LABELS[@]}"; do say "  - ${PKG_LABELS[$i]} ${D}(${PKG_LISTS[$i]})${N}"; done
 say "Installs:   /usr/local/bin/mycpanel-agent, $PREFIX, services mycpanel-agent, -queue, -queue-backups, -scheduler, -reverb"
 has_feature firewall && say "Firewall:   only what the features need, the panel port and SSH; everything else closed"
 say "Also:       automatic security updates (unattended-upgrades)"
@@ -346,6 +446,11 @@ if [[ -z "$ASSUME_YES" ]]; then
     [[ -t 0 ]] || die "not a terminal: pass --yes to go ahead"
     [[ $(ask "Go ahead? (yes/no)" no) == yes ]] || die "nothing was changed"
 fi
+# the steps from here on: packages, release, agent, panel, services, admin,
+# certificate, checks; a backup when upgrading, the firewall when it is on
+STEP_TOTAL=8
+[[ -n "$INSTALLED" ]] && STEP_TOTAL=$((STEP_TOTAL + 1))
+has_feature firewall && STEP_TOTAL=$((STEP_TOTAL + 1))
 
 # ---- 3. packages ---------------------------------------------------------
 
@@ -357,8 +462,11 @@ if has_feature mail; then
     echo "postfix postfix/main_mailer_type select Internet Site" | debconf-set-selections
     echo "postfix postfix/mailname string ${HOSTNAME_:-$(hostname -f)}" | debconf-set-selections
 fi
-run apt-get update -q
-run apt-get install -y -q --no-install-recommends "${PKGS[@]}"
+task "Updating the package lists" apt-get update -q
+for i in "${!PKG_LABELS[@]}"; do
+    read -ra group <<< "${PKG_LISTS[$i]}"
+    task "${PKG_LABELS[$i]}" apt-get install -y -q --no-install-recommends "${group[@]}"
+done
 PHP=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
 [[ $(php -r 'echo PHP_VERSION_ID;') -ge 80401 ]] || die "PHP $PHP is installed; the panel needs 8.4.1 or newer"
 PHP_SOCK=/run/php/php$PHP-fpm.sock
@@ -391,7 +499,7 @@ ok "packages, automatic security updates"
 
 # ---- 4. release files ----------------------------------------------------
 
-step "Getting mycpanel $VERSION"
+step "Getting mycpanel ${VERSION/#latest/(the latest release)}"
 DL=$STATE/releases/download
 mkdir -p "$DL" && chmod 0700 "$STATE/releases"
 rm -f "$DL"/*
@@ -410,8 +518,8 @@ WEB_TGZ=$(awk '{print $2}' "$DL/SHA256SUMS" | grep '^mycpanel-web-.*\.tar\.gz$' 
 [[ -n "$WEB_TGZ" ]] || die "SHA256SUMS lists no panel archive"
 VERSION=${WEB_TGZ#mycpanel-web-}
 VERSION=${VERSION%.tar.gz}
-fetch "mycpanel-agent-linux-$ARCH"
-fetch "$WEB_TGZ"
+task "Downloading the agent" fetch "mycpanel-agent-linux-$ARCH"
+task "Downloading the panel" fetch "$WEB_TGZ"
 # the signature: the key in this script (or --pubkey) must have signed the checksums
 pub=$DL/release-pubkey.pem
 if [[ -n "$PUBKEY_FILE" ]]; then cp "$PUBKEY_FILE" "$pub"; else printf '%s\n' "$RELEASE_PUBKEY" > "$pub"; fi
@@ -551,7 +659,9 @@ SHARED=$PREFIX/shared
 mkdir -p "$PREFIX/releases" "$SHARED/storage" "$SHARED/database"
 rm -rf "$REL.new"
 mkdir -p "$REL.new"
-run tar -xzf "$DL/$WEB_TGZ" -C "$REL.new"
+run tar -xzf "$DL/$WEB_TGZ" -C "$REL.new" --no-same-owner --no-same-permissions
+# www-data runs the panel from here: readable by all, writable by root only
+chmod -R u+rwX,go+rX,go-w "$REL.new"
 rm -rf "$REL"
 mv "$REL.new" "$REL"
 W=$REL/web
@@ -606,12 +716,10 @@ envset MAIL_FROM_ADDRESS "mycpanel@${HOSTNAME_:-$(hostname -f)}"
 chown root:www-data "$SHARED/.env"
 chmod 0640 "$SHARED/.env"
 
-artisan() { run runuser -u www-data -- "php$PHP" "$W/artisan" "$@"; }
-artisan migrate --force
-artisan optimize:clear
-artisan config:cache
-artisan route:cache
-artisan view:cache
+artisan() { runuser -u www-data -- "php$PHP" "$W/artisan" "$@"; }
+panel_caches() { artisan optimize:clear && artisan config:cache && artisan route:cache && artisan view:cache; }
+task "Setting up the panel's database" artisan migrate --force
+task "Caching the panel's configuration, routes and views" panel_caches
 run "php$PHP" "$W/artisan" storage:link --force
 ln -sfn "$REL" "$PREFIX/current.new" && mv -Tf "$PREFIX/current.new" "$PREFIX/current"
 # keep the last 3 releases
@@ -647,12 +755,14 @@ unit mycpanel-scheduler "scheduler" schedule:work
 unit mycpanel-reverb "live updates (Reverb)" reverb:start --host=127.0.0.1 --port=8081
 unit mycpanel-broadcast "monitoring broadcaster" mycpanel:broadcast-monitoring
 run systemctl daemon-reload
+declare -A UNIT_DESC=([mycpanel-agent]="the agent" [mycpanel-queue]="queue worker" [mycpanel-queue-backups]="backup worker"
+    [mycpanel-scheduler]="scheduler" [mycpanel-reverb]="live updates" [mycpanel-broadcast]="monitoring broadcaster")
 for u in mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb mycpanel-broadcast; do
     run systemctl enable "$u"
-    run systemctl restart "$u"
+    task "$u (${UNIT_DESC[$u]})" systemctl restart "$u"
 done
-for i in $(seq 1 60); do [[ -S $SOCK ]] && agent GET /v1/health >/dev/null 2>&1 && break; sleep 0.5; done
-agent GET /v1/health >/dev/null 2>&1 || { journalctl -u mycpanel-agent -n 30 --no-pager >&2; die "the agent did not start (journalctl -u mycpanel-agent)"; }
+wait_agent() { for _ in $(seq 1 60); do [[ -S $SOCK ]] && agent GET /v1/health >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
+spin "Waiting for the agent to answer" wait_agent || { journalctl -u mycpanel-agent -n 30 --no-pager >&2; die "the agent did not start (journalctl -u mycpanel-agent)"; }
 running=$(agent GET /v1/health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 [[ $running == "${VERSION%-dev*}" ]] || die "the agent reports version $running, not ${VERSION%-dev*}"
 ok "agent $running and the panel's workers are running"
@@ -690,7 +800,8 @@ fi
 
 step "Panel certificate"
 if [[ -n "$HOSTNAME_" ]]; then
-    res=$(agent POST /v1/panel/certificate '{}' || true)
+    spin "Asking Let's Encrypt for a certificate for $HOSTNAME_" agent POST /v1/panel/certificate '{}' || true
+    res=$SPIN_OUT
     if [[ $res == *'"self_signed":false'* ]]; then
         ok "Let's Encrypt certificate for $HOSTNAME_"
     else
@@ -732,7 +843,7 @@ report done "mycpanel $VERSION is running"
 echo
 done_word=installed
 [[ -n "$INSTALLED" ]] && done_word="upgraded (from ${PREV_VERSION:-?})"
-echo "${G}${B}mycpanel $VERSION is $done_word.${N}"
+echo "${G}${B}${TICK} mycpanel $VERSION is $done_word${N} ${D}in $(duration "$SECONDS")${N}"
 echo "   Panel:  $PANEL_URL/"
 if [[ -n "$SETUP_LINK" ]]; then
     echo "   Set the administrator's password (link valid for 60 minutes):"

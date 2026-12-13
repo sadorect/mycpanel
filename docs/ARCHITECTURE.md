@@ -1,7 +1,8 @@
 # mycpanel Architecture (Laravel control plane + Go host agent)
 
-Status: roadmap steps 0–32 are built (see Roadmap). v0.2.0 is the
-first release with all of them (v0.1.0 predates steps 27–32). Tested by unit and feature tests,
+Status: roadmap steps 0–32 are built (see Roadmap). v0.2.1 is the
+first release that installs with all of them (v0.1.0 predates steps 27–32;
+v0.1.0 and v0.2.0 shipped a panel archive only root could read). Tested by unit and feature tests,
 against real services on a development machine and by installing releases
 into Debian 13 and Ubuntu 26.04 containers; not yet on a real,
 internet-facing server: [FIRST-INSTALL.md](FIRST-INSTALL.md) is the
