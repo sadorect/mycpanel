@@ -45,14 +45,16 @@ Never exercised yet (this run is for these):
 
 ## 0. Before the server: a release with everything in it
 
-The only published release, **v0.1.0**, was built before steps 27–32. It does
-not have Git deploys, staging copies, Telegram alerts, restore tests, the MCP
-server or Explain this error. Publish a new release first:
+**v0.2.0** is the first release with every roadmap step (v0.1.0 was built
+before steps 27–32: no Git deploys, staging copies, Telegram alerts, restore
+tests, MCP server or Explain this error). `install.sh` takes the latest
+release. Making a release:
 
-1. Set the version in `agent/internal/server/server.go` (`const Version`),
-   for example `0.2.0`. The tag must match it.
-2. Commit, then push the tag `v0.2.0`. The Release workflow tests, builds,
-   signs and publishes it. The `mycpanel-mcp` binaries are included.
+1. Set the version in `agent/internal/server/server.go` (`const Version`).
+   The tag must match it.
+2. Commit, then push the tag, for example `v0.2.0`. The Release workflow
+   tests, builds, signs and publishes it. The `mycpanel-mcp` binaries are
+   included.
 3. Check that the release on GitHub has `install.sh`, both
    `mycpanel-agent-linux-*`, `mycpanel-web-0.2.0.tar.gz`, the
    `mycpanel-mcp-*` binaries, `SHA256SUMS` and `SHA256SUMS.sig`.

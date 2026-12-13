@@ -59,9 +59,9 @@ servers, DNS delegation and self-update over the network are untested there.
 real install. Until it has been done, use a test server, not one that hosts
 sites people rely on.
 
-The only published release, v0.1.0, predates Git deploys, staging, Telegram
-alerts, restore tests, the MCP server and Explain this error (steps 27–32).
-A newer release is needed to install those.
+v0.2.0 is the first release with every roadmap step (v0.1.0 predates
+steps 27–32: Git deploys, staging, Telegram alerts, restore tests, the MCP
+server and Explain this error).
 
 ## Development
 
