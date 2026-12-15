@@ -71,7 +71,7 @@ x "bash /srv/gh/dl/v$A_V/install.sh --from-dir /srv/gh/dl/v$A_V --pubkey /root/p
 x "systemd-run --unit=fakegh php -S 127.0.0.1:9999 -t /srv/gh >/dev/null 2>&1"
 x "$AG -X POST -H 'Content-Type: application/json' -d '{\"domain\":\"shop.test\",\"user\":\"shop\"}' http://agent/v1/domains" | grep -q created && pass "site shop.test" || fail "site"
 x "echo 'site ok' > /home/shop/domains/shop.test/public_html/index.html"
-x "sqlite3 /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "admin in the database" || fail "admin missing"
+x "sqlite3 -cmd \".timeout 15000\" /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "admin in the database" || fail "admin missing"
 
 x "$WW http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as www-data after the install" || fail "agent NOT reachable as www-data after the install: $(x 'ls -ld /run/mycpanel')"
 
@@ -88,7 +88,7 @@ x "$AG http://agent/v1/health" | grep -q "\"version\":\"$B_V\"" && pass "agent $
 x "readlink /var/www/mycpanel/current" | grep -q "releases/$B_V" && pass "panel $B_V is current" || fail "current: $(x 'readlink /var/www/mycpanel/current')"
 [[ $(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/up") == 200 ]] && pass "panel answers" || fail "panel after update"
 x "cat /var/www/mycpanel/current/web/VERSION" | grep -qx "$B_V" && pass "panel reports $B_V" || fail "VERSION file"
-x "sqlite3 /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "the database was kept" || fail "database after update"
+x "sqlite3 -cmd \".timeout 15000\" /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "the database was kept" || fail "database after update"
 x "curl -s -H 'Host: shop.test' http://127.0.0.1/" | grep -q 'site ok' && pass "sites kept working" || fail "site after update"
 x "ls /var/lib/mycpanel/update-backups/" | grep -q "$A_V" && pass "backup of $A_V kept" || fail "no backup"
 x "grep -q -- '--update-api http://127.0.0.1:9999' /etc/systemd/system/mycpanel-agent.service" && pass "settings carried over" || fail "agent unit lost --update-api"
@@ -104,7 +104,7 @@ x "$WW http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as
 x "$AG http://agent/v1/health" | grep -q "\"version\":\"$B_V\"" && pass "agent $B_V running again" || fail "agent after rollback: $(x "$AG http://agent/v1/health")"
 x "readlink /var/www/mycpanel/current" | grep -q "releases/$B_V" && pass "panel $B_V is current again" || fail "current after rollback: $(x 'readlink /var/www/mycpanel/current')"
 [[ $(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/up") == 200 ]] && pass "panel answers after the rollback" || fail "panel after rollback"
-x "sqlite3 /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "the database survived" || fail "database after rollback"
+x "sqlite3 -cmd \".timeout 15000\" /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "the database survived" || fail "database after rollback"
 x "curl -s -H 'Host: shop.test' http://127.0.0.1/" | grep -q 'site ok' && pass "sites kept working" || fail "site after rollback"
 for u in mycpanel-queue mycpanel-scheduler mycpanel-reverb; do
     x "systemctl is-active --quiet $u" && pass "$u" || fail "$u after rollback"
