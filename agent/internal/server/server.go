@@ -43,7 +43,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/wordpress"
 )
 
-const Version = "0.2.2"
+const Version = "0.2.3"
 
 type ctxKey struct{}
 

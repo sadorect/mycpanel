@@ -625,6 +625,10 @@ if has_feature mail; then rw+=(-/var/lib/postsrsd -/var/lib/rspamd -/var/spool/p
     echo
     echo "[Service]"
     echo "ExecStart=/usr/local/bin/mycpanel-agent ${flags[*]}"
+    # systemd creates /run/mycpanel as root:root 0750: the panel (www-data) must
+    # reach the socket inside it, so the directory gets the panel's group. Not
+    # Group= on the agent, which would change the group the whole agent runs as.
+    echo "ExecStartPost=/usr/bin/chgrp www-data /run/mycpanel"
     cat <<'EOF'
 RuntimeDirectory=mycpanel
 RuntimeDirectoryMode=0750
@@ -763,6 +767,9 @@ for u in mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler
 done
 wait_agent() { for _ in $(seq 1 60); do [[ -S $SOCK ]] && agent GET /v1/health >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
 spin "Waiting for the agent to answer" wait_agent || { journalctl -u mycpanel-agent -n 30 --no-pager >&2; die "the agent did not start (journalctl -u mycpanel-agent)"; }
+# the check above runs as root; the panel runs as www-data and must get through too
+runuser -u www-data -- curl -sf --max-time 10 --unix-socket "$SOCK" http://agent/v1/health >/dev/null ||
+    die "the panel's user (www-data) cannot reach the agent at $SOCK (ls -ld $(dirname "$SOCK") $SOCK)"
 running=$(agent GET /v1/health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 [[ $running == "${VERSION%-dev*}" ]] || die "the agent reports version $running, not ${VERSION%-dev*}"
 ok "agent $running and the panel's workers are running"

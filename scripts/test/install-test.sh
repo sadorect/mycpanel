@@ -54,6 +54,9 @@ done
 echo "== agent"
 A="curl -s --unix-socket /run/mycpanel/agent.sock"
 x "$A http://agent/v1/health" | grep -q '"version"' && pass "agent health" || fail "agent health"
+# the panel runs as www-data, not root: it must get through /run/mycpanel too
+W="runuser -u www-data -- curl -s --max-time 10 --unix-socket /run/mycpanel/agent.sock"
+x "$W http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as www-data (the panel's user)" || fail "agent NOT reachable as www-data: $(x 'ls -ld /run/mycpanel /run/mycpanel/agent.sock')"
 PHPV=$(x "php -r 'echo PHP_MAJOR_VERSION.\".\".PHP_MINOR_VERSION;'")
 res=$(x "$A -X POST -H 'Content-Type: application/json' -d '{\"domain\":\"shop.test\",\"user\":\"shop\",\"php\":\"$PHPV\"}' http://agent/v1/domains")
 [[ $res == *'"status":"created"'* ]] && pass "site shop.test (PHP $PHPV)" || fail "create site: $res"
@@ -89,6 +92,7 @@ fi
 x "curl -s -H 'Host: shop.test' http://127.0.0.1/api/" | grep -q 'app says hi' && pass "the app survived the rerun" || fail "app after rerun"
 code=$(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/up")
 [[ $code == 200 ]] && pass "panel after rerun" || fail "panel after rerun: $code"
+x "$W http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as www-data after the rerun" || fail "agent NOT reachable as www-data after the rerun"
 
 echo "== tampered release"
 x "cp -a /root/release /root/bad && echo x >> /root/bad/mycpanel-agent-linux-amd64 && sed -i 's/^\(.\{8\}\)./\10/' /root/bad/SHA256SUMS"

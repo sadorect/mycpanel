@@ -23,6 +23,8 @@ x() { $D exec "$CT" bash -c "$*"; }
 ver() { basename "$1"; }
 A_V=$(ver "$A") B_V=$(ver "$B") C_V=$(ver "$C")
 AG="curl -s --unix-socket /run/mycpanel/agent.sock"
+# the panel runs as www-data, not root: it must get through /run/mycpanel too
+WW="runuser -u www-data -- curl -s --max-time 10 --unix-socket /run/mycpanel/agent.sock"
 
 $D rm -f "$CT" >/dev/null 2>&1 || true
 $D run -d --name "$CT" --hostname panel.test --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
@@ -71,6 +73,8 @@ x "$AG -X POST -H 'Content-Type: application/json' -d '{\"domain\":\"shop.test\"
 x "echo 'site ok' > /home/shop/domains/shop.test/public_html/index.html"
 x "sqlite3 /var/www/mycpanel/shared/database/database.sqlite 'select email from users'" | grep -q admin@example.test && pass "admin in the database" || fail "admin missing"
 
+x "$WW http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as www-data after the install" || fail "agent NOT reachable as www-data after the install: $(x 'ls -ld /run/mycpanel')"
+
 echo "== update $A_V -> $B_V through the agent"
 publish "$A_V" "$B_V"
 st=$(x "$AG -X POST -H 'Content-Type: application/json' -d '{}' http://agent/v1/update/check")
@@ -79,6 +83,7 @@ res=$(x "$AG -X POST -H 'Content-Type: application/json' -d '{\"version\":\"$B_V
 [[ $res == *'"state":"started"'* ]] && pass "update started" || fail "apply: $res"
 st=$(wait_update)
 [[ $st == *'"state":"done"'* ]] && pass "update finished: $(echo "$st" | grep -o '"message":"[^"]*"')" || { fail "update: $st"; x "tail -30 /var/log/mycpanel/install.log"; }
+x "$WW http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as www-data after the update" || fail "agent NOT reachable as www-data after the update: $(x 'ls -ld /run/mycpanel')"
 x "$AG http://agent/v1/health" | grep -q "\"version\":\"$B_V\"" && pass "agent $B_V running" || fail "agent version: $(x "$AG http://agent/v1/health")"
 x "readlink /var/www/mycpanel/current" | grep -q "releases/$B_V" && pass "panel $B_V is current" || fail "current: $(x 'readlink /var/www/mycpanel/current')"
 [[ $(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/up") == 200 ]] && pass "panel answers" || fail "panel after update"
@@ -95,6 +100,7 @@ res=$(x "$AG -X POST -H 'Content-Type: application/json' -d '{}' http://agent/v1
 [[ $res == *'"state":"started"'* && $res == *"\"to\":\"$C_V\""* ]] && pass "update to the channel's latest started" || fail "apply C: $res"
 st=$(wait_update)
 [[ $st == *'"state":"rolled-back"'* ]] && pass "rolled back: $(echo "$st" | grep -o '"message":"[^"]*"')" || { fail "expected a rollback: $st"; x "tail -40 /var/log/mycpanel/install.log"; }
+x "$WW http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as www-data after the rollback" || fail "agent NOT reachable as www-data after the rollback: $(x 'ls -ld /run/mycpanel')"
 x "$AG http://agent/v1/health" | grep -q "\"version\":\"$B_V\"" && pass "agent $B_V running again" || fail "agent after rollback: $(x "$AG http://agent/v1/health")"
 x "readlink /var/www/mycpanel/current" | grep -q "releases/$B_V" && pass "panel $B_V is current again" || fail "current after rollback: $(x 'readlink /var/www/mycpanel/current')"
 [[ $(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/up") == 200 ]] && pass "panel answers after the rollback" || fail "panel after rollback"
