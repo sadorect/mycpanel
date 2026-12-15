@@ -58,3 +58,6 @@ Route::middleware(['auth', 'verified'])->group(function () {
 });
 
 require __DIR__.'/settings.php';
+
+// A URL that matches no route still goes through the web middleware (session), so the 404 page knows who is signed in.
+Route::fallback(fn () => abort(404));

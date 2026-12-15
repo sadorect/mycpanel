@@ -198,8 +198,9 @@ server {
     add_header Referrer-Policy same-origin always;
 {{- if .ReverbPort}}
 
-    # live updates: Laravel Reverb
-    location /app {
+    # live updates: Laravel Reverb. "/app/", not "/app": a prefix location
+    # would also take the panel's own /apps page and /apple-touch-icon.png
+    location /app/ {
         proxy_pass http://127.0.0.1:{{.ReverbPort}};
         proxy_http_version 1.1;
         proxy_set_header Host $host;

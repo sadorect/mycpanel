@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +201,66 @@ func TestPanelVhostSyntax(t *testing.T) {
 		if err != nil {
 			b, _ := os.ReadFile(conf)
 			t.Errorf("nginx: %s\n%s", out, b)
+		}
+	}
+}
+
+// Reverb gets /app/KEY (its WebSocket), never the panel's own pages that merely
+// start with "app": /apps (the Apps page) and /apple-touch-icon.png.
+func TestOnlyReverbsPathIsProxied(t *testing.T) {
+	ours := []string{"/apps", "/apps/", "/apple-touch-icon.png", "/app-icon.svg", "/application", "/appx/abc"}
+	reverbs := []string{"/app/abc123", "/app/abc123?protocol=7&client=js", "/app/"}
+
+	nginx, _ := newSite(t, "nginx", "panel.example.com")
+	if err := nginx.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ := nginx.paths()
+	b, _ := os.ReadFile(conf)
+	loc := regexp.MustCompile(`(?m)^\s*location\s+(\S+)\s*\{`).FindAllStringSubmatch(string(b), -1)
+	var prefix string
+	for _, m := range loc {
+		if strings.HasPrefix(m[1], "/app") {
+			prefix = m[1]
+		}
+	}
+	if prefix == "" {
+		t.Fatalf("no /app location for Reverb in the nginx vhost:\n%s", b)
+	}
+	// nginx: a plain "location /x" matches every path that starts with /x
+	for _, p := range ours {
+		if strings.HasPrefix(p, prefix) {
+			t.Errorf("nginx: location %s also takes %s (the panel's own page)", prefix, p)
+		}
+	}
+	for _, p := range reverbs {
+		if !strings.HasPrefix(p, prefix) {
+			t.Errorf("nginx: location %s does not take %s (Reverb's WebSocket)", prefix, p)
+		}
+	}
+
+	apache, _ := newSite(t, "apache", "panel.example.com")
+	if err := apache.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ = apache.paths()
+	b, _ = os.ReadFile(conf)
+	m := regexp.MustCompile(`ProxyPassMatch\s+"([^"]+)"`).FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatalf("no ProxyPassMatch for Reverb in the Apache vhost:\n%s", b)
+	}
+	re, err := regexp.Compile(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ours {
+		if re.MatchString(p) {
+			t.Errorf("apache: %s also takes %s (the panel's own page)", m[1], p)
+		}
+	}
+	for _, p := range reverbs {
+		if !re.MatchString(strings.SplitN(p, "?", 2)[0]) {
+			t.Errorf("apache: %s does not take %s (Reverb's WebSocket)", m[1], p)
 		}
 	}
 }

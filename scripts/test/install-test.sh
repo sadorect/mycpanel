@@ -47,6 +47,11 @@ login=$(x "curl -sk https://panel.test:8443/login")
 [[ $login == *'name="reverb"'* ]] && pass "login page, with Reverb's key in the page" || fail "login page"
 x "curl -s -o /dev/null -w '%{redirect_url}' http://panel.test/" | grep -q 'https://panel.test:8443/' && pass "port 80 redirects to the panel" || fail "port 80 redirect"
 x "curl -sk --http1.1 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://panel.test:8443/app/\$(grep ^REVERB_APP_KEY= /var/www/mycpanel/shared/.env | cut -d= -f2)" | grep -q 101 && pass "Reverb WebSocket through /app" || fail "Reverb WebSocket"
+# the panel's own pages that start with "app" must not go to Reverb (a "location /app" did that)
+code=$(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/apps")
+[[ $code == 302 ]] && pass "/apps is the panel's page (sign-in redirect), not Reverb's" || fail "/apps: HTTP $code (302 expected; 404 means it went to Reverb)"
+code=$(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/apple-touch-icon.png")
+[[ $code == 200 ]] && pass "/apple-touch-icon.png is served by the panel" || fail "/apple-touch-icon.png: HTTP $code"
 for u in mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb mycpanel-broadcast; do
     x "systemctl is-active --quiet $u" && pass "$u" || fail "$u: $(x "systemctl is-active $u; journalctl -u $u -n 5 --no-pager" || true)"
 done
