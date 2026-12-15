@@ -547,7 +547,9 @@ if [[ -n "$INSTALLED" ]]; then
     db=$PREFIX/shared/database/database.sqlite
     if [[ -s $db ]]; then
         # a consistent copy while the panel runs
-        sqlite3 "$db" ".backup '$bk/database.sqlite'" || die "backing up the database failed"
+        # wait for a busy panel (queue workers, scheduler) instead of failing at once, and say why if it still fails
+        err=$(sqlite3 -cmd ".timeout 30000" "$db" ".backup '$bk/database.sqlite'" 2>&1) ||
+            die "backing up the database failed: ${err:-no message} (database: $db, backup: $bk)"
     fi
     tar -czf "$bk/etc-mycpanel.tgz" -C /etc mycpanel
     # the newest 3 backups are kept
