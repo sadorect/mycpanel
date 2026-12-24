@@ -3,11 +3,11 @@ Description=mycpanel privileged host agent
 After=network.target
 
 [Service]
-# Replace WEB_GROUP_GID and WEB_USER_UID with the web app user's numeric ids (not %-style: systemd would expand those). Drop --webserver to run read-only (monitoring/logs only).
+# Replace PANEL_GROUP_GID and PANEL_USER_UID with the numeric ids of the panel's own account (useradd --system mycpanel; never www-data, which serves the customers' sites) (not %-style: systemd would expand those). Drop --webserver to run read-only (monitoring/logs only).
 ExecStart=/usr/local/bin/mycpanel-agent \
   --socket /run/mycpanel/agent.sock \
-  --socket-gid WEB_GROUP_GID \
-  --allowed-uids 0,WEB_USER_UID \
+  --socket-gid PANEL_GROUP_GID \
+  --allowed-uids 0,PANEL_USER_UID \
   --webserver nginx \
   --web-group www-data \
   --databases mysql,postgresql \
@@ -31,8 +31,9 @@ ExecStart=/usr/local/bin/mycpanel-agent \
 # open. Refuses to start filtering while ufw or firewalld is active. Add
 # --panel-port N when the panel is served on a port other than 443.
 # --panel-auth-log: the panel's failed-login log, for fail2ban's panel jail.
-# --panel-root DIR (with --panel-host NAME, --panel-port 8443): the agent
-# serves the panel itself on that port with its own certificate
+# --panel-root DIR (with --panel-host NAME, --panel-port 8443, --panel-user
+# mycpanel): the agent configures the panel's own nginx (mycpanel-web.service,
+# see scripts/install.sh) on that port with its own certificate
 # (self-signed until Let's Encrypt's can be had). install.sh generates this
 # unit with the flags and ReadWritePaths of the features it installs.
 # --updates: the panel can install new signed releases (checked daily; see

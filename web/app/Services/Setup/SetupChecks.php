@@ -5,6 +5,7 @@ namespace App\Services\Setup;
 use App\Services\Agent\AgentClient;
 use App\Services\Agent\AgentException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What is left to do after installing: each check says ok, warn (works,
@@ -132,16 +133,29 @@ class SetupChecks
         } else {
             $this->add('scheduler', __('Scheduler'), self::OK, __('Runs every minute.'));
         }
-        foreach (['default' => [__('Queue worker'), 'mycpanel-queue'], 'backups' => [__('Backup worker'), 'mycpanel-queue-backups']] as $q => [$title, $unit]) {
+        foreach (['default' => [__('Queue worker'), 'mycpanel-queue'], 'long' => [__('Long jobs worker'), 'mycpanel-queue-long-1 mycpanel-queue-long-2'], 'backups' => [__('Backup worker'), 'mycpanel-queue-backups']] as $q => [$title, $unit]) {
             $age = $this->age('heartbeat.queue.'.$q);
             if ($age !== null && $age <= 300) {
                 $this->add('queue-'.$q, $title, self::OK, __('Picks up jobs.'));
+            } elseif ($q !== 'default' && $this->busy($q)) {
+                // a backup or a large copy runs longer than the heartbeat's limit
+                $this->add('queue-'.$q, $title, self::OK, __('Busy with a long job.'));
             } elseif ($sched === null || $sched > 180) {
                 $this->add('queue-'.$q, $title, self::WARN, __('Unknown until the scheduler runs.'));
             } else {
                 $this->add('queue-'.$q, $title, self::FAIL, __('No job has been picked up for a while: site changes and backups wait.'), 'systemctl status '.$unit);
             }
         }
+    }
+
+    /** Is a worker of this queue on a job right now (picked up within the job's own limit)? */
+    private function busy(string $queue): bool
+    {
+        $c = config("queue.connections.$queue");
+
+        return ($c['driver'] ?? null) === 'database'
+            && DB::connection($c['connection'])->table($c['table'])->where('queue', $queue)
+                ->where('reserved_at', '>', now()->timestamp - $c['retry_after'])->exists();
     }
 
     private function liveUpdates(): void

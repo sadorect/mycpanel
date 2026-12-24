@@ -53,6 +53,7 @@ new #[Title('My sites')] class extends Component {
 
             return;
         }
+        Cache::forget('agent.sftp_accounts');
         $added = collect($res['keys'] ?? [])->last();
         AuditLogger::record('sftp.key_added', Auth::user(), ['user' => $user, 'fingerprint' => $added['fingerprint'] ?? null]);
         $this->newKey[$user] = '';
@@ -70,6 +71,7 @@ new #[Title('My sites')] class extends Component {
 
             return;
         }
+        Cache::forget('agent.sftp_accounts');
         AuditLogger::record('sftp.key_removed', Auth::user(), ['user' => $user, 'fingerprint' => $fingerprint]);
         Flux::toast(variant: 'success', text: __('Key removed.'));
     }
@@ -91,6 +93,7 @@ new #[Title('My sites')] class extends Component {
 
             return null;
         }
+        Cache::forget('agent.sftp_accounts');
         AuditLogger::record('sftp.password_reset', Auth::user(), ['user' => $user]);
         $this->sftpRevealed = ['user' => $user, 'password' => $res['password']];
         Flux::modal('sftp-password')->show();
@@ -122,7 +125,8 @@ new #[Title('My sites')] class extends Component {
         $sftpPasswords = false;
         if ($sites->isNotEmpty()) {
             try {
-                $data = app(AgentClient::class)->sftpAccounts();
+                // the usage below refreshes every 30 s on every open page: the agent is asked once for all of them
+                $data = Cache::remember('agent.sftp_accounts', 25, fn () => app(AgentClient::class)->sftpAccounts());
                 $mine = $sites->pluck('system_user')->unique()->all();
                 $sftp = collect($data['accounts'] ?? [])->filter(fn ($a) => in_array($a['user'], $mine, true) && $a['enabled'])->values()->all();
                 $sftpPasswords = $data['passwords_allowed'] ?? false;
@@ -137,7 +141,7 @@ new #[Title('My sites')] class extends Component {
         if ($sites->isNotEmpty()) {
             try {
                 $mine = $sites->pluck('system_user')->unique()->all();
-                $usage = collect(app(AgentClient::class)->limits()['accounts'] ?? [])->filter(fn ($a) => in_array($a['user'], $mine, true))->values()->all();
+                $usage = collect(Cache::remember('agent.limits', 25, fn () => app(AgentClient::class)->limits())['accounts'] ?? [])->filter(fn ($a) => in_array($a['user'], $mine, true))->values()->all();
             } catch (AgentException $e) {
                 if ($e->getCode() !== 503) {
                     report($e);
@@ -177,7 +181,7 @@ new #[Title('My sites')] class extends Component {
     @endforelse
 
     @if ($usage)
-        <div wire:poll.30s class="flex flex-col gap-4">
+        <div wire:poll.30s.visible class="flex flex-col gap-4">
             <flux:heading size="lg" class="mt-4">{{ __('Resource usage') }}</flux:heading>
             @foreach ($usage as $acct)
                 <div class="rounded-xl border border-neutral-200 p-4 dark:border-neutral-700" data-test="usage">

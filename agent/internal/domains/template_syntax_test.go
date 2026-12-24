@@ -18,13 +18,14 @@ func TestApacheTemplateIsValidApacheSyntax(t *testing.T) {
 	for _, php := range []string{"", "/run/php/php8.3-fpm-mycpanel-shop.sock"} {
 		for _, tls := range []bool{false, true} {
 			for _, apps := range []bool{false, true} {
-				apacheSyntax(t, php, tls, apps)
+				apacheSyntax(t, php, tls, apps, false)
+				apacheSyntax(t, php, tls, apps, true)
 			}
 		}
 	}
 }
 
-func apacheSyntax(t *testing.T, phpSocket string, tls, apps bool) {
+func apacheSyntax(t *testing.T, phpSocket string, tls, apps, htaccess bool) {
 	bin, err := exec.LookPath("apache2")
 	if err != nil {
 		if _, e := os.Stat("/usr/sbin/apache2"); e != nil {
@@ -38,6 +39,7 @@ func apacheSyntax(t *testing.T, phpSocket string, tls, apps bool) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("apache", d)
+	web.Htaccess = htaccess
 	v := vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket, ACMEWebroot: d + "/acme",
 		Aliases: []string{"example.net", "shop.example.org"}}
 	if tls {

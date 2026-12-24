@@ -21,6 +21,11 @@ return [
         'max_keep' => 60,
     ],
 
+    // Queue connection for long jobs somebody waits for (see config/queue.php).
+    'long_jobs' => [
+        'connection' => env('LONG_QUEUE_CONNECTION', 'long'),
+    ],
+
     'files' => [
         // Largest upload in the file manager. PHP must accept it too:
         // upload_max_filesize and post_max_size in the panel's php.ini.

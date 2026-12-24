@@ -15,7 +15,7 @@ func TestPanelRoutes(t *testing.T) {
 		t.Errorf("off: %d", code)
 	}
 	dir := t.TempDir()
-	s.Panel = &panelsite.Site{Host: "panel.example.com", Port: 8443, Root: "/var/www/mycpanel/web/public", PHPSocket: "/run/php/php8.4-fpm.sock",
+	s.Panel = &panelsite.Site{Host: "panel.example.com", Port: 8443, Root: "/var/www/mycpanel/web/public", PHPSocket: "/run/mycpanel-panel/php-fpm.sock", User: "mycpanel", Dir: filepath.Join(dir, "web"), NginxEtc: "/etc/nginx", PIDFile: filepath.Join(dir, "pid"),
 		Web: s.Domains.Web, SelfDir: filepath.Join(dir, "cert"), Run: s.Domains.Run}
 	if err := s.Panel.Ensure(); err != nil {
 		t.Fatal(err)

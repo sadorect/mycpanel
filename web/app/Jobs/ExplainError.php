@@ -24,7 +24,10 @@ class ExplainError implements ShouldQueue
 
     public int $timeout = 300;
 
-    public function __construct(public int $explanationId) {}
+    public function __construct(public int $explanationId)
+    {
+        $this->onConnection(config('mycpanel.long_jobs.connection'))->onQueue('long');
+    }
 
     public function handle(AnthropicExplainer $anthropic, ClaudeWebExplainer $claudeWeb): void
     {

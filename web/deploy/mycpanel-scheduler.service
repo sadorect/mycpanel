@@ -3,13 +3,13 @@ Description=mycpanel web: schedule:work
 After=network.target
 
 [Service]
-# Adjust the user and path to where web/ is deployed.
-User=www-data
+# The panel's own account (never the web server's); adjust the path to where web/ is deployed.
+User=mycpanel
 WorkingDirectory=/var/www/mycpanel/web
 ExecStart=/usr/bin/php artisan schedule:work
 Restart=always
 RestartSec=3
-NoNewPrivileges=yes
+# not NoNewPrivileges=yes: sendmail (postdrop) could not queue mail
 PrivateTmp=yes
 
 [Install]

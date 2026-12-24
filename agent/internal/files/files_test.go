@@ -318,13 +318,40 @@ func TestClean(t *testing.T) {
 	}
 }
 
-func TestSafeLink(t *testing.T) {
-	for _, c := range []struct {
-		name, link string
-		ok         bool
-	}{{"a/l", "b", true}, {"a/l", "../x", true}, {"a/l", "../../x", false}, {"l", "../x", false}, {"a/b/l", "../../c/./d", true}, {"a/l", "/etc", false}, {"a/l", "x/../../..", false}} {
-		if safeLink(c.name, c.link) != c.ok {
-			t.Errorf("%+v", c)
+// A link is judged by where it really is: links reached through other links
+// (from the archive, or already in the folder) are left out.
+func TestExtractJudgesLinksWhereTheyAre(t *testing.T) {
+	e := newEnv(t)
+	pub := filepath.Join(e.home, "domains/shop.com/public_html")
+	os.MkdirAll(filepath.Join(pub, "real/deep"), 0o755)
+	os.Symlink("real/deep", filepath.Join(pub, "already"))
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	link := func(name, target string) {
+		h := &zip.FileHeader{Name: name}
+		h.SetMode(os.ModeSymlink | 0o777)
+		w, _ := zw.CreateHeader(h)
+		io.WriteString(w, target)
+	}
+	link("a/first", "../real")
+	link("already/x", "../y")
+	link("a/first/z", "../y")
+	link("b/mixed", "c/../../d")
+	zw.Close()
+	e.write(t, "/l.zip", b.String(), false, 0)
+	res, err := e.m.Do(ctx, OpSpec{User: "shop", Request: Request{Op: "extract", Path: "/l.zip", To: "/domains/shop.com/public_html"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := os.Readlink(filepath.Join(pub, "a/first")); l != "../real" {
+		t.Error("ordinary link missing")
+	}
+	for _, p := range []string{"real/deep/x", "real/z", "b/mixed"} {
+		if _, err := os.Lstat(filepath.Join(pub, p)); err == nil {
+			t.Errorf("%s was created", p)
 		}
+	}
+	if len(res.Skipped) != 3 {
+		t.Errorf("skipped: %v", res.Skipped)
 	}
 }

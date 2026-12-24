@@ -14,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"sync"
 )
 
 // The database web UI runs SQL the panel sends (a customer's own, or the
@@ -91,6 +92,18 @@ func cell(b []byte) *string {
 	return &s
 }
 
+// liveLogins are the temporary logins of statements running now: clearing
+// what an interrupted request left behind must not touch them.
+var liveLogins sync.Map
+
+// querySlots bounds the statements running at the same time.
+var querySlots = make(chan struct{}, 8)
+
+func leftover(name string) bool {
+	_, live := liveLogins.Load(name)
+	return !live && tempRe.MatchString(name)
+}
+
 func tempName() string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
@@ -116,10 +129,22 @@ func (m *Manager) Query(ctx context.Context, spec QuerySpec) (*QueryResult, erro
 	if spec.MaxRows > 5000 {
 		spec.MaxRows = 5000
 	}
-	// one at a time: a request also clears logins an interrupted one left
+	// one at a time per database (a slow statement never holds up another
+	// customer's), and a few at a time in all
+	unlock, err := m.queries.Lock(ctx, spec.Engine+"/"+spec.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	select {
+	case querySlots <- struct{}{}:
+		defer func() { <-querySlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	rec, err := m.loadOwned(spec.Engine, spec.Name)
+	m.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +172,7 @@ func (m *MySQL) dropTempLogins(ctx context.Context) {
 		return
 	}
 	for _, r := range lines(out) {
-		if strings.HasPrefix(r[0], tempPrefix) && tempRe.MatchString(r[0]) {
+		if leftover(r[0]) {
 			m.CLI.Run(ctx, fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';", r[0]))
 		}
 	}
@@ -156,6 +181,8 @@ func (m *MySQL) dropTempLogins(ctx context.Context) {
 func (m *MySQL) query(ctx context.Context, rec *Record, sql string, max int) ([]ResultSet, error) {
 	m.dropTempLogins(ctx)
 	user := tempName()
+	liveLogins.Store(user, true)
+	defer liveLogins.Delete(user)
 	pw, err := GeneratePassword()
 	if err != nil {
 		return nil, err
@@ -176,7 +203,9 @@ func (m *MySQL) query(ctx context.Context, rec *Record, sql string, max int) ([]
 	cfg.MultiStatements = true
 	cfg.AllowAllFiles = false // no LOAD DATA LOCAL from the agent's files
 	cfg.Timeout = 10 * time.Second
-	cfg.Params = map[string]string{"charset": "utf8mb4"}
+	if err := cfg.Apply(mysql.Charset("utf8mb4", "")); err != nil {
+		return nil, err
+	}
 	conn, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, err
@@ -236,7 +265,7 @@ func (p *Postgres) dropTempLogins(ctx context.Context) {
 		return
 	}
 	for _, r := range lines(out) {
-		if strings.HasPrefix(r[0], tempPrefix) && tempRe.MatchString(r[0]) {
+		if leftover(r[0]) {
 			p.CLI.Run(ctx, "DROP ROLE IF EXISTS "+pgIdent(r[0])+";")
 		}
 	}
@@ -245,6 +274,8 @@ func (p *Postgres) dropTempLogins(ctx context.Context) {
 func (p *Postgres) query(ctx context.Context, rec *Record, sql string, max int) ([]ResultSet, error) {
 	p.dropTempLogins(ctx)
 	role := tempName()
+	liveLogins.Store(role, true)
+	defer liveLogins.Delete(role)
 	pw, err := GeneratePassword()
 	if err != nil {
 		return nil, err

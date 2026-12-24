@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -36,6 +37,7 @@ class SetupChecksTest extends TestCase
         config(['mycpanel.version' => '0.22.0', 'mail.default' => 'log', 'broadcasting.default' => 'log', 'mycpanel.security.require_admin_2fa' => true]);
         Cache::put('heartbeat.scheduler', now()->subSeconds(30)->timestamp);
         Cache::put('heartbeat.queue.default', now()->subSeconds(40)->timestamp);
+        Cache::put('heartbeat.queue.long', now()->subSeconds(40)->timestamp);
         $this->fakeAgent();
         $admin = User::factory()->admin()->create();
 
@@ -80,5 +82,22 @@ class SetupChecksTest extends TestCase
         $this->assertEqualsWithDelta(now()->timestamp, Cache::get('heartbeat.queue.backups'), 2);
         $this->artisan('schedule:test', ['--name' => 'heartbeat'])->assertSuccessful();
         $this->assertNotNull(Cache::get('heartbeat.scheduler'));
+    }
+
+    public function test_a_worker_on_a_long_job_is_not_reported_as_down(): void
+    {
+        Cache::put('heartbeat.scheduler', now()->timestamp);
+        foreach (['default', 'long', 'backups'] as $q) {
+            Cache::put('heartbeat.queue.'.$q, now()->subHour()->timestamp);
+        }
+        $job = fn (string $queue, int $reserved) => DB::table('jobs')->insert(['queue' => $queue, 'payload' => '{}', 'attempts' => 1, 'reserved_at' => $reserved, 'available_at' => $reserved, 'created_at' => $reserved]);
+        $job('backups', now()->subMinutes(50)->timestamp);
+        $job('long', now()->subHours(5)->timestamp); // beyond any job's limit: its worker died
+        $this->fakeAgent();
+
+        $this->actingAs(User::factory()->admin()->create())->get(route('admin.setup'))->assertOk()
+            ->assertSee('data-test="check-queue-backups" data-status="ok"', false)->assertSee('Busy with a long job.')
+            ->assertSee('data-test="check-queue-long" data-status="fail"', false)
+            ->assertSee('data-test="check-queue-default" data-status="fail"', false);
     }
 }

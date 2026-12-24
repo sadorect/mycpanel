@@ -69,6 +69,7 @@ func newManager(t *testing.T, kind string) (*Manager, *fakeHost, string) {
 	os.MkdirAll(web.EnabledDir, 0o755)
 	os.MkdirAll(filepath.Join(root, "home"), 0o755) // exists on every real host
 	os.MkdirAll(filepath.Join(root, "etc", "logrotate.d"), 0o755)
+	os.MkdirAll(filepath.Join(root, "var", "log", "mycpanel", "sites"), 0o711) // EnsureLogs, at the agent's start
 	for _, v := range []string{"8.2", "8.3"} {
 		os.MkdirAll(filepath.Join(root, "etc", "php", v, "fpm", "pool.d"), 0o755)
 	}

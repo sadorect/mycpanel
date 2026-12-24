@@ -11,12 +11,20 @@ that account:
 | Path | What it is |
 |---|---|
 | `~/domains/DOMAIN/public_html` | the site's files; the web root (or a folder inside it, such as `public` for Laravel) |
-| `~/domains/DOMAIN/logs` | the site's access and error logs, rotated daily and kept 14 days |
-| `~/logs` | PHP and cron output of the account |
+| `~/logs` | cron output of the account |
+
+The site's access, error and PHP logs are on its **Logs & statistics** page,
+rotated daily and kept 14 days.
 
 PHP runs as your account, only inside your home folder, so one site cannot
 read another customer's files. A new site starts with a small welcome page;
 replace it with your own files.
+
+Some things are never served, whatever is in the folder: hidden files and
+folders (`.env`, `.git`) and links to files of another account. `.htaccess`
+files are not used unless your administrator turned them on: set redirects,
+protected folders and error pages in the panel. Addresses that match no file
+go to `index.php`, so WordPress and Laravel links work as they are.
 
 ## HTTPS, PHP version and aliases
 

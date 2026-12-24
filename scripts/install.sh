@@ -26,6 +26,10 @@ STATE=/var/lib/mycpanel
 CONF=/etc/mycpanel/install.conf
 LOG=/var/log/mycpanel/install.log
 SOCK=/run/mycpanel/agent.sock
+# the panel's own account: its PHP, nginx and workers run as it, and it is the
+# only one besides root that the agent answers. Never the sites' web server's.
+PANEL_USER=mycpanel
+PANEL_PHP_SOCK=/run/mycpanel-panel/php-fpm.sock
 ALL_FEATURES="sftp cron files limits backups imports apps deploy firewall databases mail dns"
 DEFAULT_FEATURES="sftp,cron,files,limits,backups,imports,apps,deploy,firewall,databases=mysql"
 
@@ -38,6 +42,7 @@ WEBSERVER=""
 FEATURES=""
 ADD_FEATURES=""
 PANEL_PORT=8443
+HTACCESS=""
 VERSION="$DEFAULT_VERSION"
 FROM_DIR=""
 PUBKEY_FILE=""
@@ -65,6 +70,9 @@ Options:
                           databases=mysql|postgresql|mysql+postgresql mail dns)
   --add-feature LIST     on an installed server: turn these on as well
   --panel-port N         default 8443 (443 stays free for hosted sites)
+  --apache-htaccess yes|no   let Apache sites use .htaccess files (default no: Apache applies
+                         them as the user that serves every account, so only say yes when all
+                         accounts of this server trust each other)
   --version V            release to install (default: $DEFAULT_VERSION)
   --from-dir DIR         install the release files in DIR instead of downloading
   --pubkey FILE          the release signing key, when this script has none
@@ -86,6 +94,7 @@ while [[ $# -gt 0 ]]; do
         --features) FEATURES=$2; shift ;;
         --add-feature|--add-features) ADD_FEATURES=$2; shift ;;
         --panel-port) PANEL_PORT=$2; shift ;;
+        --apache-htaccess) HTACCESS=$2; shift ;;
         --version) VERSION=${2#v}; shift ;;
         --from-dir) FROM_DIR=$(cd "$2" && pwd); shift ;;
         --pubkey) PUBKEY_FILE=$2; shift ;;
@@ -267,12 +276,13 @@ if [[ -f "$CONF" ]]; then
     INSTALLED=1
     # shellcheck disable=SC1090
     PREV_VERSION=$(. "$CONF"; echo "${VERSION:-}")
-    eval "$(. "$CONF"; declare -p HOSTNAME_ ADMIN_EMAIL ACME_EMAIL WEBSERVER FEATURES PANEL_PORT ACME_DIRECTORY UPDATE_API 2>/dev/null | sed 's/^declare -- /SAVED_/')"
+    eval "$(. "$CONF"; declare -p HOSTNAME_ ADMIN_EMAIL ACME_EMAIL WEBSERVER FEATURES PANEL_PORT HTACCESS ACME_DIRECTORY UPDATE_API 2>/dev/null | sed 's/^declare -- /SAVED_/')"
     HOSTNAME_=${HOSTNAME_:-${SAVED_HOSTNAME_:-}}
     ADMIN_EMAIL=${ADMIN_EMAIL:-${SAVED_ADMIN_EMAIL:-}}
     ACME_EMAIL=${ACME_EMAIL:-${SAVED_ACME_EMAIL:-}}
     WEBSERVER=${WEBSERVER:-${SAVED_WEBSERVER:-}}
     FEATURES=${FEATURES:-${SAVED_FEATURES:-}}
+    HTACCESS=${HTACCESS:-${SAVED_HTACCESS:-}}
     ACME_DIRECTORY=${ACME_DIRECTORY:-${SAVED_ACME_DIRECTORY:-}}
     UPDATE_API=${UPDATE_API:-${SAVED_UPDATE_API:-}}
     [[ $PANEL_PORT == 8443 && -n "${SAVED_PANEL_PORT:-}" ]] && PANEL_PORT=$SAVED_PANEL_PORT
@@ -285,18 +295,21 @@ report running "checking the server"
 uninstall() {
     step "Removing mycpanel (sites, databases, mail and /home are kept)"
     local units
-    units=$(systemctl list-unit-files 'mycpanel-*' --no-legend 2>/dev/null | awk '{print $1}' | grep -v '^mycpanel-app-\|^mycpanel-php' || true)
+    # (services only: stopping an account's slice would stop its sites' PHP and apps)
+    units=$(systemctl list-unit-files 'mycpanel-*.service' --no-legend 2>/dev/null | awk '{print $1}' | grep -v '^mycpanel-app-\|^mycpanel-php' || true)
     for u in $units; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
     rm -f /etc/systemd/system/mycpanel-agent.service /etc/systemd/system/mycpanel-queue*.service \
         /etc/systemd/system/mycpanel-scheduler.service /etc/systemd/system/mycpanel-reverb.service \
-        /etc/systemd/system/mycpanel-broadcast.service /etc/systemd/system/mycpanel-firewall.service
+        /etc/systemd/system/mycpanel-broadcast.service /etc/systemd/system/mycpanel-firewall.service \
+        /etc/systemd/system/mycpanel-web.service /etc/systemd/system/mycpanel-panel-php.service
     nft delete table inet mycpanel 2>/dev/null || true
     rm -f /etc/nginx/sites-enabled/mycpanel-panel.conf /etc/nginx/sites-available/mycpanel-panel.conf \
         /etc/apache2/sites-enabled/mycpanel-panel.conf /etc/apache2/sites-available/mycpanel-panel.conf
     systemctl daemon-reload
     systemctl reload nginx apache2 2>/dev/null || true
-    rm -f /usr/local/bin/mycpanel-agent "$CONF"
-    rm -rf "$PREFIX"
+    rm -f /usr/local/bin/mycpanel-agent "$CONF" /etc/mycpanel/panel-php.conf
+    rm -rf "$PREFIX" "$STATE/panel-web"
+    userdel "$PANEL_USER" 2>/dev/null || true
     say "Removed the panel ($PREFIX), the agent and their services."
     say "Kept: /home, the sites' web server configs and PHP services, databases, mail, DNS zones,"
     say "app services (mycpanel-app-*), and $STATE (backups, certificates, records)."
@@ -320,6 +333,8 @@ case "$(uname -m)" in
     *) die "unsupported CPU $(uname -m) (amd64 or arm64)" ;;
 esac
 ok "systemd, $ARCH"
+panel_uid=$(id -u "$PANEL_USER" 2>/dev/null || echo 0)
+[[ $panel_uid -lt 1000 ]] || die "an account named $PANEL_USER exists already: the panel needs that name for itself"
 
 if [[ -z "$SKIP_CHECKS" ]]; then
     mem=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
@@ -350,9 +365,12 @@ fi
 [[ -n "$ADD_FEATURES" ]] && FEATURES="$FEATURES,$ADD_FEATURES"
 ACME_EMAIL=${ACME_EMAIL:-$ADMIN_EMAIL}
 [[ $WEBSERVER == nginx || $WEBSERVER == apache ]] || die "--webserver must be nginx or apache"
+HTACCESS=${HTACCESS:-no}
+[[ $HTACCESS == yes || $HTACCESS == no ]] || die "--apache-htaccess must be yes or no"
 [[ $ADMIN_EMAIL =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "\"$ADMIN_EMAIL\" is not an e-mail address"
 [[ -z "$HOSTNAME_" || $HOSTNAME_ =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] || die "\"$HOSTNAME_\" is not a hostname"
 [[ $PANEL_PORT =~ ^[0-9]+$ && $PANEL_PORT -ge 1 && $PANEL_PORT -le 65535 && $PANEL_PORT -ne 80 ]] || die "--panel-port $PANEL_PORT is not usable"
+[[ $PANEL_PORT -ne 443 ]] || die "--panel-port 443: the hosted sites use that port, and the panel has a web server of its own (use --panel-port 8443)"
 for f in ${FEATURES//,/ }; do
     [[ " $ALL_FEATURES " == *" ${f%%=*} "* ]] || die "unknown feature \"$f\" (known: $ALL_FEATURES)"
     if [[ $f == databases* ]]; then
@@ -408,7 +426,8 @@ pkg_group() { # pkg_group LABEL PACKAGE...
 }
 pkg_group "Base tools" ca-certificates curl openssl acl cron logrotate sqlite3 unattended-upgrades
 pkg_group "PHP and its extensions" php-fpm php-cli php-sqlite3 php-mbstring php-xml php-curl php-intl php-zip php-bcmath php-gd
-if [[ $WEBSERVER == nginx ]]; then pkg_group "Web server (nginx)" nginx; else pkg_group "Web server (Apache)" apache2; fi
+if [[ $WEBSERVER == apache ]]; then pkg_group "Web server (Apache)" apache2; fi
+pkg_group "$([[ $WEBSERVER == nginx ]] && echo "Web server (nginx), also the panel's own" || echo "The panel's own web server (nginx)")" nginx
 for e in $(db_engines | tr ',' ' '); do
     case $e in
         mysql) pkg_group "MariaDB (MySQL) database server" mariadb-server php-mysql ;;
@@ -439,7 +458,8 @@ case $(db_engines) in
 esac
 say "Packages:"
 for i in "${!PKG_LABELS[@]}"; do say "  - ${PKG_LABELS[$i]} ${D}(${PKG_LISTS[$i]})${N}"; done
-say "Installs:   /usr/local/bin/mycpanel-agent, $PREFIX, services mycpanel-agent, -queue, -queue-backups, -scheduler, -reverb"
+say "Installs:   /usr/local/bin/mycpanel-agent, $PREFIX, services mycpanel-agent, -web, -panel-php, -queue, -queue-long, -queue-backups, -scheduler, -reverb"
+say "            the system account $PANEL_USER, which only the panel uses"
 has_feature firewall && say "Firewall:   only what the features need, the panel port and SSH; everything else closed"
 say "Also:       automatic security updates (unattended-upgrades)"
 if [[ -z "$ASSUME_YES" ]]; then
@@ -463,13 +483,15 @@ if has_feature mail; then
     echo "postfix postfix/mailname string ${HOSTNAME_:-$(hostname -f)}" | debconf-set-selections
 fi
 task "Updating the package lists" apt-get update -q
+# with Apache, the distribution's nginx service must not start: only the
+# panel's own instance (mycpanel-web) runs
+if [[ $WEBSERVER == apache ]]; then run systemctl mask nginx.service; fi
 for i in "${!PKG_LABELS[@]}"; do
     read -ra group <<< "${PKG_LISTS[$i]}"
     task "${PKG_LABELS[$i]}" apt-get install -y -q --no-install-recommends "${group[@]}"
 done
 PHP=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
 [[ $(php -r 'echo PHP_VERSION_ID;') -ge 80401 ]] || die "PHP $PHP is installed; the panel needs 8.4.1 or newer"
-PHP_SOCK=/run/php/php$PHP-fpm.sock
 ok "PHP $PHP"
 if [[ $WEBSERVER == apache ]]; then
     run a2enmod -q proxy proxy_fcgi proxy_http headers ssl http2 rewrite setenvif
@@ -481,14 +503,6 @@ else
     rm -f /etc/nginx/sites-enabled/default
     WEB_SERVICE=nginx
 fi
-# the panel's PHP (the distribution's FPM master; accounts get their own)
-cat > "/etc/php/$PHP/fpm/conf.d/90-mycpanel-panel.ini" <<EOF
-; managed-by: mycpanel installer: the panel's own PHP
-upload_max_filesize = 2G
-post_max_size = 2G
-memory_limit = 512M
-max_execution_time = 3600
-EOF
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -532,7 +546,8 @@ ok "release $VERSION, signature and checksums verified"
 
 # ---- backup (upgrades) ------------------------------------------------------
 
-UNITS="mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb mycpanel-broadcast"
+PANEL_UNITS="mycpanel-panel-php mycpanel-web mycpanel-queue mycpanel-queue-long-1 mycpanel-queue-long-2 mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb mycpanel-broadcast"
+UNITS="mycpanel-agent $PANEL_UNITS"
 if [[ -n "$INSTALLED" ]]; then
     step "Backing up ${PREV_VERSION:-the installed version}"
     report running "backing up"
@@ -543,6 +558,7 @@ if [[ -n "$INSTALLED" ]]; then
         if [[ -f /etc/systemd/system/$u.service ]]; then cp -a "/etc/systemd/system/$u.service" "$bk/units/"; fi
     done
     readlink "$PREFIX/current" > "$bk/current"
+    cp -a "/etc/php/$PHP/fpm/conf.d/90-mycpanel-panel.ini" "$bk/panel.ini" 2>/dev/null || true
     cp -a "$PREFIX/shared/.env" "$bk/env"
     db=$PREFIX/shared/database/database.sqlite
     if [[ -s $db ]]; then
@@ -562,12 +578,23 @@ fi
 rollback() {
     set -x
     local bk=$BACKUP
+    # the account the previous version's panel ran as (www-data before 0.3)
+    local user u
+    user=$(sed -n 's/^User=//p' "$bk/units/mycpanel-queue.service")
+    user=${user:-www-data}
+    for u in $PANEL_UNITS; do systemctl stop "$u" || true; done
+    for u in $UNITS; do
+        if [[ ! -f $bk/units/$u.service && -f /etc/systemd/system/$u.service ]]; then
+            systemctl disable --now "$u" || true
+            rm -f "/etc/systemd/system/$u.service"
+        fi
+    done
     install -m 0755 "$bk/mycpanel-agent" /usr/local/bin/mycpanel-agent.old && mv -f /usr/local/bin/mycpanel-agent.old /usr/local/bin/mycpanel-agent
     cp -a "$bk"/units/*.service /etc/systemd/system/
     rm -rf /etc/mycpanel.failed && mv /etc/mycpanel /etc/mycpanel.failed && tar -xzf "$bk/etc-mycpanel.tgz" -C /etc && rm -rf /etc/mycpanel.failed
     cp -a "$bk/env" "$PREFIX/shared/.env"
     if [[ -f $bk/database.sqlite ]]; then
-        install -o www-data -g www-data -m 0640 "$bk/database.sqlite" "$PREFIX/shared/database/database.sqlite.old"
+        install -o "$user" -g "$user" -m 0640 "$bk/database.sqlite" "$PREFIX/shared/database/database.sqlite.old"
         mv -f "$PREFIX/shared/database/database.sqlite.old" "$PREFIX/shared/database/database.sqlite"
         rm -f "$PREFIX/shared/database/database.sqlite-wal" "$PREFIX/shared/database/database.sqlite-shm"
     fi
@@ -575,14 +602,23 @@ rollback() {
     # (errexit does not apply here: the steps that matter are checked)
     old=$(cat "$bk/current")
     [[ -d $old ]] || { echo "the previous release $old is gone"; return 1; }
+    chown -R "$user:$user" "$PREFIX/shared/storage" "$PREFIX/shared/database" "$old/web/bootstrap/cache"
+    chown "$user:adm" /var/log/mycpanel/panel-auth.log
+    if [[ $user == www-data ]]; then
+        chown root:root "$PREFIX" && chmod 0755 "$PREFIX" "$PREFIX/shared/storage"
+        if [[ -f $bk/panel.ini ]]; then cp -a "$bk/panel.ini" "/etc/php/$PHP/fpm/conf.d/90-mycpanel-panel.ini"; fi
+    fi
     ln -sfn "$old" "$PREFIX/current.old" && mv -Tf "$PREFIX/current.old" "$PREFIX/current"
     systemctl daemon-reload
-    systemctl reload "php${PHP:-}-fpm" 2>/dev/null || systemctl reload 'php*-fpm' || true
-    for u in $UNITS; do systemctl restart "$u" || true; done
+    systemctl restart "php${PHP:-}-fpm" 2>/dev/null || systemctl restart 'php*-fpm' || true
+    systemctl restart mycpanel-agent || true
     local i
     for i in $(seq 1 60); do
         curl -sf --unix-socket "$SOCK" http://agent/v1/health >/dev/null && break
         sleep 0.5
+    done
+    for u in $PANEL_UNITS; do
+        if [[ -f /etc/systemd/system/$u.service ]]; then systemctl restart "$u" || true; fi
     done
     curl -sf --unix-socket "$SOCK" http://agent/v1/health
 }
@@ -593,16 +629,20 @@ step "Installing the agent"
 report running "installing $VERSION"
 install -m 0755 "$DL/mycpanel-agent-linux-$ARCH" /usr/local/bin/mycpanel-agent.new
 mv -f /usr/local/bin/mycpanel-agent.new /usr/local/bin/mycpanel-agent
-WEB_UID=$(id -u www-data)
-WEB_GID=$(getent group www-data | cut -d: -f3)
+if ! id -u "$PANEL_USER" >/dev/null 2>&1; then
+    run useradd --system --user-group --no-create-home --home-dir "$PREFIX" --shell /usr/sbin/nologin "$PANEL_USER"
+fi
+PANEL_UID=$(id -u "$PANEL_USER")
+PANEL_GID=$(getent group "$PANEL_USER" | cut -d: -f3)
 mkdir -p /etc/mycpanel /var/log/mycpanel
 touch /var/log/mycpanel/panel-auth.log
-chown www-data:adm /var/log/mycpanel/panel-auth.log
+chown "$PANEL_USER:adm" /var/log/mycpanel/panel-auth.log
 chmod 0640 /var/log/mycpanel/panel-auth.log
 
-flags=(--socket "$SOCK" --socket-gid "$WEB_GID" --allowed-uids "0,$WEB_UID" --webserver "$WEBSERVER" --web-group www-data
+flags=(--socket "$SOCK" --socket-gid "$PANEL_GID" --allowed-uids "0,$PANEL_UID" --webserver "$WEBSERVER" --web-group www-data
     --acme-email "$ACME_EMAIL" --panel-root "$PREFIX/current/web/public" --panel-port "$PANEL_PORT"
-    --panel-php-socket "$PHP_SOCK" --panel-reverb-port 8081 --panel-auth-log /var/log/mycpanel/panel-auth.log --updates)
+    --panel-user "$PANEL_USER" --panel-php-socket "$PANEL_PHP_SOCK" --panel-reverb-port 8081 --panel-auth-log /var/log/mycpanel/panel-auth.log --updates)
+if [[ $WEBSERVER == apache && $HTACCESS == yes ]]; then flags+=(--apache-htaccess); fi
 if [[ -n "$HOSTNAME_" ]]; then flags+=(--panel-host "$HOSTNAME_"); fi
 if [[ -n "$ACME_DIRECTORY" ]]; then flags+=(--acme-directory "$ACME_DIRECTORY"); fi
 if [[ -n "$UPDATE_API" ]]; then flags+=(--update-api "$UPDATE_API"); fi
@@ -627,10 +667,10 @@ if has_feature mail; then rw+=(-/var/lib/postsrsd -/var/lib/rspamd -/var/spool/p
     echo
     echo "[Service]"
     echo "ExecStart=/usr/local/bin/mycpanel-agent ${flags[*]}"
-    # systemd creates /run/mycpanel as root:root 0750: the panel (www-data) must
+    # systemd creates /run/mycpanel as root:root 0750: the panel must
     # reach the socket inside it, so the directory gets the panel's group. Not
     # Group= on the agent, which would change the group the whole agent runs as.
-    echo "ExecStartPost=/usr/bin/chgrp www-data /run/mycpanel"
+    echo "ExecStartPost=/usr/bin/chgrp $PANEL_USER /run/mycpanel"
     cat <<'EOF'
 RuntimeDirectory=mycpanel
 RuntimeDirectoryMode=0750
@@ -666,7 +706,7 @@ mkdir -p "$PREFIX/releases" "$SHARED/storage" "$SHARED/database"
 rm -rf "$REL.new"
 mkdir -p "$REL.new"
 run tar -xzf "$DL/$WEB_TGZ" -C "$REL.new" --no-same-owner --no-same-permissions
-# www-data runs the panel from here: readable by all, writable by root only
+# the panel's account runs it from here: writable by root only
 chmod -R u+rwX,go+rX,go-w "$REL.new"
 rm -rf "$REL"
 mv "$REL.new" "$REL"
@@ -678,8 +718,14 @@ rm -rf "$W/storage" && ln -s "$SHARED/storage" "$W/storage"
 touch "$SHARED/database/database.sqlite"
 ln -sfn "$SHARED/.env" "$W/.env"
 chown -R root:root "$REL"
-chown -R www-data:www-data "$SHARED/storage" "$SHARED/database" "$W/bootstrap/cache"
-chmod 0750 "$SHARED/database"
+# (an upgrade from before 0.3 also moves what www-data owned to the panel's account)
+systemctl stop $PANEL_UNITS 2>/dev/null || true
+chown -R "$PANEL_USER:$PANEL_USER" "$SHARED/storage" "$SHARED/database" "$W/bootstrap/cache"
+chmod 0750 "$SHARED/database" "$SHARED/storage"
+# nobody else, the sites' web server included, gets into the panel's folder
+chown "root:$PANEL_USER" "$PREFIX"
+chmod 0750 "$PREFIX"
+rm -f "/etc/php/$PHP/fpm/conf.d/90-mycpanel-panel.ini"
 
 envset() { # envset KEY VALUE: set unless already set
     grep -q "^$1=" "$SHARED/.env" || echo "$1=$2" >> "$SHARED/.env"
@@ -719,10 +765,10 @@ envset REQUIRE_ADMIN_2FA true
 envforce FAILED_LOGIN_LOG /var/log/mycpanel/panel-auth.log
 if has_feature mail; then envset MAIL_MAILER sendmail; else envset MAIL_MAILER log; fi
 envset MAIL_FROM_ADDRESS "mycpanel@${HOSTNAME_:-$(hostname -f)}"
-chown root:www-data "$SHARED/.env"
+chown "root:$PANEL_USER" "$SHARED/.env"
 chmod 0640 "$SHARED/.env"
 
-artisan() { runuser -u www-data -- "php$PHP" "$W/artisan" "$@"; }
+artisan() { runuser -u "$PANEL_USER" -- "php$PHP" "$W/artisan" "$@"; }
 panel_caches() { artisan optimize:clear && artisan config:cache && artisan route:cache && artisan view:cache; }
 task "Setting up the panel's database" artisan migrate --force
 task "Caching the panel's configuration, routes and views" panel_caches
@@ -736,6 +782,10 @@ step "Starting services"
 unit() { # unit NAME DESCRIPTION COMMAND...
     local name=$1 desc=$2
     shift 2
+    # what sends mail must be able to run postdrop, which is setgid: with
+    # NoNewPrivileges sendmail fails, and keeps trying for ever
+    local nnp=yes
+    case $name in mycpanel-queue*|mycpanel-scheduler) nnp=no ;; esac
     cat > "/etc/systemd/system/$name.service" <<EOF
 # managed-by: mycpanel installer
 [Unit]
@@ -743,12 +793,12 @@ Description=mycpanel: $desc
 After=network.target mycpanel-agent.service
 
 [Service]
-User=www-data
+User=$PANEL_USER
 WorkingDirectory=$PREFIX/current/web
 ExecStart=/usr/bin/php$PHP $PREFIX/current/web/artisan $*
 Restart=always
 RestartSec=3
-NoNewPrivileges=yes
+NoNewPrivileges=$nnp
 PrivateTmp=yes
 
 [Install]
@@ -756,22 +806,99 @@ WantedBy=multi-user.target
 EOF
 }
 unit mycpanel-queue "queue worker" queue:work --queue=default --tries=3 --max-time=3600
+unit mycpanel-queue-long-1 "worker for long jobs" queue:work long --queue=long --timeout=7600 --max-time=3600
+unit mycpanel-queue-long-2 "worker for long jobs" queue:work long --queue=long --timeout=7600 --max-time=3600
 unit mycpanel-queue-backups "backup and restore worker" queue:work backups --queue=backups --timeout=22000
 unit mycpanel-scheduler "scheduler" schedule:work
 unit mycpanel-reverb "live updates (Reverb)" reverb:start --host=127.0.0.1 --port=8081
 unit mycpanel-broadcast "monitoring broadcaster" mycpanel:broadcast-monitoring
+# the panel's PHP: its own FPM, run entirely as the panel's account. About
+# 100 MB of memory per worker at most times: from 10 on 1 GB to 40.
+children=$(awk '/MemTotal/ {n=int($2/1024/150); print (n<10)?10:(n>40)?40:n}' /proc/meminfo)
+cat > /etc/mycpanel/panel-php.conf <<EOF
+; managed-by: mycpanel installer: the panel's own PHP-FPM
+[global]
+error_log = syslog
+syslog.ident = mycpanel-panel-php
+
+[panel]
+listen = $PANEL_PHP_SOCK
+listen.mode = 0600
+pm = dynamic
+pm.max_children = $children
+pm.start_servers = 3
+pm.min_spare_servers = 2
+pm.max_spare_servers = 6
+pm.max_requests = 1000
+php_admin_value[upload_max_filesize] = 2G
+php_admin_value[post_max_size] = 2G
+php_admin_value[memory_limit] = 512M
+php_admin_value[max_execution_time] = 3600
+php_admin_value[max_input_time] = 3600
+php_admin_flag[display_errors] = off
+php_admin_flag[expose_php] = off
+EOF
+cat > /etc/systemd/system/mycpanel-panel-php.service <<EOF
+# managed-by: mycpanel installer
+[Unit]
+Description=mycpanel: the panel's PHP
+After=network.target
+
+[Service]
+Type=notify
+User=$PANEL_USER
+ExecStart=/usr/sbin/php-fpm$PHP --nodaemonize --fpm-config /etc/mycpanel/panel-php.conf
+ExecReload=/bin/kill -USR2 \$MAINPID
+RuntimeDirectory=mycpanel-panel
+RuntimeDirectoryMode=0700
+Restart=always
+RestartSec=2
+PrivateTmp=yes
+# (no PrivateDevices: it implies NoNewPrivileges here, and the panel sends mail)
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > /etc/systemd/system/mycpanel-web.service <<EOF
+# managed-by: mycpanel installer
+[Unit]
+Description=mycpanel: the panel's web server
+After=network.target mycpanel-agent.service mycpanel-panel-php.service
+
+[Service]
+ExecStart=/usr/sbin/nginx -c $STATE/panel-web/nginx.conf -g "daemon off;"
+ExecReload=/bin/kill -HUP \$MAINPID
+KillSignal=SIGQUIT
+TimeoutStopSec=5
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=$STATE/panel-web
+
+[Install]
+WantedBy=multi-user.target
+EOF
 run systemctl daemon-reload
-declare -A UNIT_DESC=([mycpanel-agent]="the agent" [mycpanel-queue]="queue worker" [mycpanel-queue-backups]="backup worker"
+declare -A UNIT_DESC=([mycpanel-agent]="the agent" [mycpanel-panel-php]="the panel's PHP" [mycpanel-web]="the panel's web server"
+    [mycpanel-queue-long-1]="long jobs" [mycpanel-queue-long-2]="long jobs" [mycpanel-queue]="queue worker" [mycpanel-queue-backups]="backup worker"
     [mycpanel-scheduler]="scheduler" [mycpanel-reverb]="live updates" [mycpanel-broadcast]="monitoring broadcaster")
-for u in mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb mycpanel-broadcast; do
-    run systemctl enable "$u"
-    task "$u (${UNIT_DESC[$u]})" systemctl restart "$u"
-done
+for u in $UNITS; do run systemctl enable "$u"; done
+# the agent first: it writes the configuration of the panel's web server
+task "mycpanel-agent (${UNIT_DESC[mycpanel-agent]})" systemctl restart mycpanel-agent
 wait_agent() { for _ in $(seq 1 60); do [[ -S $SOCK ]] && agent GET /v1/health >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
 spin "Waiting for the agent to answer" wait_agent || { journalctl -u mycpanel-agent -n 30 --no-pager >&2; die "the agent did not start (journalctl -u mycpanel-agent)"; }
-# the check above runs as root; the panel runs as www-data and must get through too
-runuser -u www-data -- curl -sf --max-time 10 --unix-socket "$SOCK" http://agent/v1/health >/dev/null ||
-    die "the panel's user (www-data) cannot reach the agent at $SOCK (ls -ld $(dirname "$SOCK") $SOCK)"
+for u in $PANEL_UNITS; do
+    task "$u (${UNIT_DESC[$u]})" systemctl restart "$u"
+done
+# the check above runs as root; the panel's account must get through too
+runuser -u "$PANEL_USER" -- curl -sf --max-time 10 --unix-socket "$SOCK" http://agent/v1/health >/dev/null ||
+    die "the panel's user ($PANEL_USER) cannot reach the agent at $SOCK (ls -ld $(dirname "$SOCK") $SOCK)"
 running=$(agent GET /v1/health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 [[ $running == "${VERSION%-dev*}" ]] || die "the agent reports version $running, not ${VERSION%-dev*}"
 ok "agent $running and the panel's workers are running"
@@ -781,12 +908,12 @@ ok "agent $running and the panel's workers are running"
 step "First administrator"
 SETUP_LINK=""
 if [[ -z "$INSTALLED" ]]; then
-    out=$(runuser -u www-data -- "php$PHP" "$W/artisan" mycpanel:make-admin "$ADMIN_EMAIL" --setup-link 2>&1) || die "creating the admin failed: $out"
+    out=$(runuser -u "$PANEL_USER" -- "php$PHP" "$W/artisan" mycpanel:make-admin "$ADMIN_EMAIL" --setup-link 2>&1) || die "creating the admin failed: $out"
     log "$(echo "$out" | head -1)"
     SETUP_LINK=$(echo "$out" | grep -o 'https\?://[^ ]*reset-password[^ ]*' | head -1)
     ok "$ADMIN_EMAIL"
 else
-    say "kept (a new password link: php$PHP $W/artisan mycpanel:make-admin $ADMIN_EMAIL --setup-link)"
+    say "kept (a new password link: runuser -u $PANEL_USER -- php$PHP $W/artisan mycpanel:make-admin $ADMIN_EMAIL --setup-link)"
 fi
 
 if has_feature firewall; then
@@ -824,8 +951,8 @@ fi
 
 step "Checking the result"
 code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "${HOSTNAME_:-localhost}:$PANEL_PORT:127.0.0.1" "https://${HOSTNAME_:-localhost}:$PANEL_PORT/up" || true)
-[[ $code == 200 ]] && ok "the panel answers on port $PANEL_PORT" || die "the panel does not answer on port $PANEL_PORT (HTTP $code): see $LOG and journalctl -u $WEB_SERVICE"
-for u in mycpanel-agent mycpanel-queue mycpanel-queue-backups mycpanel-scheduler mycpanel-reverb "$WEB_SERVICE" "php$PHP-fpm"; do
+[[ $code == 200 ]] && ok "the panel answers on port $PANEL_PORT" || die "the panel does not answer on port $PANEL_PORT (HTTP $code): see $LOG and journalctl -u mycpanel-web -u mycpanel-panel-php"
+for u in $UNITS "$WEB_SERVICE" "php$PHP-fpm"; do
     systemctl is-active --quiet "$u" && ok "$u" || warn "$u is not running (journalctl -u $u)"
 done
 if has_feature limits && ! quotaon -pu / 2>/dev/null | grep -q "is on"; then
@@ -841,6 +968,7 @@ ACME_EMAIL=$(printf '%q' "$ACME_EMAIL")
 WEBSERVER=$(printf '%q' "$WEBSERVER")
 FEATURES=$(printf '%q' "$FEATURES")
 PANEL_PORT=$(printf '%q' "$PANEL_PORT")
+HTACCESS=$(printf '%q' "$HTACCESS")
 ACME_DIRECTORY=$(printf '%q' "$ACME_DIRECTORY")
 UPDATE_API=$(printf '%q' "$UPDATE_API")
 EOF

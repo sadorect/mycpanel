@@ -1,11 +1,11 @@
 // Package sitelogs shows a site's logs to its owner and works out visitor
 // statistics from its access logs.
 //
-// The log folder belongs to the site's account, so its owner could put a
-// symbolic link there in place of a log (to /etc/shadow, say) and have the
-// agent read it. Every file is therefore opened with openat2 and
-// RESOLVE_NO_SYMLINKS (no link anywhere in the path), must be a regular
-// file and must have a single name (no hard link to another file).
+// The log folder is root's, but the PHP error log in it belongs to the
+// site's account, and before 0.3 so did the folder: its owner could have put
+// a symbolic link in place of a log and have the agent read it. Every file is therefore opened without following a link
+// anywhere in the path, must be a regular file and must have a single name
+// (no hard link to another file).
 package sitelogs
 
 import (
@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unsafe"
 
 	"github.com/sadorect/mycpanel/agent/internal/domains"
 )
@@ -38,48 +37,59 @@ const (
 	maxLineLen = 4096
 )
 
+const oPath = 0x200000 // O_PATH, which package syscall lacks
+
 // Sites finds a site's log folder.
 type Sites interface {
 	LogDir(domain string) (string, error)
 }
 
-const (
-	sysOpenat2          = 437
-	resolveNoMagiclinks = 0x02
-	resolveNoSymlinks   = 0x04
-)
-
-// atFDCWD: paths are absolute (a variable: a negative constant cannot become a uintptr)
-var atFDCWD = -100
-
-type openHow struct{ flags, mode, resolve uint64 }
-
-// openSafe opens path for reading, refusing symbolic links anywhere in it,
-// anything but a regular file and files with more than one name.
+// openSafe opens path (absolute) for reading, refusing symbolic links
+// anywhere in it, anything but a regular file and files with more than one
+// name. It opens one folder after the other without following links; the
+// openat2 call that does this in one step is not available to the agent,
+// whose service has RestrictSUIDSGID=yes.
 func openSafe(path string) (*os.File, error) {
-	b, err := syscall.BytePtrFromString(path)
+	if !filepath.IsAbs(path) {
+		return nil, domains.Invalid("the log path must be absolute")
+	}
+	const flags = syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
+	openat := func(dir int, name string, how int) (int, error) {
+		for {
+			fd, err := syscall.Openat(dir, name, how, 0)
+			if err != syscall.EINTR {
+				return fd, err
+			}
+		}
+	}
+	dir, err := syscall.Open("/", syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
-	how := openHow{flags: uint64(syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOCTTY | syscall.O_NONBLOCK), resolve: resolveNoSymlinks | resolveNoMagiclinks}
-	var fd uintptr
-	for i := 0; ; i++ {
-		r, _, e := syscall.Syscall6(sysOpenat2, uintptr(atFDCWD), uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(&how)), unsafe.Sizeof(how), 0, 0)
-		if (e == syscall.EINTR || e == syscall.EAGAIN) && i < 100 {
-			continue
+	parts := strings.Split(strings.Trim(filepath.Clean(path), "/"), "/")
+	fd := -1
+	for i, name := range parts {
+		how := flags | syscall.O_NOCTTY | syscall.O_NONBLOCK
+		if i < len(parts)-1 {
+			how = flags | oPath | syscall.O_DIRECTORY
 		}
-		if e == syscall.ELOOP || e == syscall.EXDEV {
+		next, err := openat(dir, name, how)
+		if err == syscall.ENOTDIR && i < len(parts)-1 {
+			// a link, or a file, where a folder should be
+			err = syscall.ELOOP
+		}
+		syscall.Close(dir)
+		if err == syscall.ELOOP {
 			return nil, domains.Invalid("the log path contains a symbolic link: refusing to read it")
 		}
-		if e != 0 {
-			return nil, &os.PathError{Op: "open", Path: path, Err: e}
+		if err != nil {
+			return nil, &os.PathError{Op: "open", Path: path, Err: err}
 		}
-		fd = r
-		break
+		dir, fd = next, next
 	}
-	f := os.NewFile(fd, path)
+	f := os.NewFile(uintptr(fd), path)
 	var st syscall.Stat_t
-	if err := syscall.Fstat(int(fd), &st); err != nil {
+	if err := syscall.Fstat(fd, &st); err != nil {
 		f.Close()
 		return nil, err
 	}

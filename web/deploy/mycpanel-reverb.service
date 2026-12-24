@@ -3,8 +3,8 @@ Description=mycpanel web: reverb:start
 After=network.target
 
 [Service]
-# Adjust the user and path to where web/ is deployed.
-User=www-data
+# The panel's own account (never the web server's); adjust the path to where web/ is deployed.
+User=mycpanel
 WorkingDirectory=/var/www/mycpanel/web
 ExecStart=/usr/bin/php artisan reverb:start
 Restart=always

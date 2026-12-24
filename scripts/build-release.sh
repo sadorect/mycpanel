@@ -30,7 +30,7 @@ if [[ -z "${ALLOW_DIRTY:-}" ]] && [[ -n "$(git -C "$ROOT" status --porcelain -- 
     echo "uncommitted changes in agent/, web/ or scripts/ (ALLOW_DIRTY=1 builds them anyway)" >&2
     exit 1
 fi
-# the installer extracts as root and runs the panel as www-data: whatever the
+# the installer extracts as root and runs the panel as its own account: whatever the
 # caller's umask, the files must be readable by others
 umask 022
 rm -rf "$OUT"

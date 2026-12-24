@@ -227,3 +227,42 @@ func writeGz(t *testing.T, p, s string) {
 	_ = z.Close()
 	_ = f.Close()
 }
+
+func TestReportIsReusedForAWhile(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	s := &Stats{StateDir: t.TempDir(), Sites: fakeSites{"shop.test": dir}, Now: func() time.Time { return now }, CacheFor: time.Minute}
+	log := filepath.Join(dir, "access.log")
+	add := func() {
+		f, _ := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		f.WriteString(line(now, "203.0.113.9", "/", 200, 10, "-", firefox))
+		f.Close()
+		os.Chtimes(log, now, now)
+	}
+	count := func() int {
+		r, err := s.Report("shop.test", 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Totals.Requests
+	}
+	add()
+	if n := count(); n != 1 {
+		t.Fatal(n)
+	}
+	add()
+	if n := count(); n != 1 {
+		t.Errorf("worked out again within a minute: %d", n)
+	}
+	now = now.Add(61 * time.Second)
+	if n := count(); n != 2 {
+		t.Errorf("stale after a minute: %d", n)
+	}
+	add()
+	if err := s.Forget("shop.test"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 3 {
+		t.Errorf("a removed site's report was reused: %d", n)
+	}
+}

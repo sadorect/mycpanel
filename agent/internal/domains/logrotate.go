@@ -107,3 +107,40 @@ func (m *Manager) pruneBackups(domain string) error {
 	}
 	return nil
 }
+
+// siteLogsRotate rotates every site's web and PHP logs. Their folders are
+// root's and not writable by the accounts, so no "su" is needed.
+func (m *Manager) siteLogsRotate() string {
+	return managedMarker + ` (do not edit: changes are overwritten)
+` + m.logBase() + `/*/*.log {
+    daily
+    maxsize 100M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
+`
+}
+
+// EnsureLogs prepares the folder of the sites' logs and its rotation.
+func (m *Manager) EnsureLogs() error {
+	if err := os.MkdirAll(m.logBase(), 0o711); err != nil {
+		return err
+	}
+	if m.LogrotateDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(m.LogrotateDir, 0o755); err != nil {
+		return err
+	}
+	// no account can be called this: names have no dot
+	file := filepath.Join(m.LogrotateDir, "mycpanel-site.logs")
+	want := m.siteLogsRotate()
+	if b, err := os.ReadFile(file); err == nil && string(b) == want {
+		return nil
+	}
+	return writeAtomic(file, []byte(want), 0o644)
+}

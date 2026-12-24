@@ -88,9 +88,11 @@ func main() {
 	appsOn := flag.Bool("apps", false, "enable app processes for sites: Laravel queue workers, Horizon, Reverb, Octane, and Go/Rust/Node… apps behind the site (needs --webserver)")
 	firewallOn := flag.Bool("firewall", false, "manage the firewall (nftables) and fail2ban: only the ports the enabled features need, plus the administrator's rules")
 	panelPort := flag.Int("panel-port", 0, "TCP port the panel is served on (default 8443 with --panel-root; opened by --firewall)")
-	panelRoot := flag.String("panel-root", "", "serve the panel: its public/ folder (e.g. /var/www/mycpanel/web/public); the agent writes its vhost and gets its certificate (needs --webserver)")
+	panelRoot := flag.String("panel-root", "", "serve the panel: its public/ folder (e.g. /var/www/mycpanel/web/public); the agent writes the configuration of its nginx (mycpanel-web.service) and gets its certificate (needs --webserver)")
 	panelHost := flag.String("panel-host", "", "the panel's hostname (Let's Encrypt certificate with --acme-email); empty: reached by IP address with a self-signed certificate")
-	panelPHP := flag.String("panel-php-socket", "", "PHP-FPM socket the panel runs on (default: the newest /run/php/phpX.Y-fpm.sock)")
+	panelPHP := flag.String("panel-php-socket", "", "PHP-FPM socket the panel runs on (default /run/mycpanel-panel/php-fpm.sock)")
+	htaccess := flag.Bool("apache-htaccess", false, "let Apache sites use .htaccess files; Apache applies them as the user that serves every account, so only for servers whose accounts all trust each other")
+	panelUser := flag.String("panel-user", "mycpanel", "the panel's own account: its nginx and PHP run as it (never the sites' web server's)")
 	updatesOn := flag.Bool("updates", false, "let the panel install new signed releases (and install them automatically when that is turned on)")
 	updateAPI := flag.String("update-api", "https://api.github.com/repos/sadorect/mycpanel", "where releases are listed (GitHub's releases API)")
 	updatePub := flag.String("update-pubkey", "", "PEM Ed25519 key releases must be signed with (default: the key built into this agent)")
@@ -166,8 +168,14 @@ func main() {
 			out, _ := exec.Command("nginx", "-v").CombinedOutput()
 			web.HTTP2On = domains.NginxHTTP2On(string(out))
 		}
+		web.Htaccess = *htaccess
+		siteLogs := "/var/log/mycpanel/sites"
+		if *sandbox != "" {
+			siteLogs = "" // below the sandbox
+		}
 		s.Domains = &domains.Manager{
 			Web: web, PHP: php, HomeBase: home, Users: users, Run: run,
+			LogBase:  siteLogs,
 			StateDir: filepath.Join(state, "domains"), BackupDir: filepath.Join(state, "backups"),
 			LogrotateDir: filepath.Join(etc, "logrotate.d"),
 			// protected folders' password files: the web server's group reads them
@@ -176,8 +184,11 @@ func main() {
 		if g, err := user.LookupGroup(*webGroup); err == nil && *sandbox == "" {
 			s.Domains.AuthGID, _ = strconv.Atoi(g.Gid)
 		}
+		if err := s.Domains.EnsureLogs(); err != nil {
+			log.Printf("preparing the sites' log folder: %v", err)
+		}
 		// visitor statistics from the access logs; finished days are kept
-		s.Stats = &sitelogs.Stats{StateDir: filepath.Join(state, "stats"), Sites: s.Domains}
+		s.Stats = &sitelogs.Stats{StateDir: filepath.Join(state, "stats"), Sites: s.Domains, CacheFor: time.Minute}
 		s.Domains.DomainRemoveSteps = chainSteps(s.Domains.DomainRemoveSteps, statsRemoval(s.Stats))
 		if res, err := s.Domains.MigrateLegacyPools(); err != nil {
 			log.Printf("moving sites to per-site PHP pools FAILED (old layout restored, sites keep working): %v", err)
@@ -612,14 +623,22 @@ func main() {
 		}
 		setupMail(s, *stateDir, *sandbox)
 	}
+	if s.Domains != nil {
+		// after certificates are set up: the vhosts name them
+		if res, err := s.Domains.RefreshSites(); err != nil {
+			log.Printf("updating the sites' configuration FAILED (the old one was put back, sites keep working): %v", err)
+		} else if res != nil {
+			log.Printf("updated the sites' configuration: %s", strings.Join(res.Steps, "; "))
+		}
+	}
 	if *panelRoot != "" {
 		if s.Domains == nil {
-			log.Fatal("--panel-root needs --webserver: the panel is served by the same web server")
+			log.Fatal("--panel-root needs --webserver: that web server answers for its hostname on port 80")
 		}
 		if *panelPort == 0 {
 			*panelPort = 8443
 		}
-		setupPanel(s, *stateDir, *sandbox, *panelHost, *panelPort, *panelRoot, *panelPHP, *panelReverb)
+		setupPanel(s, *stateDir, *sandbox, *panelHost, *panelPort, *panelRoot, *panelPHP, *panelUser, *panelReverb)
 	}
 	if *appsOn {
 		if s.Domains == nil {

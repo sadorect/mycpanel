@@ -77,7 +77,9 @@ type Manager struct {
 	// at this server's name servers ("" = fine or cannot tell).
 	DelegationNote func(domain string) string
 	Users          Users
-	Run            execx.Runner
+	// LogBase holds a folder of logs per site (default: /var/log/mycpanel/sites).
+	LogBase string
+	Run     execx.Runner
 	// Certs is nil when HTTPS is not configured.
 	Certs CertIssuer
 	// Resolve looks up a host name (net.LookupHost if nil); used to check
@@ -181,8 +183,45 @@ func (m *Manager) docRoot(domain, user, webDir string) string {
 	return d
 }
 
-func (m *Manager) logDir(domain, user string) string {
-	return filepath.Join(m.siteDir(domain, user), "logs")
+// logDir is outside the account's home: the web server and PHP-FPM open
+// these files as root, so the folder (and every folder above it) must be
+// one the account cannot change.
+func (m *Manager) logDir(domain, _ string) string { return filepath.Join(m.logBase(), domain) }
+
+func (m *Manager) logBase() string {
+	if m.LogBase != "" {
+		return m.LogBase
+	}
+	return filepath.Join(filepath.Dir(m.HomeBase), "var", "log", "mycpanel", "sites")
+}
+
+// makeLogDir creates a site's log folder: root's, readable by the account's
+// group. The PHP error log is written by the account's own PHP, so that
+// file belongs to it.
+func (m *Manager) makeLogDir(domain, user string) error {
+	if err := os.MkdirAll(m.logBase(), 0o711); err != nil {
+		return err
+	}
+	dir := m.logDir(domain, user)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if err := m.Users.ChownRoot(dir, user); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "php-error.log")
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return m.Users.Chown(file, user)
 }
 
 func (m *Manager) confPaths(domain string) (conf, link string) {
@@ -660,15 +699,19 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 				if err := os.MkdirAll(docRoot, 0o755); err != nil {
 					return err
 				}
-				if err := os.Mkdir(logDir, 0o750); err != nil {
+				// logs of an earlier site of this name are not this owner's
+				if err := os.RemoveAll(logDir); err != nil {
+					return err
+				}
+				if err := m.makeLogDir(spec.Domain, spec.User); err != nil {
 					return err
 				}
 				idx := filepath.Join(docRoot, idxName)
 				if err := writeAtomic(idx, []byte(idxBody), 0o644); err != nil {
 					return err
 				}
-				// chown every path from the site dir down to the docroot, plus logs and index
-				paths := []string{logDir, idx}
+				// chown every path from the site dir down to the docroot, plus the index
+				paths := []string{idx}
 				for p := docRoot; ; p = filepath.Dir(p) {
 					paths = append(paths, p)
 					if p == siteDir {
@@ -683,7 +726,7 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 				return nil
 			},
 			// siteDir did not exist before (checked above), so this removes only what we made.
-			Undo: func() error { return os.RemoveAll(siteDir) },
+			Undo: func() error { return errors.Join(os.RemoveAll(siteDir), os.RemoveAll(logDir)) },
 		},
 	)
 	if spec.PHP != "" {
@@ -964,6 +1007,11 @@ func (m *Manager) Delete(spec DeleteSpec) (*Result, error) {
 			Do:   func() error { return m.Certs.Remove(rec.Domain) },
 		})
 	}
+
+	steps = append(steps, mutate.Step{
+		Desc: "remove the logs of " + rec.Domain,
+		Do:   func() error { return os.RemoveAll(m.logDir(rec.Domain, rec.User)) },
+	})
 
 	removing := false
 	if spec.RemoveUser {

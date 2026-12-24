@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"github.com/sadorect/mycpanel/agent/internal/keylock"
 	"github.com/sadorect/mycpanel/agent/internal/mutate"
 )
 
@@ -31,6 +32,8 @@ type Manager struct {
 	Now        func() time.Time
 	// Timeouts: statements are quick; dumps of big databases are not.
 	SQLTimeout, DumpTimeout time.Duration
+
+	queries keylock.Locks // statements run from the panel, per database
 
 	mu sync.Mutex
 }

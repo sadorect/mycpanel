@@ -24,6 +24,7 @@ import (
 	"github.com/sadorect/mycpanel/agent/internal/cron"
 	"github.com/sadorect/mycpanel/agent/internal/databases"
 	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"github.com/sadorect/mycpanel/agent/internal/links"
 )
 
 type Sites interface {
@@ -846,6 +847,7 @@ func (m *Manager) copyFiles(ctx context.Context, meta *Meta, a *Analysis, plan [
 	sort.Slice(rules, func(i, j int) bool { return len(rules[i].Prefix) > len(rules[j].Prefix) })
 	count := 0
 	var rewritten, skipped []string
+	made := map[string]*links.Tree{} // links made so far, per site
 	err := walk(ctx, filepath.Join(m.Dir, meta.ID, "source"), func(unit string, e *entry) error {
 		if unit == unitFeature {
 			return nil
@@ -883,7 +885,10 @@ func (m *Manager) copyFiles(ctx context.Context, meta *Meta, a *Analysis, plan [
 		switch e.kind {
 		case 'd', 'f':
 		case 'l':
-			if !safeLink(target, e.link) {
+			if made[rule.Domain] == nil {
+				made[rule.Domain] = &links.Tree{}
+			}
+			if !made[rule.Domain].Allow(target, e.link) {
 				if len(skipped) < 50 {
 					skipped = append(skipped, rule.Domain+": "+target+" (symbolic link pointing outside the site)")
 				}
@@ -947,26 +952,6 @@ func (m *Manager) copyFiles(ctx context.Context, meta *Meta, a *Analysis, plan [
 		return 0, nil, nil, fmt.Errorf("copying the files: %w", err)
 	}
 	return count, rewritten, skipped, nil
-}
-
-// safeLink: relative, and never climbing above the site directory.
-func safeLink(name, link string) bool {
-	if link == "" || strings.HasPrefix(link, "/") || strings.ContainsRune(link, 0) {
-		return false
-	}
-	depth := strings.Count(name, "/")
-	for _, part := range strings.Split(link, "/") {
-		switch part {
-		case "", ".":
-		case "..":
-			if depth--; depth < 0 {
-				return false
-			}
-		default:
-			depth++
-		}
-	}
-	return true
 }
 
 // undo reverses the journal (newest first), marking what it undid.

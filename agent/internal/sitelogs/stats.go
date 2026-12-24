@@ -2,6 +2,7 @@ package sitelogs
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"hash/fnv"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sadorect/mycpanel/agent/internal/domains"
+	"github.com/sadorect/mycpanel/agent/internal/keylock"
 )
 
 // Stats are worked out from a site's access logs (the "combined" format
@@ -26,7 +28,46 @@ type Stats struct {
 	StateDir string
 	Sites    Sites
 	Now      func() time.Time
-	mu       sync.Mutex
+	// CacheFor: a report is reused this long (0 = always worked out).
+	CacheFor time.Duration
+
+	locks   keylock.Locks // one report per site at a time
+	mu      sync.Mutex    // guards reports
+	reports map[string]cached
+}
+
+type cached struct {
+	at     time.Time
+	report *Report
+}
+
+// scanning bounds how many sites' logs are read at the same time.
+var scanning = make(chan struct{}, 2)
+
+func (s *Stats) cachedReport(key string, now time.Time) *Report {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.reports[key]; ok && now.Sub(c.at) >= 0 && now.Sub(c.at) < s.CacheFor {
+		return c.report
+	}
+	return nil
+}
+
+func (s *Stats) keep(key string, now time.Time, r *Report) {
+	if s.CacheFor <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reports == nil {
+		s.reports = map[string]cached{}
+	}
+	for k, c := range s.reports {
+		if now.Sub(c.at) >= s.CacheFor {
+			delete(s.reports, k)
+		}
+	}
+	s.reports[key] = cached{now, r}
 }
 
 // Day is one day of a site.
@@ -274,9 +315,16 @@ func (s *Stats) Report(domain string, days int) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.locks.Lock(context.Background(), domain)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	now := s.now()
+	key := domain + "|" + strconv.Itoa(days)
+	if r := s.cachedReport(key, now); r != nil {
+		return r, nil
+	}
 	today := now.Format("2006-01-02")
 	dates := make([]string, days)
 	for i := range dates {
@@ -302,7 +350,10 @@ func (s *Stats) Report(domain string, days int) (*Report, error) {
 	}
 	if len(need) > 0 {
 		start, _ := time.ParseInLocation("2006-01-02", earliest, now.Location())
-		if err := s.scan(dir, domain, start, need); err != nil {
+		scanning <- struct{}{}
+		err := s.scan(dir, domain, start, need)
+		<-scanning
+		if err != nil {
 			return nil, err
 		}
 		for d, a := range need {
@@ -313,7 +364,9 @@ func (s *Stats) Report(domain string, days int) (*Report, error) {
 			}
 		}
 	}
-	return build(domain, dates, got), nil
+	r := build(domain, dates, got)
+	s.keep(key, now, r)
+	return r, nil
 }
 
 // scan parses the logs that may hold lines of the needed days.
@@ -443,5 +496,12 @@ func (s *Stats) Forget(domain string) error {
 	if err := domains.ValidateDomain(domain); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	for k := range s.reports {
+		if strings.HasPrefix(k, domain+"|") {
+			delete(s.reports, k)
+		}
+	}
+	s.mu.Unlock()
 	return os.RemoveAll(filepath.Join(s.StateDir, domain))
 }

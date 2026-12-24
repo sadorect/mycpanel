@@ -28,7 +28,11 @@ type WebServer struct {
 	// HTTP2On: nginx >= 1.25.1 enables HTTP/2 with "http2 on;" (the older
 	// "listen ... http2" form is deprecated there).
 	HTTP2On bool
-	tmpl    *template.Template
+	// Htaccess lets Apache sites use .htaccess files. Off by default: Apache
+	// applies them as the user that serves every account, so only turn it on
+	// when all accounts of the server trust each other.
+	Htaccess bool
+	tmpl     *template.Template
 }
 
 // TLS settings follow Mozilla's "intermediate" profile: TLS 1.2 and 1.3,
@@ -45,6 +49,8 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
     root {{.DocRoot}};
     index {{if .PHPSocket}}index.php {{end}}index.html index.htm;
     client_max_body_size {{.MaxBodyMB}}m;
+    # a link is followed only to files of the account that made it
+    disable_symlinks if_not_owner;
 
     access_log {{.LogDir}}/access.log;
     error_log {{.LogDir}}/error.log;
@@ -122,6 +128,12 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
     }
 {{- else}}
 
+    # never serve dotfiles or anything in hidden folders such as .git (ACME's
+    # .well-known stays reachable); first, because the first match wins
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
     # long-lived caching for static assets
     location ~* \.(?:css|js|mjs|jpg|jpeg|png|gif|webp|avif|ico|svg|woff2?|ttf|otf|eot)$ {
         expires 30d;
@@ -153,10 +165,6 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
         deny all;
     }
 {{end}}
-    # never serve dotfiles such as .git or .env (ACME's .well-known stays reachable)
-    location ~ /\.(?!well-known) {
-        deny all;
-    }
 {{- end}}
 {{- end}}
 {{define "proxy"}}
@@ -301,11 +309,16 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
     <Directory "{{.DocRoot}}">
         Options -Indexes +SymLinksIfOwnerMatch
 {{- if .PHPSocket}}
-        # .htaccess allowed: WordPress, Laravel and most PHP apps ship rules there
-        AllowOverride All
         DirectoryIndex index.php index.html
         FallbackResource /index.php
+{{- end}}
+{{- if .Htaccess}}
+        # .htaccess is on (--apache-htaccess): links stay limited to the account's own files
+        AllowOverride AuthConfig FileInfo Indexes Limit Options=Indexes,MultiViews,SymLinksIfOwnerMatch Nonfatal=Override
 {{- else}}
+        # .htaccess is not read, as on nginx: its rules would run as the web
+        # server, which serves every account. Redirects, protected folders and
+        # error pages are set in the panel; unknown paths go to index.php.
         AllowOverride None
 {{- end}}
         Require all granted
@@ -331,10 +344,15 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
         Require all denied
     </FilesMatch>
 {{end}}
-    # never serve dotfiles such as .git or .env
+    # never serve dotfiles such as .env or anything in hidden folders such as .git
     <FilesMatch "^\.">
         Require all denied
     </FilesMatch>
+{{- if not .RootProxy}}
+    <LocationMatch "^{{range .PathProxies}}(?!{{.Path}}(?:/|$)){{end}}/(?:.*/)?\.(?!well-known)">
+        Require all denied
+    </LocationMatch>
+{{- end}}
 
     # compress text responses and cache static assets (if the modules are enabled)
     <IfModule mod_deflate.c>
@@ -425,6 +443,7 @@ type vhost struct {
 	Aliases, Uncovered []string
 	HSTS               bool
 	HTTP2On            bool
+	Htaccess           bool
 	MaxBodyMB          int // request body limit, in step with PHP's post_max_size
 	TimeoutSec         int // proxy/FastCGI read timeout, in step with PHP's limits
 	// RootProxy: an app serves the whole site on 127.0.0.1:RootProxy (0 = none).
@@ -439,7 +458,7 @@ func (v vhost) MaxBodyBytes() int64 { return int64(v.MaxBodyMB) << 20 }
 // Render is only ever called with validated values; the template has no
 // other inputs, so nothing user-controlled can add directives.
 func (w *WebServer) Render(v vhost) (string, error) {
-	v.HTTP2On = w.HTTP2On
+	v.HTTP2On, v.Htaccess = w.HTTP2On, w.Htaccess
 	if v.MaxBodyMB == 0 {
 		v.MaxBodyMB = 64
 	}

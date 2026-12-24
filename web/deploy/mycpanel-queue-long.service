@@ -1,0 +1,16 @@
+[Unit]
+Description=mycpanel web: worker for long jobs (file operations, WordPress installs)
+After=network.target
+
+[Service]
+# The panel's own account (never the web server's); adjust the path to where web/ is deployed.
+User=mycpanel
+WorkingDirectory=/var/www/mycpanel/web
+ExecStart=/usr/bin/php artisan queue:work long --queue=long --timeout=7600
+Restart=always
+RestartSec=3
+# not NoNewPrivileges=yes: sendmail (postdrop) could not queue mail
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

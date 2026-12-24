@@ -40,7 +40,21 @@ return [
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
-            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+            // longer than any job on this queue (DeleteKeptAccount: 600 s)
+            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 700),
+            'after_commit' => false,
+        ],
+
+        // Jobs of minutes to hours that somebody waits for (file operations,
+        // WordPress installs, database removal): their own workers, so they
+        // hold up neither site changes nor each other's queue. Worker:
+        //   php artisan queue:work long --queue=long --timeout=7600
+        'long' => [
+            'driver' => 'database',
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => env('DB_QUEUE_TABLE', 'jobs'),
+            'queue' => 'long',
+            'retry_after' => 7800,
             'after_commit' => false,
         ],
 

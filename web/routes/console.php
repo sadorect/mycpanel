@@ -22,10 +22,11 @@ Schedule::command('mycpanel:sync-certificates')->hourly();
 // Server problems (agent, disks, services, account disk limits) become alerts.
 Schedule::command('mycpanel:check-health')->everyFiveMinutes()->withoutOverlapping();
 
-// Signs of life of the scheduler and both queue workers (the setup page shows them).
+// Signs of life of the scheduler and the queue workers (the setup page shows them).
 Schedule::call(function () {
     Cache::put('heartbeat.scheduler', now()->timestamp, 86400);
     Heartbeat::dispatch('default');
+    Heartbeat::dispatch('long')->onConnection('long')->onQueue('long');
     Heartbeat::dispatch('backups')->onConnection('backups')->onQueue('backups');
 })->everyMinute()->name('heartbeat');
 

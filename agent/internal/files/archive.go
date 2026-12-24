@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"fmt"
+	"github.com/sadorect/mycpanel/agent/internal/links"
 	"io"
 	"io/fs"
 	"os"
@@ -151,27 +152,21 @@ func (j *jail) walkArchive(rel string, fn func(m member) error) error {
 	return &Error{Kind: "invalid", Msg: Display(rel) + ": only .zip, .tar, .tar.gz and .tgz can be extracted"}
 }
 
-// safeLink reports whether a symlink stays inside the directory it would
-// be created in when read by anything outside the jail (the web server):
-// relative and never climbing above the destination.
-func safeLink(name, link string) bool {
-	if link == "" || strings.HasPrefix(link, "/") || strings.ContainsRune(link, 0) {
-		return false
-	}
-	// count depth below the destination (path.Clean would clamp at "/")
-	depth := strings.Count(name, "/")
-	for _, part := range strings.Split(link, "/") {
-		switch part {
-		case "", ".":
-		case "..":
-			if depth--; depth < 0 {
-				return false
-			}
-		default:
-			depth++
+// throughLink reports whether a folder between to and dir (both in the
+// jail) is a symbolic link.
+func (j *jail) throughLink(to, dir string) bool {
+	for p := dir; p != to && p != "." && p != "/"; p = path.Dir(p) {
+		f, err := j.open(p, oPath|syscall.O_NOFOLLOW)
+		if err != nil {
+			return true
+		}
+		fi, err := f.Stat()
+		f.Close()
+		if err != nil || !fi.IsDir() {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // extract unpacks the archive at rel into the directory to. Without
@@ -229,7 +224,7 @@ func (j *jail) extract(rel, to string, overwrite bool) (*OpResult, error) {
 		case 'd':
 			return j.mkdirAll(target)
 		case 'l':
-			if !safeLink(name, m.link) {
+			if !links.Safe(name, m.link) {
 				skip(name, "symbolic link pointing outside the folder")
 				return nil
 			}
@@ -240,6 +235,10 @@ func (j *jail) extract(rel, to string, overwrite bool) (*OpResult, error) {
 		}
 		if err := j.mkdirAll(path.Dir(target)); err != nil {
 			return err
+		}
+		if m.kind == 'l' && j.throughLink(path.Clean(to), path.Dir(target)) {
+			skip(name, "symbolic link inside a linked folder")
+			return nil
 		}
 		p, done, err := j.at(target)
 		if err != nil {

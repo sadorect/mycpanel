@@ -30,8 +30,7 @@ class InstallWordPress implements ShouldQueue
 
     public function __construct(public int $installId)
     {
-        // a long job: the queue whose workers wait for it
-        $this->onConnection(config('mycpanel.backups.connection'))->onQueue('backups');
+        $this->onConnection(config('mycpanel.long_jobs.connection'))->onQueue('long');
     }
 
     public function handle(AgentClient $agent, PlanLimits $limits): void

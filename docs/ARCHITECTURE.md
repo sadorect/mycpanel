@@ -194,7 +194,7 @@ things that record says it owns. It never edits a config it did not write.
   layouts are migrated at agent start, in plans that restore the old
   layout on failure): `pm = ondemand` (no idle workers, so hundreds of small
   sites cost almost no memory), `max_children` cap, workers recycled every
-  500 requests, slow log after 5 s, errors to the site's `logs/`, OPcache
+  500 requests, slow log after 5 s, errors to the site's log folder, OPcache
   on, larger realpath cache. Per-site limits (defaults in brackets):
   `memory_limit` [256 MB, hard: `php_admin_value`], `upload_max_filesize`
   [64 MB] with `post_max_size` 8 MB above it and the web server's request
@@ -208,13 +208,23 @@ things that record says it owns. It never edits a config it did not write.
   exists first.
 - **Vhost**: gzip/deflate for text including HTML, 30-day caching for static
   assets, dotfiles (`.env`, `.git`) refused, `try_files` / `FallbackResource`
-  front-controller routing for PHP apps, `AllowOverride All` on Apache PHP
-  sites for `.htaccess` apps. Static sites refuse `.php` outright, so source
+  front-controller routing for PHP apps. Hidden folders are refused as a
+  whole (nginx: that rule comes before the one for static files). Links are
+  followed only to files of the same owner (`disable_symlinks
+  if_not_owner`, `SymLinksIfOwnerMatch`). `.htaccess` is off: Apache applies
+  it as the user that serves every account. `--apache-htaccess` turns it on
+  for servers whose accounts all trust each other. At start the agent
+  rewrites site configurations an older version wrote (`RefreshSites`), as
+  one change that is put back if a test fails. Static sites refuse `.php` outright, so source
   can never be served as text; Apache PHP sites are refused unless
   `mod_proxy_fcgi` is loaded, for the same reason.
-- **Logs**: `~/domains/<domain>/logs` and `~/logs/php*.log`, rotated daily or
-  at 100 MB, 14 kept, compressed (`/etc/logrotate.d/mycpanel-<user>`, `su` as
-  the owner, `copytruncate` so no reloads).
+- **Logs**: `/var/log/mycpanel/sites/<domain>/` (root's folder, mode 0750,
+  the account's group may read): the web server and the PHP-FPM masters open
+  logs as root, so no account may be able to change a folder on the way.
+  Rotated daily or at 100 MB, 14 kept, compressed, `copytruncate` so no
+  reloads (`/etc/logrotate.d/mycpanel-site.logs`). `~/logs` holds the
+  account's own output (cron); `/etc/logrotate.d/mycpanel-<user>` rotates it
+  with `su` as the owner.
 - **Backups** of removed configs are kept, newest 5 per domain.
 
 Verified for real (not only in tests): the generated Apache vhost and pool,
@@ -1145,26 +1155,39 @@ unit checked by `systemd-analyze verify`, which caught a quoted
   `/var/www/mycpanel/releases/VERSION/web` with `current` pointing at the
   live one (switched in one rename), and what outlives releases in
   `/var/www/mycpanel/shared` (`.env`, `storage/`, the SQLite database).
-  The panel runs on the distribution's PHP-FPM as `www-data`, whose uid and
-  gid the agent's socket allows. `/etc/mycpanel/install.conf` keeps the
+  **The panel has its own account**, `mycpanel`: its PHP
+  (`mycpanel-panel-php`, an FPM run entirely as that account, 10-40 workers
+  by memory), its nginx (`mycpanel-web`) and its workers. The agent's socket
+  answers root and that account only, and `/var/www/mycpanel` is closed to
+  everybody else. `www-data`, the user of the web server that serves
+  customers' sites, reaches neither. Before 0.3 the panel ran as `www-data`;
+  an update moves it, a rollback moves it back. `/etc/mycpanel/install.conf` keeps the
   choices of the first run, so running the installer again upgrades with
   them (and repairs what is missing).
 - **The agent serves the panel** (`--panel-root`, `--panel-host`,
-  `--panel-port` 8443): its own vhost on 8443 with `/app` passed to the
-  panel's Reverb, and a port-80 server for the hostname that answers
+  `--panel-port` 8443): it writes the configuration of the panel's own nginx
+  (`/var/lib/mycpanel/panel-web/nginx.conf`; also on servers whose sites use
+  Apache), with `/app/` passed to the panel's Reverb, compression and
+  year-long caching of the built assets. The sites' web server only gets a
+  port-80 server for the hostname that answers
   Let's Encrypt's checks and redirects to the panel. Self-signed until a
   certificate can be had, then Let's Encrypt's, retried every 6 hours and
   renewed with the sites'.
+- **Database and queues**: SQLite in WAL mode with a 10 s busy timeout, so
+  pages, workers and the scheduler do not fail on each other's writes. Three
+  queues: `default` (site changes, in order, one worker), `long` (file
+  operations, WordPress installs, database removal, error explanations; two
+  workers) and `backups` (backups, restores, imports, staging).
 - **Units**: the agent's unit is generated with the flags of the chosen
   features and `ReadWritePaths` for what they write (`/etc`, `/home`,
   `/var/www`, `/var/mail`, plus `/var/lib/bind`, Postfix/rspamd/postsrsd
   state for mail); the panel's queue workers, scheduler, Reverb and
-  monitoring broadcaster run as `www-data`.
+  monitoring broadcaster run as `mycpanel`.
 - **First admin**: `mycpanel:make-admin EMAIL --setup-link` creates the
   account with an unknown password and prints a one-time password link;
   two-factor is set up at the first login.
 - **Setup page** (`/admin/setup`): agent reachable and of the same release,
-  panel certificate (with "Get certificate now"), scheduler and both queue
+  panel certificate (with "Get certificate now"), scheduler and the queue
   workers (heartbeats the scheduler writes and queues every minute), Reverb,
   mail for alerts, two-factor, firewall, disk quotas, outgoing port 25 and
   reverse DNS when mail is on, off-site backups.
@@ -1203,8 +1226,9 @@ before it is reloaded:
 ### Site logs and statistics (step 26b)
 
 The page **Logs & statistics** shows a site's owner its logs and visitor
-numbers, both read by the agent from the site's own log folder
-(`~/domains/DOMAIN/logs`, rotated daily and kept 14 days):
+numbers, both read by the agent from the site's log folder
+(`/var/log/mycpanel/sites/DOMAIN`, rotated daily and kept 14 days). A report
+is reused for a minute; sites never wait for each other's:
 
 - `GET /v1/sites/logs?domain=&file=access|error|php-error|php-slow&lines=&grep=`
   returns the last lines (at most 2000, searched in the last 8 MiB),
@@ -1390,7 +1414,7 @@ Off until an admin picks a provider in **admin → AI assistance**
   `confidence` (low, medium, high), `notes`. Only those fields are kept,
   and from `usage` only cost, tokens, duration and model. **Check the key**
   calls `GET /api/v1/profiles` and needs `error_explain` in it.
-- Job `ExplainError` (default queue); the page polls every 2 s. Table
+- Job `ExplainError` (`long` queue); the page polls every 2 s. Table
   `error_explanations` (pruned after 90 days). It never changes anything:
   the model gets no tools.
 

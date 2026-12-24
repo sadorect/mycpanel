@@ -24,7 +24,10 @@ class RunFileOperation implements ShouldQueue
 
     public int $timeout = 7500; // the agent bounds one operation at 2 h
 
-    public function __construct(public int $userId, public string $account, public string $op, public array $params, public string $token) {}
+    public function __construct(public int $userId, public string $account, public string $op, public array $params, public string $token)
+    {
+        $this->onConnection(config('mycpanel.long_jobs.connection'))->onQueue('long');
+    }
 
     public static function key(string $token): string
     {
