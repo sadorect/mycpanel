@@ -108,7 +108,7 @@ func TestSitesAreKeptApart(t *testing.T) {
 	if !strings.Contains(conf, "AllowOverride None") || strings.Contains(conf, "AllowOverride A") || !strings.Contains(conf, `(?:.*/)?\.(?!well-known)`) {
 		t.Errorf("apache:\n%s", conf)
 	}
-	ap.Htaccess = true
+	v.Htaccess = true
 	conf, _ = ap.Render(v)
 	if strings.Contains(conf, "AllowOverride All") || !strings.Contains(conf, "Options=Indexes,MultiViews,SymLinksIfOwnerMatch Nonfatal=Override") {
 		t.Errorf("apache with .htaccess:\n%s", conf)

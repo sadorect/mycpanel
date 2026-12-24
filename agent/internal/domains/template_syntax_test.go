@@ -39,9 +39,9 @@ func apacheSyntax(t *testing.T, phpSocket string, tls, apps, htaccess bool) {
 	}
 	d := t.TempDir()
 	web, _ := NewWebServer("apache", d)
-	web.Htaccess = htaccess
 	v := vhost{Domain: "example.com", DocRoot: d + "/site/public_html", LogDir: d + "/site/logs", PHPSocket: phpSocket, ACMEWebroot: d + "/acme",
 		Aliases: []string{"example.net", "shop.example.org"}}
+	v.Htaccess = htaccess
 	if tls {
 		v.Uncovered = []string{"old.example.info"}
 	}

@@ -212,8 +212,9 @@ things that record says it owns. It never edits a config it did not write.
   whole (nginx: that rule comes before the one for static files). Links are
   followed only to files of the same owner (`disable_symlinks
   if_not_owner`, `SymLinksIfOwnerMatch`). `.htaccess` is off: Apache applies
-  it as the user that serves every account. `--apache-htaccess` turns it on
-  for servers whose accounts all trust each other. At start the agent
+  it as the user that serves every account. An administrator can turn
+  it on for one site (`Record.Htaccess`, `/v1/domains/htaccess`), which
+  trusts that site's owner with every account. At start the agent
   rewrites site configurations an older version wrote (`RefreshSites`), as
   one change that is put back if a test fails. Static sites refuse `.php` outright, so source
   can never be served as text; Apache PHP sites are refused unless

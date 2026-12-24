@@ -31,3 +31,13 @@ hashes.
 Show a page of your own site, such as `/404.html`, instead of the server's
 page for an error (404, 403, 500, 503 and others). PHP apps such as
 WordPress or Laravel show their own error pages anyway.
+
+## .htaccess files
+
+`.htaccess` files are not used. On a server with Apache an administrator can
+turn them on for one site, at the bottom of this page. Apache applies them
+with access to every site on the server, so whoever can change that site's
+files could reach the files of all the others: turn them on only for an
+owner you trust with that, and when the settings above are not enough. nginx
+never reads these files. A staging copy or a site restored after it was
+deleted starts with them off.

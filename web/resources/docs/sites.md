@@ -22,7 +22,7 @@ replace it with your own files.
 
 Some things are never served, whatever is in the folder: hidden files and
 folders (`.env`, `.git`) and links to files of another account. `.htaccess`
-files are not used unless your administrator turned them on: set redirects,
+files are not used unless your administrator turned them on for the site: set redirects,
 protected folders and error pages in the panel. Addresses that match no file
 go to `index.php`, so WordPress and Laravel links work as they are.
 

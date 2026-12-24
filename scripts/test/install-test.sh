@@ -129,6 +129,21 @@ fi
 x "echo '<?php error_log(\"noted here\");' > $S/err.php && curl -s -H 'Host: shop.test' http://127.0.0.1/err.php && grep -q 'noted here' $L/php-error.log" && pass "PHP errors are logged" || fail "php-error.log"
 x "logrotate -d /etc/logrotate.d/mycpanel-site.logs >/tmp/lr 2>&1 && ! grep -q '^error:' /tmp/lr && grep -q shop.test/access.log /tmp/lr" && pass "log rotation accepted" || fail "logrotate: $(x "grep '^error:' /tmp/lr")"
 
+echo "== .htaccess for one site"
+ht() { x "$A -X POST -H 'Content-Type: application/json' -d '{\"domain\":\"$1\",\"on\":$2}' http://agent/v1/domains/htaccess"; }
+rule() { x "curl -s -o /dev/null -w '%{redirect_url}' -H 'Host: $1' http://127.0.0.1/ht-old"; }
+for d in shop.test other.test; do
+    x "cd /home/\$(echo $d | cut -d. -f1)/domains/$d/public_html && printf 'RewriteEngine On\nRewriteRule ^ht-old\$ /ht-new [R=302,L]\n' > .htaccess && chown --reference=. .htaccess"
+done
+[[ $(rule shop.test) != *ht-new ]] && pass "not read unless turned on" || fail "read by default"
+if [[ $WEB == apache ]]; then
+    [[ $(ht shop.test true) == *'"status":"updated"'* ]] && sleep 1 && [[ $(rule shop.test) == *ht-new ]] && pass "read once turned on" || fail "not read after turning on: $(rule shop.test)"
+    [[ $(rule other.test) != *ht-new ]] && pass "still off for the other site" || fail "turned on for another site"
+    [[ $(status /.htaccess) == 403 || $(status /.htaccess) == 404 ]] && x "curl -s -H 'Host: shop.test' http://127.0.0.1/some/pretty/link" | grep -q 'php-fpm ok shop' && pass "hidden files stay refused, links still work" || fail "site with .htaccess: $(status /.htaccess)"
+else
+    [[ $(ht shop.test true) == *'only Apache does'* ]] && pass "refused on nginx" || fail "nginx: $(ht shop.test true)"
+fi
+
 echo "== app under real systemd"
 x "mkdir -p /home/shop/domains/shop.test/app && echo '<?php echo \"app says hi from \", get_current_user(), \" on \", getenv(\"PORT\");' > /home/shop/domains/shop.test/app/index.php && chown -R shop:shop /home/shop/domains/shop.test/app"
 res=$(x "$A -X POST -H 'Content-Type: application/json' -d '{\"domain\":\"shop.test\",\"name\":\"web\",\"command\":\"php -S 127.0.0.1:\$PORT -t .\",\"dir\":\"app\",\"path\":\"/api\"}' http://agent/v1/apps")
@@ -158,6 +173,11 @@ fi
 x "curl -s -H 'Host: shop.test' http://127.0.0.1/api/" | grep -q 'app says hi' && pass "the app survived the rerun" || fail "app after rerun"
 code=$(x "curl -sk -o /dev/null -w '%{http_code}' https://panel.test:8443/up")
 [[ $code == 200 ]] && pass "panel after rerun" || fail "panel after rerun: $code"
+if [[ $WEB == apache ]]; then
+    [[ $(rule shop.test) == *ht-new ]] && pass ".htaccess stays on after the rerun" || fail ".htaccess lost by the rerun"
+    ht shop.test false >/dev/null; sleep 1
+    [[ $(rule shop.test) != *ht-new ]] && pass "and can be turned off" || fail ".htaccess still read"
+fi
 x "$W http://agent/v1/health" | grep -q '"version"' && pass "agent reachable as mycpanel after the rerun" || fail "agent NOT reachable as mycpanel after the rerun"
 
 if [[ $FEATURES == *databases* ]]; then

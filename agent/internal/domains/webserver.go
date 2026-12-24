@@ -28,11 +28,7 @@ type WebServer struct {
 	// HTTP2On: nginx >= 1.25.1 enables HTTP/2 with "http2 on;" (the older
 	// "listen ... http2" form is deprecated there).
 	HTTP2On bool
-	// Htaccess lets Apache sites use .htaccess files. Off by default: Apache
-	// applies them as the user that serves every account, so only turn it on
-	// when all accounts of the server trust each other.
-	Htaccess bool
-	tmpl     *template.Template
+	tmpl    *template.Template
 }
 
 // TLS settings follow Mozilla's "intermediate" profile: TLS 1.2 and 1.3,
@@ -313,7 +309,7 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
         FallbackResource /index.php
 {{- end}}
 {{- if .Htaccess}}
-        # .htaccess is on (--apache-htaccess): links stay limited to the account's own files
+        # .htaccess is on for this site (set by an administrator): links stay limited to the account's own files
         AllowOverride AuthConfig FileInfo Indexes Limit Options=Indexes,MultiViews,SymLinksIfOwnerMatch Nonfatal=Override
 {{- else}}
         # .htaccess is not read, as on nginx: its rules would run as the web
@@ -443,9 +439,9 @@ type vhost struct {
 	Aliases, Uncovered []string
 	HSTS               bool
 	HTTP2On            bool
-	Htaccess           bool
-	MaxBodyMB          int // request body limit, in step with PHP's post_max_size
-	TimeoutSec         int // proxy/FastCGI read timeout, in step with PHP's limits
+	Htaccess           bool // see Record.Htaccess
+	MaxBodyMB          int  // request body limit, in step with PHP's post_max_size
+	TimeoutSec         int  // proxy/FastCGI read timeout, in step with PHP's limits
 	// RootProxy: an app serves the whole site on 127.0.0.1:RootProxy (0 = none).
 	RootProxy int
 	// PathProxies: paths served by apps, longest first.
@@ -458,7 +454,7 @@ func (v vhost) MaxBodyBytes() int64 { return int64(v.MaxBodyMB) << 20 }
 // Render is only ever called with validated values; the template has no
 // other inputs, so nothing user-controlled can add directives.
 func (w *WebServer) Render(v vhost) (string, error) {
-	v.HTTP2On, v.Htaccess = w.HTTP2On, w.Htaccess
+	v.HTTP2On = w.HTTP2On
 	if v.MaxBodyMB == 0 {
 		v.MaxBodyMB = 64
 	}

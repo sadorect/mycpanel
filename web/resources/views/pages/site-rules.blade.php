@@ -32,6 +32,10 @@ new #[Title('Redirects & access')] class extends Component {
     public array $errorPages = [];
     public ?string $error = null;
     public bool $hasHttps = false;
+    /** Whether Apache reads the site's .htaccess files (administrators only; null: not an Apache site). */
+    public ?bool $htaccess = null;
+    /** @var list<string> other sites where it is on */
+    public array $htaccessElsewhere = [];
 
     /** @return list<string> */
     public function sites(): array
@@ -68,12 +72,15 @@ new #[Title('Redirects & access')] class extends Component {
     {
         $this->loaded = false;
         $this->error = null;
+        $this->htaccess = null;
+        $this->htaccessElsewhere = [];
         $this->resetErrorBag();
         if ($this->site === '') {
             return;
         }
         try {
-            $rec = collect(app(AgentClient::class)->domains())->firstWhere('domain', $this->site);
+            $all = collect(app(AgentClient::class)->domains());
+            $rec = $all->firstWhere('domain', $this->site);
         } catch (AgentException $e) {
             $this->error = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
 
@@ -91,7 +98,33 @@ new #[Title('Redirects & access')] class extends Component {
         foreach ($rules['error_pages'] ?? [] as $code => $page) {
             $this->errorPages[(string) $code] = $page;
         }
+        if (Auth::user()->isAdmin() && ($rec['web_server'] ?? '') === 'apache') {
+            $this->htaccess = (bool) ($rec['htaccess'] ?? false);
+            $this->htaccessElsewhere = $all->where('htaccess', true)->pluck('domain')->reject(fn ($d) => $d === $this->site)->sort()->values()->all();
+        }
         $this->loaded = true;
+    }
+
+    /** Applied at once, apart from the form: what is being typed there stays. */
+    public function setHtaccess(bool $on): void
+    {
+        abort_unless(Auth::user()->isAdmin(), 403);
+        $this->authorizeSite();
+        $this->error = null;
+        try {
+            app(AgentClient::class)->setHtaccess($this->site, $on);
+        } catch (AgentException $e) {
+            if (! $e->isPermanent()) {
+                report($e);
+            }
+            $this->error = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
+            Flux::toast(variant: 'danger', text: $this->error);
+
+            return;
+        }
+        $this->htaccess = $on;
+        AuditLogger::record('site.htaccess', Domain::where('domain', $this->site)->first()?->owner, ['domain' => $this->site, 'on' => $on]);
+        Flux::toast(variant: 'success', text: $on ? __('Apache now reads the .htaccess files of :d.', ['d' => $this->site]) : __('Apache no longer reads the .htaccess files of :d.', ['d' => $this->site]));
     }
 
     public function addRedirect(): void
@@ -291,6 +324,27 @@ new #[Title('Redirects & access')] class extends Component {
 
             <div><flux:button type="submit" variant="primary">{{ __('Save') }}</flux:button></div>
         </form>
+
+        @if ($htaccess !== null)
+            {{-- .htaccess: administrators of Apache servers --}}
+            <section class="rounded-lg border border-zinc-200 p-4 dark:border-zinc-700" data-test="htaccess">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex items-center gap-2">
+                        <flux:heading size="lg">{{ __('.htaccess files') }}</flux:heading>
+                        <flux:badge size="sm" :color="$htaccess ? 'amber' : 'zinc'">{{ $htaccess ? __('On') : __('Off') }}</flux:badge>
+                    </div>
+                    @if ($htaccess)
+                        <flux:button size="sm" wire:click="setHtaccess(false)" wire:confirm="{{ __('Turn .htaccess files off for :d? Rules the site has in them stop working.', ['d' => $site]) }}">{{ __('Turn off') }}</flux:button>
+                    @else
+                        <flux:button size="sm" variant="danger" wire:click="setHtaccess(true)" wire:confirm="{{ __('Turn .htaccess files on for :d? Whoever can change this site\'s files could then reach the files of every other site on this server.', ['d' => $site]) }}">{{ __('Turn on') }}</flux:button>
+                    @endif
+                </div>
+                <flux:text size="sm" class="mt-2">{{ __('Only administrators see this. Apache applies .htaccess rules with its own access, which covers every site on this server. Turn this on only when you trust the owner of this site with all the others, and when the settings above are not enough.') }}</flux:text>
+                @if ($htaccessElsewhere)
+                    <flux:text size="sm" class="mt-2">{{ __('Also on for: :list', ['list' => implode(', ', $htaccessElsewhere)]) }}</flux:text>
+                @endif
+            </section>
+        @endif
         @endif
     @endif
 </div>

@@ -42,7 +42,6 @@ WEBSERVER=""
 FEATURES=""
 ADD_FEATURES=""
 PANEL_PORT=8443
-HTACCESS=""
 VERSION="$DEFAULT_VERSION"
 FROM_DIR=""
 PUBKEY_FILE=""
@@ -70,9 +69,6 @@ Options:
                           databases=mysql|postgresql|mysql+postgresql mail dns)
   --add-feature LIST     on an installed server: turn these on as well
   --panel-port N         default 8443 (443 stays free for hosted sites)
-  --apache-htaccess yes|no   let Apache sites use .htaccess files (default no: Apache applies
-                         them as the user that serves every account, so only say yes when all
-                         accounts of this server trust each other)
   --version V            release to install (default: $DEFAULT_VERSION)
   --from-dir DIR         install the release files in DIR instead of downloading
   --pubkey FILE          the release signing key, when this script has none
@@ -94,7 +90,6 @@ while [[ $# -gt 0 ]]; do
         --features) FEATURES=$2; shift ;;
         --add-feature|--add-features) ADD_FEATURES=$2; shift ;;
         --panel-port) PANEL_PORT=$2; shift ;;
-        --apache-htaccess) HTACCESS=$2; shift ;;
         --version) VERSION=${2#v}; shift ;;
         --from-dir) FROM_DIR=$(cd "$2" && pwd); shift ;;
         --pubkey) PUBKEY_FILE=$2; shift ;;
@@ -276,13 +271,12 @@ if [[ -f "$CONF" ]]; then
     INSTALLED=1
     # shellcheck disable=SC1090
     PREV_VERSION=$(. "$CONF"; echo "${VERSION:-}")
-    eval "$(. "$CONF"; declare -p HOSTNAME_ ADMIN_EMAIL ACME_EMAIL WEBSERVER FEATURES PANEL_PORT HTACCESS ACME_DIRECTORY UPDATE_API 2>/dev/null | sed 's/^declare -- /SAVED_/')"
+    eval "$(. "$CONF"; declare -p HOSTNAME_ ADMIN_EMAIL ACME_EMAIL WEBSERVER FEATURES PANEL_PORT ACME_DIRECTORY UPDATE_API 2>/dev/null | sed 's/^declare -- /SAVED_/')"
     HOSTNAME_=${HOSTNAME_:-${SAVED_HOSTNAME_:-}}
     ADMIN_EMAIL=${ADMIN_EMAIL:-${SAVED_ADMIN_EMAIL:-}}
     ACME_EMAIL=${ACME_EMAIL:-${SAVED_ACME_EMAIL:-}}
     WEBSERVER=${WEBSERVER:-${SAVED_WEBSERVER:-}}
     FEATURES=${FEATURES:-${SAVED_FEATURES:-}}
-    HTACCESS=${HTACCESS:-${SAVED_HTACCESS:-}}
     ACME_DIRECTORY=${ACME_DIRECTORY:-${SAVED_ACME_DIRECTORY:-}}
     UPDATE_API=${UPDATE_API:-${SAVED_UPDATE_API:-}}
     [[ $PANEL_PORT == 8443 && -n "${SAVED_PANEL_PORT:-}" ]] && PANEL_PORT=$SAVED_PANEL_PORT
@@ -365,8 +359,6 @@ fi
 [[ -n "$ADD_FEATURES" ]] && FEATURES="$FEATURES,$ADD_FEATURES"
 ACME_EMAIL=${ACME_EMAIL:-$ADMIN_EMAIL}
 [[ $WEBSERVER == nginx || $WEBSERVER == apache ]] || die "--webserver must be nginx or apache"
-HTACCESS=${HTACCESS:-no}
-[[ $HTACCESS == yes || $HTACCESS == no ]] || die "--apache-htaccess must be yes or no"
 [[ $ADMIN_EMAIL =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "\"$ADMIN_EMAIL\" is not an e-mail address"
 [[ -z "$HOSTNAME_" || $HOSTNAME_ =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] || die "\"$HOSTNAME_\" is not a hostname"
 [[ $PANEL_PORT =~ ^[0-9]+$ && $PANEL_PORT -ge 1 && $PANEL_PORT -le 65535 && $PANEL_PORT -ne 80 ]] || die "--panel-port $PANEL_PORT is not usable"
@@ -642,7 +634,6 @@ chmod 0640 /var/log/mycpanel/panel-auth.log
 flags=(--socket "$SOCK" --socket-gid "$PANEL_GID" --allowed-uids "0,$PANEL_UID" --webserver "$WEBSERVER" --web-group www-data
     --acme-email "$ACME_EMAIL" --panel-root "$PREFIX/current/web/public" --panel-port "$PANEL_PORT"
     --panel-user "$PANEL_USER" --panel-php-socket "$PANEL_PHP_SOCK" --panel-reverb-port 8081 --panel-auth-log /var/log/mycpanel/panel-auth.log --updates)
-if [[ $WEBSERVER == apache && $HTACCESS == yes ]]; then flags+=(--apache-htaccess); fi
 if [[ -n "$HOSTNAME_" ]]; then flags+=(--panel-host "$HOSTNAME_"); fi
 if [[ -n "$ACME_DIRECTORY" ]]; then flags+=(--acme-directory "$ACME_DIRECTORY"); fi
 if [[ -n "$UPDATE_API" ]]; then flags+=(--update-api "$UPDATE_API"); fi
@@ -968,7 +959,6 @@ ACME_EMAIL=$(printf '%q' "$ACME_EMAIL")
 WEBSERVER=$(printf '%q' "$WEBSERVER")
 FEATURES=$(printf '%q' "$FEATURES")
 PANEL_PORT=$(printf '%q' "$PANEL_PORT")
-HTACCESS=$(printf '%q' "$HTACCESS")
 ACME_DIRECTORY=$(printf '%q' "$ACME_DIRECTORY")
 UPDATE_API=$(printf '%q' "$UPDATE_API")
 EOF

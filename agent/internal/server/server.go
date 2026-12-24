@@ -194,6 +194,17 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.Domains.SetRules(spec)
 		return logged, res, err
 	}))
+	mux.HandleFunc("/v1/domains/htaccess", s.opFor(http.MethodPost, "domains.htaccess", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
+		var spec domains.HtaccessSpec
+		if err := decodeJSON(w, r, &spec); err != nil {
+			return nil, nil, err
+		}
+		if s.Domains == nil {
+			return spec, nil, errNotConfigured
+		}
+		res, err := s.Domains.SetHtaccess(spec)
+		return spec, res, err
+	}))
 	mux.HandleFunc("/v1/domains/aliases", s.opFor(http.MethodPost, "domains.aliases", func(w http.ResponseWriter, r *http.Request) (any, any, error) {
 		var spec domains.AliasSpec
 		if err := decodeJSON(w, r, &spec); err != nil {

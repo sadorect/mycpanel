@@ -418,7 +418,7 @@ func Analyze(ctx context.Context, file string, existing func(string) bool, userT
 				}
 			}
 			if n := len(directRe.FindAllString(d.sourceDoc, -1)); n > 0 {
-				d.Notes = append(d.Notes, "the Apache configuration has custom directives (rewrites, redirects, headers...) that are not carried over; .htaccess files are copied, but only Apache with --apache-htaccess reads them")
+				d.Notes = append(d.Notes, "the Apache configuration has custom directives (rewrites, redirects, headers...) that are not carried over; .htaccess files are copied, but only read on Apache when an administrator turns them on for the site (Redirects & access)")
 			}
 		}
 		if c := st["__ssl_cert"]; c != "" {

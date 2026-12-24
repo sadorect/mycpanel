@@ -98,4 +98,56 @@ class SiteRulesTest extends TestCase
             ->assertSee('the certificate does not cover www.shop.com');
         Livewire::actingAs($owner)->test('pages::site-rules')->set('site', 'other.com')->assertForbidden();
     }
+
+    private function fakeWebServer(string $kind, array $answer = ['status' => 'updated'], int $status = 200): void
+    {
+        Http::fake([
+            'agent/v1/domains/htaccess' => Http::response($answer, $status),
+            'agent/v1/domains' => Http::response([
+                ['domain' => 'shop.com', 'user' => 'shop', 'web_server' => $kind],
+                ['domain' => 'other.com', 'user' => 'other', 'web_server' => $kind, 'htaccess' => $kind === 'apache'],
+            ]),
+        ]);
+    }
+
+    public function test_an_admin_turns_htaccess_files_on_and_off_for_one_site(): void
+    {
+        $owner = User::factory()->create();
+        $this->site($owner);
+        $this->site(User::factory()->create(), 'other');
+        $this->fakeWebServer('apache');
+
+        Livewire::actingAs(User::factory()->admin()->create())->test('pages::site-rules', ['site' => 'shop.com'])->set('site', 'shop.com')
+            ->assertSet('htaccess', false)->assertSeeHtml('data-test="htaccess"')->assertSee('Also on for: other.com')
+            ->set('canonical', 'www')
+            ->call('setHtaccess', true)->assertSet('htaccess', true)->assertSet('canonical', 'www')
+            ->call('setHtaccess', false)->assertSet('htaccess', false);
+
+        Http::assertSent(fn (Request $r) => str_ends_with($r->url(), '/v1/domains/htaccess') && json_decode($r->body(), true) === ['domain' => 'shop.com', 'on' => true]);
+        $this->assertSame([true, false], AuditLog::where('event', 'site.htaccess')->orderBy('id')->get()->map(fn ($l) => $l->metadata['on'])->all());
+    }
+
+    public function test_customers_cannot_see_or_change_htaccess(): void
+    {
+        $owner = User::factory()->create();
+        $this->site($owner);
+        $this->fakeWebServer('apache');
+
+        Livewire::actingAs($owner)->test('pages::site-rules')
+            ->assertSet('htaccess', null)->assertDontSeeHtml('data-test="htaccess"')
+            ->call('setHtaccess', true)->assertForbidden();
+        Http::assertNotSent(fn (Request $r) => str_ends_with($r->url(), '/v1/domains/htaccess'));
+        $this->assertSame(0, AuditLog::where('event', 'site.htaccess')->count());
+    }
+
+    public function test_htaccess_is_not_offered_on_nginx_and_a_refusal_changes_nothing(): void
+    {
+        $this->site(User::factory()->create());
+        $admin = User::factory()->admin()->create();
+        $this->fakeWebServer('nginx', ['error' => 'nginx does not use .htaccess files: only Apache does'], 400);
+
+        Livewire::actingAs($admin)->test('pages::site-rules')->assertSet('htaccess', null)->assertDontSeeHtml('data-test="htaccess"')
+            ->call('setHtaccess', true)->assertSee('nginx does not use .htaccess files')->assertSet('htaccess', null);
+        $this->assertSame(0, AuditLog::where('event', 'site.htaccess')->count());
+    }
 }

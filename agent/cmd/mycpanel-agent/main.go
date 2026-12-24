@@ -91,7 +91,6 @@ func main() {
 	panelRoot := flag.String("panel-root", "", "serve the panel: its public/ folder (e.g. /var/www/mycpanel/web/public); the agent writes the configuration of its nginx (mycpanel-web.service) and gets its certificate (needs --webserver)")
 	panelHost := flag.String("panel-host", "", "the panel's hostname (Let's Encrypt certificate with --acme-email); empty: reached by IP address with a self-signed certificate")
 	panelPHP := flag.String("panel-php-socket", "", "PHP-FPM socket the panel runs on (default /run/mycpanel-panel/php-fpm.sock)")
-	htaccess := flag.Bool("apache-htaccess", false, "let Apache sites use .htaccess files; Apache applies them as the user that serves every account, so only for servers whose accounts all trust each other")
 	panelUser := flag.String("panel-user", "mycpanel", "the panel's own account: its nginx and PHP run as it (never the sites' web server's)")
 	updatesOn := flag.Bool("updates", false, "let the panel install new signed releases (and install them automatically when that is turned on)")
 	updateAPI := flag.String("update-api", "https://api.github.com/repos/sadorect/mycpanel", "where releases are listed (GitHub's releases API)")
@@ -168,7 +167,6 @@ func main() {
 			out, _ := exec.Command("nginx", "-v").CombinedOutput()
 			web.HTTP2On = domains.NginxHTTP2On(string(out))
 		}
-		web.Htaccess = *htaccess
 		siteLogs := "/var/log/mycpanel/sites"
 		if *sandbox != "" {
 			siteLogs = "" // below the sandbox

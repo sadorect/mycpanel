@@ -109,6 +109,10 @@ type Record struct {
 	Proxies []Proxy `json:"proxies,omitempty"`
 	// Rules: redirects, preferred host, protected folders, error pages.
 	Rules *Rules `json:"rules,omitempty"`
+	// Htaccess: Apache reads the site's .htaccess files. Off unless an
+	// administrator turned it on: Apache applies them as the user that
+	// serves every account, so the site's owner must be trusted with all.
+	Htaccess bool `json:"htaccess,omitempty"`
 	// Cert is filled in for API listings only, from the installed file.
 	Cert *certs.Info `json:"cert,omitempty"`
 }
@@ -308,7 +312,7 @@ func (m *Manager) render(domain, user, webDir, php string) (string, error) {
 
 // renderRecord renders the vhost for a site's complete desired state.
 func (m *Manager) renderRecord(r Record) (string, error) {
-	v := vhost{Domain: r.Domain, DocRoot: m.docRoot(r.Domain, r.User, r.WebDir), LogDir: m.logDir(r.Domain, r.User)}
+	v := vhost{Domain: r.Domain, DocRoot: m.docRoot(r.Domain, r.User, r.WebDir), LogDir: m.logDir(r.Domain, r.User), Htaccess: r.Htaccess}
 	if r.PHP != "" {
 		v.PHPSocket = m.PHP.socket(m.PHP.Versions[r.PHP], r.Domain)
 		s := r.Settings()

@@ -116,6 +116,12 @@ class AgentClient
         return $this->post('/v1/domains/rules', ['domain' => $domain, 'rules' => (object) $rules], 120);
     }
 
+    /** Lets Apache read a site's .htaccess files, or stops it. Only for administrators: callers check. */
+    public function setHtaccess(string $domain, bool $on): array
+    {
+        return $this->post('/v1/domains/htaccess', ['domain' => $domain, 'on' => $on], 120);
+    }
+
     /** @return array{domain: string, file: string, size: int, lines: list<string>, partial: bool} */
     public function siteLog(string $domain, string $file, int $lines = 200, string $grep = ''): array
     {
