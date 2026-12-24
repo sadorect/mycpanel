@@ -1,126 +1,83 @@
+@php
+    $admin = auth()->user()->isAdmin();
+    $sections = [
+        'websites' => ['heading' => __('Websites'), 'items' => [
+            'sites' => ['globe-alt', __('My sites')],
+            'files' => ['folder-open', __('Files')],
+            'apps' => ['cpu-chip', __('Apps')],
+            'deploy' => ['rocket-launch', __('Git deploy')],
+            'staging' => ['document-duplicate', __('Staging')],
+            'wordpress' => ['sparkles', __('WordPress')],
+            'site-rules' => ['arrows-right-left', __('Redirects & access')],
+            'site-logs' => ['chart-bar', __('Logs & statistics')],
+        ]],
+        'services' => ['heading' => __('Services'), 'items' => [
+            'mail' => ['envelope', __('Mail')],
+            'dns' => ['globe-europe-africa', __('DNS')],
+            'backups' => ['archive-box', __('Backups')],
+            'cron' => ['clock', __('Cron jobs')],
+        ]],
+    ];
+    $alerts = null;
+    if ($admin) {
+        $sections['hosting'] = ['heading' => __('Hosting'), 'items' => [
+            'admin.domains' => ['server-stack', __('Domains')],
+            'admin.databases' => ['circle-stack', __('Databases')],
+            'admin.users' => ['users', __('Users')],
+            'admin.plans' => ['rectangle-stack', __('Hosting plans')],
+            'admin.limits' => ['scale', __('Resource limits')],
+            'admin.sftp' => ['folder-arrow-down', __('SFTP access')],
+            'admin.import' => ['arrow-down-on-square-stack', __('Import from Virtualmin')],
+        ]];
+        $sections['server'] = ['heading' => __('Server'), 'items' => [
+            'admin.alerts' => ['bell-alert', __('Alerts')],
+            'admin.monitoring' => ['chart-bar', __('Monitoring')],
+            'admin.logs' => ['document-text', __('Logs')],
+            'admin.firewall' => ['shield-exclamation', __('Firewall')],
+            'admin.audit' => ['shield-check', __('Audit log')],
+            'admin.mail-dns' => ['at-symbol', __('Mail & DNS settings')],
+            'admin.backups' => ['archive-box-arrow-down', __('Backup settings')],
+            'admin.updates' => ['arrow-up-circle', __('Updates')],
+            'admin.setup' => ['clipboard-document-check', __('Setup')],
+            'admin.ai' => ['sparkles', __('AI assistance')],
+        ]];
+        $alerts = ['open' => \App\Models\Alert::open()->count(), 'critical' => \App\Models\Alert::open()->where('severity', 'critical')->exists()];
+    }
+    // the section in use; on pages outside all of them, the first
+    $routeName = request()->route()?->getName();
+    $openSection = collect($sections)->search(fn ($s) => isset($s['items'][$routeName])) ?: 'websites';
+@endphp
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="dark">
     <head>
         @include('partials.head')
     </head>
     <body class="app-canvas min-h-screen bg-zinc-50 antialiased dark:bg-zinc-950">
-        <flux:sidebar sticky collapsible="mobile" class="border-e border-zinc-200/80 bg-white/80 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/80">
+        <flux:sidebar sticky collapsible="mobile" class="border-e border-zinc-200/80 bg-white/80 backdrop-blur lg:h-dvh dark:border-zinc-800 dark:bg-zinc-900/80 [&>[x-persist]]:flex [&>[x-persist]]:min-h-0 [&>[x-persist]]:flex-1 [&>[x-persist]]:flex-col">
             <flux:sidebar.header>
                 <x-app-logo :sidebar="true" href="{{ route('dashboard') }}" wire:navigate />
                 <flux:sidebar.collapse class="lg:hidden" />
             </flux:sidebar.header>
 
-            <flux:sidebar.nav>
-                <flux:sidebar.item icon="home" :href="route('dashboard')" :current="request()->routeIs('dashboard')" wire:navigate>
-                    {{ __('Dashboard') }}
-                </flux:sidebar.item>
+            {{-- Kept in place, with its scroll position, while pages change beside it (resources/js/nav.js). --}}
+            @persist('nav-'.auth()->id().'-'.($admin ? 'admin' : 'user'))
+                <flux:sidebar.nav data-nav wire:navigate:scroll class="-mx-2 min-h-0! flex-1 overflow-y-auto! overscroll-contain px-2" :aria-label="__('Main menu')">
+                    <x-nav-item route="dashboard" icon="home" :label="__('Dashboard')" />
 
-                <flux:sidebar.group :heading="__('Websites')" class="grid">
-                    <flux:sidebar.item icon="globe-alt" :href="route('sites')" :current="request()->routeIs('sites')" wire:navigate>
-                        {{ __('My sites') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="folder-open" :href="route('files')" :current="request()->routeIs('files')" wire:navigate>
-                        {{ __('Files') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="cpu-chip" :href="route('apps')" :current="request()->routeIs('apps')" wire:navigate>
-                        {{ __('Apps') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="rocket-launch" :href="route('deploy')" :current="request()->routeIs('deploy')" wire:navigate>
-                        {{ __('Git deploy') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="document-duplicate" :href="route('staging')" :current="request()->routeIs('staging')" wire:navigate>
-                        {{ __('Staging') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="sparkles" :href="route('wordpress')" :current="request()->routeIs('wordpress')" wire:navigate>
-                        {{ __('WordPress') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="arrows-right-left" :href="route('site-rules')" :current="request()->routeIs('site-rules')" wire:navigate>
-                        {{ __('Redirects & access') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="chart-bar" :href="route('site-logs')" :current="request()->routeIs('site-logs')" wire:navigate>
-                        {{ __('Logs & statistics') }}
-                    </flux:sidebar.item>
-                </flux:sidebar.group>
+                    @foreach ($sections as $key => $section)
+                        <x-nav-section :key="$key" :heading="$section['heading']" :open="$key === $openSection" :alerts="$key === 'server' ? $alerts : null">
+                            @foreach ($section['items'] as $name => [$icon, $label])
+                                <x-nav-item :route="$name" :icon="$icon" :label="$label" :alerts="$name === 'admin.alerts' ? $alerts : null" />
+                            @endforeach
+                        </x-nav-section>
+                    @endforeach
+                </flux:sidebar.nav>
+            @endpersist
 
-                <flux:sidebar.group :heading="__('Services')" class="grid">
-                    <flux:sidebar.item icon="envelope" :href="route('mail')" :current="request()->routeIs('mail')" wire:navigate>
-                        {{ __('Mail') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="globe-europe-africa" :href="route('dns')" :current="request()->routeIs('dns')" wire:navigate>
-                        {{ __('DNS') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="archive-box" :href="route('backups')" :current="request()->routeIs('backups')" wire:navigate>
-                        {{ __('Backups') }}
-                    </flux:sidebar.item>
-                    <flux:sidebar.item icon="clock" :href="route('cron')" :current="request()->routeIs('cron')" wire:navigate>
-                        {{ __('Cron jobs') }}
-                    </flux:sidebar.item>
-                </flux:sidebar.group>
+            {{-- What the kept menu cannot know by itself: read after every page change. --}}
+            <div id="nav-state" hidden data-current="{{ request()->route()?->getName() }}" data-alerts="{{ $alerts['open'] ?? 0 }}" data-critical="{{ ($alerts['critical'] ?? false) ? 1 : 0 }}"></div>
 
-                @if (auth()->user()->isAdmin())
-                    <flux:sidebar.group :heading="__('Hosting')" class="grid">
-                        <flux:sidebar.item icon="server-stack" :href="route('admin.domains')" :current="request()->routeIs('admin.domains')" wire:navigate>
-                            {{ __('Domains') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="circle-stack" :href="route('admin.databases')" :current="request()->routeIs('admin.databases')" wire:navigate>
-                            {{ __('Databases') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="users" :href="route('admin.users')" :current="request()->routeIs('admin.users')" wire:navigate>
-                            {{ __('Users') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="rectangle-stack" :href="route('admin.plans')" :current="request()->routeIs('admin.plans')" wire:navigate>
-                            {{ __('Hosting plans') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="scale" :href="route('admin.limits')" :current="request()->routeIs('admin.limits')" wire:navigate>
-                            {{ __('Resource limits') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="folder-arrow-down" :href="route('admin.sftp')" :current="request()->routeIs('admin.sftp')" wire:navigate>
-                            {{ __('SFTP access') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="arrow-down-on-square-stack" :href="route('admin.import')" :current="request()->routeIs('admin.import')" wire:navigate>
-                            {{ __('Import from Virtualmin') }}
-                        </flux:sidebar.item>
-                    </flux:sidebar.group>
-
-                    <flux:sidebar.group :heading="__('Server')" class="grid">
-                        @php($openAlerts = \App\Models\Alert::open()->count())
-                        <flux:sidebar.item icon="bell-alert" :href="route('admin.alerts')" :current="request()->routeIs('admin.alerts')" :badge="$openAlerts ?: null" :badge:color="\App\Models\Alert::open()->where('severity', 'critical')->exists() ? 'red' : 'amber'" wire:navigate>
-                            {{ __('Alerts') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="chart-bar" :href="route('admin.monitoring')" :current="request()->routeIs('admin.monitoring')" wire:navigate>
-                            {{ __('Monitoring') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="document-text" :href="route('admin.logs')" :current="request()->routeIs('admin.logs')" wire:navigate>
-                            {{ __('Logs') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="shield-exclamation" :href="route('admin.firewall')" :current="request()->routeIs('admin.firewall')" wire:navigate>
-                            {{ __('Firewall') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="shield-check" :href="route('admin.audit')" :current="request()->routeIs('admin.audit')" wire:navigate>
-                            {{ __('Audit log') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="at-symbol" :href="route('admin.mail-dns')" :current="request()->routeIs('admin.mail-dns')" wire:navigate>
-                            {{ __('Mail & DNS settings') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="archive-box-arrow-down" :href="route('admin.backups')" :current="request()->routeIs('admin.backups')" wire:navigate>
-                            {{ __('Backup settings') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="arrow-up-circle" :href="route('admin.updates')" :current="request()->routeIs('admin.updates')" wire:navigate>
-                            {{ __('Updates') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="clipboard-document-check" :href="route('admin.setup')" :current="request()->routeIs('admin.setup')" wire:navigate>
-                            {{ __('Setup') }}
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="sparkles" :href="route('admin.ai')" :current="request()->routeIs('admin.ai')" wire:navigate>
-                            {{ __('AI assistance') }}
-                        </flux:sidebar.item>
-                    </flux:sidebar.group>
-                @endif
-            </flux:sidebar.nav>
-
-            <flux:spacer />
-
-            <flux:sidebar.nav>
+            <flux:sidebar.nav class="border-t border-zinc-200/80 pt-3 dark:border-zinc-800">
                 <flux:sidebar.item icon="book-open-text" :href="route('docs')" :current="request()->routeIs('docs')" wire:navigate>
                     {{ __('Documentation') }}
                 </flux:sidebar.item>
