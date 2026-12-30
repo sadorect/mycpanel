@@ -92,7 +92,7 @@ func newEnv(t *testing.T) *env {
 	e.site = &fakeSites{base: base, rec: domains.Record{Domain: "shop.test", User: "shop", PHP: "8.4"}}
 	e.root = filepath.Join(base, "shop", "domains", "shop.test", "public_html")
 	os.MkdirAll(e.root, 0o755)
-	os.WriteFile(filepath.Join(e.root, "index.php"), []byte("<!doctype html><h1>shop.test</h1>\n<p>Hosted by mycpanel, running PHP 8.4.</p>\n"), 0o644)
+	os.WriteFile(filepath.Join(e.root, "index.php"), []byte("<!doctype html><title>shop.test</title><h1>shop.test</h1>\n<p>Hosted by mycpanel, running PHP 8.4.</p>\n"), 0o644)
 
 	// a stand-in for PHP: keeps its input, answers like the installer
 	e.phpIn = filepath.Join(t.TempDir(), "php-input.json")

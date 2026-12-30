@@ -36,7 +36,11 @@ be deleted. Customers without a plan have no limits.
    account never holds two customers' sites).
 2. Choose PHP (version) or a static site and, optionally, a web folder
    such as `public`.
-3. Look at the preview, then create.
+3. Choose what visitors see until something is published: the default page
+   (the domain and a short notice) or, with the switch off, a blank page.
+   Installing WordPress or importing a site replaces it; otherwise replace or
+   delete the index file yourself.
+4. Look at the preview, then create.
 
 Per site: **HTTPS** (Let's Encrypt over HTTP or DNS, wildcard
 certificates, or an upload), **Settings** (PHP version and limits),

@@ -165,7 +165,7 @@ func (f *fakeSites) Create(s domains.CreateSpec) (*domains.Result, error) {
 	f.sites[s.Domain] = domains.Record{Domain: s.Domain, User: s.User, PHP: s.PHP, WebDir: s.WebDir, CreatedUser: created}
 	pub := filepath.Join(f.home, s.User, "domains", s.Domain, "public_html")
 	os.MkdirAll(pub, 0o755)
-	os.WriteFile(filepath.Join(pub, "index.php"), []byte("<!doctype html><h1>"+s.Domain+"</h1>Hosted by mycpanel"), 0o644)
+	os.WriteFile(filepath.Join(pub, "index.php"), []byte("<!doctype html><title>"+s.Domain+"</title><p>Hosted by mycpanel.</p>"), 0o644)
 	return &domains.Result{Domain: s.Domain, Status: "created"}, nil
 }
 func (f *fakeSites) Delete(s domains.DeleteSpec) (*domains.Result, error) {

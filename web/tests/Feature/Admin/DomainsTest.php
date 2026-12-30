@@ -136,6 +136,24 @@ class DomainsTest extends TestCase
         $this->assertSame($admin->id, AuditLog::where('event', 'domain.create_requested')->sole()->actor_id);
     }
 
+    public function test_the_default_page_can_be_switched_off(): void
+    {
+        $this->fakeAgent(['agent/v1/domains' => Http::response($this->plan())]);
+        $owner = (string) User::factory()->create()->id;
+        $page = $this->page(User::factory()->admin()->create())->assertSet('defaultPage', true)
+            ->set('domain', 'one.example.com')->set('ownerId', $owner)->call('previewCreate')->assertHasNoErrors();
+        Http::assertSent(fn (Request $r) => $r->method() === 'POST' && ! isset($r['blank_page']));
+
+        // another choice needs another preview
+        $page->set('defaultPage', false)->assertSet('preview', null)
+            ->call('previewCreate')->call('create')->assertHasNoErrors()->assertSet('defaultPage', true);
+        $this->assertTrue(Domain::sole()->blank_page);
+        // the preview and the job (and so a retry) both ask for the blank page
+        foreach ([true, false] as $dryRun) {
+            Http::assertSent(fn (Request $r) => $r->method() === 'POST' && ($r['blank_page'] ?? false) === true && $r['dry_run'] === $dryRun);
+        }
+    }
+
     public function test_create_job_success_marks_active_and_audits_the_admin(): void
     {
         Http::fake(['agent/v1/domains' => Http::response($this->plan('created'))]);

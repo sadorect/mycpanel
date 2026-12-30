@@ -38,6 +38,7 @@ new #[Title('Domains')] class extends Component {
     public bool $userEdited = false;
     public string $php = '';      // '' = static site
     public string $webDir = '';   // '' = public_html itself
+    public bool $defaultPage = true; // false = a blank page until something is published
 
     public ?array $preview = null;
     public ?string $previewError = null;
@@ -167,6 +168,11 @@ new #[Title('Domains')] class extends Component {
         $this->preview = null;
     }
 
+    public function updatedDefaultPage(): void
+    {
+        $this->preview = null;
+    }
+
     /** "shop.example.com" -> "shop"; "123.io" -> "s123"; "ab.com" -> "absite". */
     public static function suggestUser(string $domain): string
     {
@@ -231,7 +237,7 @@ new #[Title('Domains')] class extends Component {
             return;
         }
         try {
-            $this->preview = app(AgentClient::class)->createDomain($this->domain, $this->systemUser, $this->php ?: null, $this->webDir, dryRun: true);
+            $this->preview = app(AgentClient::class)->createDomain($this->domain, $this->systemUser, $this->php ?: null, $this->webDir, dryRun: true, blankPage: ! $this->defaultPage);
         } catch (AgentException $e) {
             report($e);
             $this->previewError = $e->isPermanent() ? $e->detail() : __('The host agent is not reachable.');
@@ -251,14 +257,14 @@ new #[Title('Domains')] class extends Component {
 
         $domain = Domain::create([
             'domain' => $this->domain, 'owner_id' => (int) $this->ownerId, 'system_user' => $this->systemUser,
-            'php_version' => $this->php ?: null, 'web_dir' => $this->webDir,
+            'php_version' => $this->php ?: null, 'web_dir' => $this->webDir, 'blank_page' => ! $this->defaultPage,
         ]);
         AuditLogger::record('domain.create_requested', $domain->owner, [
             'domain' => $domain->domain, 'system_user' => $domain->system_user, 'php' => $domain->php_version, 'web_dir' => $domain->web_dir,
         ]);
         CreateDomain::dispatch($domain->id, Auth::id());
 
-        $this->reset('domain', 'ownerId', 'systemUser', 'userEdited', 'webDir', 'preview', 'previewError');
+        $this->reset('domain', 'ownerId', 'systemUser', 'userEdited', 'webDir', 'defaultPage', 'preview', 'previewError');
         Flux::toast(variant: 'success', text: __('Creating :domain…', ['domain' => $domain->domain]));
     }
 
@@ -688,6 +694,9 @@ new #[Title('Domains')] class extends Component {
                 @endforeach
             </flux:select>
             <flux:input wire:model.blur="webDir" :label="__('Web directory (optional)')" :description="__('Inside public_html, e.g. public for Laravel')" placeholder="public" autocomplete="off" />
+            <div class="md:col-span-3">
+                <flux:switch wire:model.live="defaultPage" align="left" :label="__('Show the default page until something is published')" :description="__('Off: visitors see a blank page.')" />
+            </div>
             <flux:button type="submit" variant="primary">{{ __('Preview') }}</flux:button>
         </form>
         @if (! $phpVersions)

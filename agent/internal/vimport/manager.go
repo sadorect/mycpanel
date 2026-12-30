@@ -607,7 +607,7 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) (*Result, error) {
 			// the placeholder page would shadow the imported index
 			pub := filepath.Join(siteDirs[p.d.Domain], "public_html")
 			for _, n := range []string{"index.html", "index.php"} {
-				if b, err := os.ReadFile(filepath.Join(pub, n)); err == nil && bytes.Contains(b, []byte("Hosted by mycpanel")) && len(b) < 400 {
+				if b, err := os.ReadFile(filepath.Join(pub, n)); err == nil && domains.IsPlaceholder(n, b) {
 					os.Remove(filepath.Join(pub, n))
 				}
 			}

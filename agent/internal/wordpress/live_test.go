@@ -33,7 +33,7 @@ func TestLive(t *testing.T) {
 	site := &fakeSites{base: base, rec: domains.Record{Domain: "127.0.0.1:8099", User: "shop", PHP: "x"}}
 	root := filepath.Join(base, "shop", "domains", site.rec.Domain, "public_html")
 	os.MkdirAll(root, 0o755)
-	os.WriteFile(filepath.Join(root, "index.php"), []byte("<p>Hosted by mycpanel</p>"), 0o644)
+	os.WriteFile(filepath.Join(root, "index.php"), []byte("<!doctype html><title>x</title><p>Hosted by mycpanel</p>"), 0o644)
 	exe, _ := os.Executable()
 	fm := &files.Manager{HomeBase: base, Exe: exe, AsUser: func(_, _ string, argv []string) []string { return argv },
 		Accounts: func() ([]string, error) { return []string{"shop"}, nil }}

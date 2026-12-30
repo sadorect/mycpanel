@@ -85,9 +85,10 @@ class AgentClient
     }
 
     /** Plans (dryRun) or creates a site. Creation runs a config test and reload: allow time. */
-    public function createDomain(string $domain, string $systemUser, ?string $php = null, string $webDir = '', bool $dryRun = false): array
+    public function createDomain(string $domain, string $systemUser, ?string $php = null, string $webDir = '', bool $dryRun = false, bool $blankPage = false): array
     {
-        return $this->post('/v1/domains', ['domain' => $domain, 'user' => $systemUser, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]);
+        return $this->post('/v1/domains', ['domain' => $domain, 'user' => $systemUser, 'php' => $php ?? '', 'web_dir' => $webDir, 'dry_run' => $dryRun]
+            + ($blankPage ? ['blank_page' => true] : []));
     }
 
     /** Sets the complete desired PHP version (null = static) and web directory of a site. */

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -133,6 +132,8 @@ type CreateSpec struct {
 	User   string `json:"user"`
 	PHP    string `json:"php"`     // "" = static site, else an installed version like "8.3"
 	WebDir string `json:"web_dir"` // "" = public_html, else e.g. "public" (Laravel)
+	// BlankPage: show an empty page, not the default one, until something is published
+	BlankPage bool `json:"blank_page,omitempty"`
 	// PHPSettings: nil = defaults
 	PHPSettings *PHPSettings `json:"php_settings,omitempty"`
 	DryRun      bool         `json:"dry_run"`
@@ -540,14 +541,6 @@ func (m *Manager) docRootSteps(domain, user, webDir string) []mutate.Step {
 	}}
 }
 
-func placeholder(domain, php string) (name, body string) {
-	d := html.EscapeString(domain)
-	if php == "" {
-		return "index.html", "<!doctype html><title>" + d + "</title><h1>" + d + "</h1><p>Hosted by mycpanel.</p>\n"
-	}
-	return "index.php", "<!doctype html><title>" + d + "</title><h1>" + d + "</h1>\n<p>Hosted by mycpanel, running PHP <?= htmlspecialchars(PHP_VERSION) ?>.</p>\n"
-}
-
 // Create plans (and unless DryRun, applies) a new site.
 func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 	if err := ValidateDomain(spec.Domain); err != nil {
@@ -674,7 +667,11 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 			},
 		})
 	}
-	idxName, idxBody := placeholder(spec.Domain, spec.PHP)
+	idxName, idxBody := placeholder(spec.Domain, spec.PHP, spec.BlankPage)
+	idxDesc := "the default page"
+	if spec.BlankPage {
+		idxDesc = "a blank page"
+	}
 	steps = append(steps,
 		mutate.Step{
 			Desc: "allow the web server to traverse " + home,
@@ -691,7 +688,7 @@ func (m *Manager) Create(spec CreateSpec) (*Result, error) {
 			},
 		},
 		mutate.Step{
-			Desc: "create " + docRoot + " and " + logDir + " with a placeholder " + idxName,
+			Desc: "create " + docRoot + " and " + logDir + " with " + idxDesc + " (" + idxName + ")",
 			Do: func() error {
 				domainsDir := filepath.Join(home, "domains")
 				if err := os.Mkdir(domainsDir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {

@@ -15,6 +15,7 @@ use Illuminate\Support\Carbon;
  * @property string $system_user
  * @property string|null $php_version
  * @property string $web_dir
+ * @property bool $blank_page created with a blank page, not the default one
  * @property array|null $php_settings
  * @property bool $https
  * @property bool $hsts
@@ -31,13 +32,13 @@ class Domain extends Model
     // status and last_error are set only by the jobs, never mass-assigned from input.
     // php_version/web_dir describe what is live on the host: after creation
     // they change only when an UpdateDomain job succeeds.
-    protected $fillable = ['domain', 'owner_id', 'system_user', 'php_version', 'web_dir'];
+    protected $fillable = ['domain', 'owner_id', 'system_user', 'php_version', 'web_dir', 'blank_page'];
 
-    protected $attributes = ['status' => 'pending', 'web_dir' => ''];
+    protected $attributes = ['status' => 'pending', 'web_dir' => '', 'blank_page' => false];
 
     protected function casts(): array
     {
-        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime', 'cert_names' => 'array', 'aliases' => 'array'];
+        return ['status' => DomainStatus::class, 'php_settings' => 'array', 'blank_page' => 'boolean', 'https' => 'boolean', 'hsts' => 'boolean', 'cert_expires_at' => 'datetime', 'cert_names' => 'array', 'aliases' => 'array'];
     }
 
     /** Where the site's files are served from, as the owner sees it. */

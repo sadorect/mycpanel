@@ -41,7 +41,7 @@ class CreateDomain implements ShouldBeUnique, ShouldQueue
         }
 
         try {
-            $result = $agent->createDomain($domain->domain, $domain->system_user, $domain->php_version, $domain->web_dir);
+            $result = $agent->createDomain($domain->domain, $domain->system_user, $domain->php_version, $domain->web_dir, blankPage: $domain->blank_page);
         } catch (AgentException $e) {
             if (! $e->isPermanent()) {
                 throw $e; // agent down or 5xx: let the queue retry

@@ -253,10 +253,6 @@ func (i *Installer) fetch(ctx context.Context, rel *Release) (string, error) {
 	return file, nil
 }
 
-func isPlaceholder(name string, body []byte) bool {
-	return (name == "index.html" || name == "index.php") && len(body) < 2048 && bytes.Contains(body, []byte("Hosted by mycpanel"))
-}
-
 // Install puts WordPress into the site and runs its installer.
 func (i *Installer) Install(ctx context.Context, spec Spec) (*Result, error) {
 	if err := spec.validate(); err != nil {
@@ -287,10 +283,10 @@ func (i *Installer) Install(ctx context.Context, spec Spec) (*Result, error) {
 	placeholders := map[string][]byte{}
 	for _, e := range list.Entries {
 		var buf bytes.Buffer
-		if e.Type == "file" && e.Size < 2048 {
-			_ = i.Files.Read(ctx, user, e.Path, 2048, func(*files.Entry) io.Writer { return &buf })
+		if e.Type == "file" && e.Size < domains.PlaceholderMax {
+			_ = i.Files.Read(ctx, user, e.Path, domains.PlaceholderMax, func(*files.Entry) io.Writer { return &buf })
 		}
-		if !isPlaceholder(e.Name, buf.Bytes()) {
+		if !domains.IsPlaceholder(e.Name, buf.Bytes()) {
 			return nil, domains.Conflict("the web folder " + root + " is not empty (" + e.Name + "): WordPress is installed only into an empty site")
 		}
 		placeholders[e.Name] = buf.Bytes()
