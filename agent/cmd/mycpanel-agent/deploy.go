@@ -31,7 +31,7 @@ func setupDeploy(s *server.Server, stateDir, sandbox string) {
 		}
 	}
 	asUser := func(user, home string, maxSec int, argv []string) []string {
-		return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password",
+		return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password", "--expand-environment=no",
 			"--uid=" + user, "--gid=" + user, "--slice=" + domains.Slice(user), "--working-directory=" + home,
 			"--property=RuntimeMaxSec=" + strconv.Itoa(maxSec), "--description=mycpanel deploy for " + user, "--"}, argv...)
 	}

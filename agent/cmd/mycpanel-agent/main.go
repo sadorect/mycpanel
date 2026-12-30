@@ -469,7 +469,7 @@ func main() {
 		// each operation runs as the account, in its slice (limits apply),
 		// with stdin/stdout piped
 		asUser := func(user, home string, argv []string) []string {
-			return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password",
+			return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password", "--expand-environment=no",
 				"--uid=" + user, "--gid=" + user, "--slice=" + domains.Slice(user), "--working-directory=" + home,
 				"--property=RuntimeMaxSec=7200", "--description=mycpanel file manager for " + user, "--"}, argv...)
 		}
@@ -493,7 +493,7 @@ func main() {
 
 		// WordPress, installed as the account with the site's command-line PHP
 		phpAsUser := func(user, home string, argv []string) []string {
-			return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password",
+			return append([]string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--no-ask-password", "--expand-environment=no",
 				"--uid=" + user, "--gid=" + user, "--slice=" + domains.Slice(user), "--working-directory=" + home,
 				"--property=RuntimeMaxSec=600", "--description=mycpanel WordPress installer for " + user, "--"}, argv...)
 		}
