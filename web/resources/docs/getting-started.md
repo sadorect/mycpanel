@@ -12,7 +12,7 @@ code from your authenticator app (or a recovery code). After 5 failed
 attempts in a minute you have to wait before trying again, and repeated
 failures can get your address blocked by the server for a while.
 
-New users register on the sign-in page and verify their e-mail address;
+New users register on the sign-in page (if an administrator allows sign-ups) and verify their e-mail address;
 an administrator then gives them sites.
 
 Administrators must have two-factor authentication or a passkey: until

@@ -3,6 +3,7 @@
 namespace Tests\Feature\Admin;
 
 use App\Enums\Role;
+use App\Http\Middleware\EnsureSignupsOpen;
 use App\Models\User;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
@@ -32,6 +33,21 @@ class UserManagementTest extends TestCase
     public function test_regular_users_do_not_see_the_admin_nav_link(): void
     {
         $this->actingAs(User::factory()->create())->get(route('dashboard'))->assertOk()->assertDontSee(route('admin.users'));
+    }
+
+    public function test_admin_closes_and_reopens_signups(): void
+    {
+        $page = Livewire::actingAs(User::factory()->admin()->create())->test('pages::admin.users')->assertSet('signupsOpen', true);
+
+        $page->set('signupsOpen', false);
+        $this->assertFalse(EnsureSignupsOpen::open());
+        $this->assertDatabaseHas('audit_logs', ['event' => 'admin.signups_changed']);
+        Livewire::test('pages::admin.users')->assertSet('signupsOpen', false);
+
+        $page->set('signupsOpen', true);
+        $this->assertTrue(EnsureSignupsOpen::open());
+
+        Livewire::actingAs(User::factory()->create())->test('pages::admin.users')->assertForbidden();
     }
 
     public function test_search_and_filters(): void

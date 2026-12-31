@@ -6,6 +6,11 @@
 sign-in page; the first administrator is created on the server with
 `php artisan mycpanel:make-admin`. Administrators can:
 
+**Allow new sign-ups**, at the top of the page, opens or closes the sign-up
+page. When it is off, nobody can create an account themselves; existing
+accounts keep working. To add someone, turn it on, let them sign up, and
+turn it off again.
+
 - make a user an administrator, or a customer again;
 - assign a **hosting plan**;
 - disable an account (it can no longer sign in or use API tokens) and

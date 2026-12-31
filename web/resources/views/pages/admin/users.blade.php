@@ -2,7 +2,9 @@
 
 use App\Audit\AuditLogger;
 use App\Enums\Role;
+use App\Http\Middleware\EnsureSignupsOpen;
 use App\Jobs\ApplyPlanLimits;
+use App\Models\PanelSetting;
 use App\Models\Plan;
 use App\Models\User;
 use Flux\Flux;
@@ -24,6 +26,21 @@ new #[Title('Users')] class extends Component {
 
     #[Url(except: '')]
     public string $status = '';
+
+    public bool $signupsOpen = true;
+
+    public function mount(): void
+    {
+        $this->signupsOpen = EnsureSignupsOpen::open();
+    }
+
+    public function updatedSignupsOpen(): void
+    {
+        $this->authorizeAdmin();
+        PanelSetting::put(EnsureSignupsOpen::SETTING, $this->signupsOpen ? null : true);
+        AuditLogger::record('admin.signups_changed', null, ['open' => $this->signupsOpen]);
+        Flux::toast(variant: 'success', text: $this->signupsOpen ? __('Anyone can sign up now.') : __('Sign-ups are closed.'));
+    }
 
     public function updating(string $property): void
     {
@@ -155,6 +172,8 @@ new #[Title('Users')] class extends Component {
 
 <div class="flex h-full w-full flex-1 flex-col gap-4">
     <x-page-header icon="users" :title="__('Users')" />
+    <flux:switch wire:model.live="signupsOpen" align="left" :label="__('Allow new sign-ups')"
+        :description="__('Shows the sign-up page to visitors. When off, nobody can create an account themselves; existing accounts keep working.')" />
     <div class="flex flex-wrap items-end gap-3">
         <flux:input wire:model.live.debounce.300ms="search" :label="__('Search')" icon="magnifying-glass" :placeholder="__('Name, username or email')" class="max-w-sm" />
         <flux:select wire:model.live="role" :label="__('Role')" class="max-w-40">

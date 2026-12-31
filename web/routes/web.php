@@ -5,13 +5,14 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\FileDownloadController;
 use App\Http\Controllers\LogDownloadController;
 use App\Http\Controllers\UsernameAvailabilityController;
+use App\Http\Middleware\EnsureSignupsOpen;
 use Illuminate\Support\Facades\Route;
 
 // No public landing page: the panel starts at the login (or the dashboard).
 Route::get('/', fn () => redirect()->route(auth()->check() ? 'dashboard' : 'login'))->name('home');
 
 Route::get('auth/username-available', UsernameAvailabilityController::class)
-    ->middleware(['guest', 'throttle:30,1'])
+    ->middleware([EnsureSignupsOpen::class, 'guest', 'throttle:30,1'])
     ->name('username.available');
 
 Route::middleware(['auth', 'verified'])->group(function () {

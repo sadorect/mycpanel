@@ -67,7 +67,9 @@ class PerformanceSettingsTest extends TestCase
             'agent/v1/sftp*' => Http::response(['accounts' => [$sftp('anna'), $sftp('bert')], 'passwords_allowed' => false]),
             '*' => Http::response([]),
         ]);
-        [$a, $b] = [User::factory()->create(), User::factory()->create()];
+        // fixed names: a random one such as "Albert" would look like the other owner
+        $owner = fn (string $n) => User::factory()->create(['name' => $n, 'username' => $n, 'email' => "$n@example.com"]);
+        [$a, $b] = [$owner('first'), $owner('second')];
         Domain::create(['owner_id' => $a->id, 'domain' => 'anna.test', 'system_user' => 'anna']);
         Domain::create(['owner_id' => $b->id, 'domain' => 'bert.test', 'system_user' => 'bert']);
 
