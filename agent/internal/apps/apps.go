@@ -598,7 +598,13 @@ func (m *Manager) Set(spec SetSpec) (*Result, error) {
 	if old != nil {
 		oldUnit, oldEnv := m.render(*old, rec)
 		if oldUnit == unit && oldEnv == env && old.Enabled == a.Enabled && old.Path == a.Path {
-			res.Status, res.Steps = "unchanged", []string{}
+			// the app stays as it is; the site's web server config is still
+			// brought up to date if an older agent wrote it
+			dr, err := m.Sites.SetProxies(domains.ProxyChange{Domain: rec.Domain, Proxies: proxies(apps, rec.Domain), DryRun: spec.DryRun})
+			if err != nil {
+				return nil, err
+			}
+			res.Status, res.Steps, res.Notes = dr.Status, dr.Steps, append(res.Notes, dr.Notes...)
 			return res, nil
 		}
 	}

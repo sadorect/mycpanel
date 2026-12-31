@@ -105,6 +105,17 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
     gzip_comp_level 5;
     gzip_min_length 256;
     gzip_types text/plain text/css text/xml application/json application/javascript application/xml application/rss+xml image/svg+xml;
+{{- if or .RootProxy .PathProxies}}
+
+    # the scheme apps are told: the visitor's own. A tunnel on this server
+    # (cloudflared) ends HTTPS itself and passes the scheme on; believed only
+    # from this machine, so a visitor cannot claim it
+    set $mycpanel_scheme $scheme;
+    set $mycpanel_peer "$realip_remote_addr $http_x_forwarded_proto";
+    if ($mycpanel_peer ~ "^(?:127\.0\.0\.1|::1) https$") {
+        set $mycpanel_scheme https;
+    }
+{{- end}}
 
 {{- range .PathProxies}}
 
@@ -169,7 +180,7 @@ var nginxTmpl = template.Must(template.New("nginx").Funcs(tmplFuncs).Parse(`{{de
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $mycpanel_scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $http_connection;
@@ -286,7 +297,12 @@ var apacheTmpl = template.Must(template.New("apache").Funcs(tmplFuncs).Parse(`{{
     # paths served by apps (WebSocket upgrades pass through)
     ProxyPreserveHost On
     ProxyTimeout 3600
-    RequestHeader set X-Forwarded-Proto "{{if .CertFile}}https{{else}}http{{end}}"
+{{- if .CertFile}}
+    RequestHeader set X-Forwarded-Proto "https"
+{{- else}}
+    # https only when a tunnel on this server (cloudflared) says so
+    RequestHeader set X-Forwarded-Proto "http" "expr=!(%{CONN_REMOTE_ADDR} =~ /^(127\.0\.0\.1|::1)$/ && %{HTTP:X-Forwarded-Proto} == 'https')"
+{{- end}}
 {{- if .ACMEWebroot}}
     ProxyPass "/.well-known/acme-challenge/" "!"
 {{- end}}

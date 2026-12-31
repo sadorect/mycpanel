@@ -1110,7 +1110,11 @@ or Axum, Node…). Agent flag `--apps` (needs `--webserver`).
   to it: nginx `location = /p` plus `location ^~ /p/` (so `/apix` stays
   with the site), Apache `ProxyPassMatch "^(/p(?:/.*)?)$"`; both pass
   WebSocket upgrades (`upgrade=websocket` needs `mod_proxy_http`, checked
-  first) and `X-Forwarded-For/Proto/Host`. With `/` the app replaces the
+  first) and `X-Forwarded-For/Proto/Host`. The scheme is the visitor's:
+  behind a tunnel on the same server (cloudflared), which ends HTTPS itself,
+  its `X-Forwarded-Proto: https` is passed on, but only for connections from
+  loopback, so a visitor cannot claim it. A site whose config an older agent
+  wrote gets the current one when one of its apps is saved again. With `/` the app replaces the
   site's files and PHP-FPM; `/.well-known/acme-challenge/` keeps working.
   The paths are stored in the site record (`proxies`), so every later
   rewrite of the vhost keeps them.

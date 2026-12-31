@@ -119,7 +119,8 @@ func (m *Manager) SetProxies(c ProxyChange) (*Result, error) {
 	}
 	res := &Result{Domain: rec.Domain, User: rec.User, PHP: rec.PHP, DocRoot: rec.DocRoot, Status: "planned"}
 	var steps []mutate.Step
-	if fmt.Sprint(ps) != fmt.Sprint(rec.Proxies) {
+	changed := fmt.Sprint(ps) != fmt.Sprint(rec.Proxies)
+	if changed || len(ps) > 0 {
 		updated := *rec
 		updated.Proxies = ps
 		conf, _ := m.confPaths(rec.Domain)
@@ -131,7 +132,13 @@ func (m *Manager) SetProxies(c ProxyChange) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		steps = append(m.rewriteSteps(conf, config, oldConfig, res), m.recordStep(updated, *rec))
+		// also when only the config is out of date: written by an older agent
+		if changed || string(oldConfig) != config {
+			steps = m.rewriteSteps(conf, config, oldConfig, res)
+		}
+		if changed {
+			steps = append(steps, m.recordStep(updated, *rec))
+		}
 	}
 	steps = append(append(append([]mutate.Step{}, c.Before...), steps...), c.After...)
 	if len(steps) == 0 {

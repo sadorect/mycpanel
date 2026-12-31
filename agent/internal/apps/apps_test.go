@@ -379,3 +379,40 @@ func TestBadSpecs(t *testing.T) {
 		t.Error("something was started")
 	}
 }
+
+// A vhost written by an older agent is brought up to date by saving the app
+// again, without touching the app itself.
+func TestSavingAnAppAgainRefreshesAnOutdatedVhost(t *testing.T) {
+	for _, kind := range []string{"nginx", "apache"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newRig(t, kind)
+			spec := SetSpec{Domain: "shop.com", Name: "api", Command: "./api", Dir: "app", Path: "/"}
+			if _, err := r.m.Set(spec); err != nil {
+				t.Fatal(err)
+			}
+			want := r.vhost(t)
+			path := filepath.Join(r.dm.Web.AvailableDir, "shop.com.conf")
+			old := strings.Replace(want, "X-Forwarded-Proto", "X-Old-Header", 1)
+			os.WriteFile(path, []byte(old), 0o644)
+			r.h.calls = nil
+
+			dry := spec
+			dry.DryRun = true
+			if res, err := r.m.Set(dry); err != nil || res.Status != "planned" || len(res.Steps) == 0 || r.vhost(t) != old {
+				t.Fatalf("dry run: %+v %v", res, err)
+			}
+			if res, err := r.m.Set(spec); err != nil || res.Status != "updated" {
+				t.Fatalf("%+v %v", res, err)
+			}
+			if r.vhost(t) != want {
+				t.Error("the vhost is still the old one")
+			}
+			if r.h.did("systemctl restart") {
+				t.Errorf("the app was restarted: %v", r.h.calls)
+			}
+			if res, _ := r.m.Set(spec); res.Status != "unchanged" {
+				t.Errorf("then: %s", res.Status)
+			}
+		})
+	}
+}
